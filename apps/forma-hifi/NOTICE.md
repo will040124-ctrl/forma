@@ -1,4 +1,4 @@
-# Forma HiFi — 第三方声明
+# forma — 第三方声明
 
 本应用（`apps/forma-hifi`）以 **AGPL-3.0-only** 发布，因其链接以下 AGPL 上游：
 

@@ -1,4 +1,4 @@
-//! Forma HiFi: local lossless + NetEase online player on the Forma UI library.
+//! forma: local lossless + NetEase online player on the Forma UI library.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -7,6 +7,8 @@ mod lyric_backdrop;
 mod lyrics_page;
 mod netease;
 mod state;
+#[cfg(target_os = "windows")]
+mod video_backdrop;
 mod visual;
 
 use std::path::PathBuf;
@@ -48,14 +50,14 @@ fn main() {
                 window_bounds: Some(WindowBounds::Maximized(restore)),
                 window_min_size: Some(size(px(640.0), px(420.0))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Forma HiFi".into()),
+                    title: Some("forma".into()),
                     ..Default::default()
                 }),
                 ..Default::default()
             },
             |_, cx| cx.new(|cx| AppState::new(cx, dir.clone())),
         )
-        .expect("open Forma HiFi window");
+        .expect("open forma window");
         entity.update(cx, |s, window, cx| {
             s.hub_focus.focus(window, cx);
             let app = cx.entity();

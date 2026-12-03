@@ -1349,7 +1349,9 @@ impl AppState {
             .min_h(px(160.0))
             .rounded(px(8.0))
             .overflow_hidden()
-            .when(self.backdrop_image.is_none(), |space| space.bg(rgb(self.palette().canvas)))
+            .when(self.backdrop_image.is_none() && !self.desktop_backdrop, |space| {
+                space.bg(rgb(self.palette().canvas))
+            })
             .track_focus(&self.hub_focus)
             .child(zoom_capture)
             .focus(move |s| s.border_color(rgba(0x1a1d2226)))
@@ -1631,7 +1633,17 @@ impl AppState {
             AetherPreset::Void => 0.68,
         };
         let density = if self.theme_light { density } else { density + 0.14 };
-        let finish = finish.with_glass(lerp(density, 0.90, reveal), [0.0, 0.0], reveal);
+        let mut opacity = lerp(density, 0.90, reveal);
+        if index == 2 && (self.desktop_backdrop || self.backdrop_image.is_some()) {
+            let play_density = if self.theme_light { 0.79 } else { 0.84 };
+            opacity = lerp(density, play_density, reveal);
+            if self.stage_seed_to != 0 {
+                let lyrics_reveal = self.lyrics_mix.value() * smooth_progress(reveal, 0.35, 1.0);
+                // The lyric wash replaces most of the card fill as it enters.
+                opacity *= lerp(1.0, 0.34, lyrics_reveal * lyrics_reveal);
+            }
+        }
+        let finish = finish.with_glass(opacity, [0.0, 0.0], reveal);
         div().id(ElementId::Name(format!("hub:entity:{index}").into()))
             .absolute().left(px(x)).top(px(y)).w(px(width)).h(px(height))
             .rounded(px(CARD_RADIUS)).overflow_hidden()
@@ -1647,7 +1659,12 @@ impl AppState {
         let lyrics_reveal = self.lyrics_mix.value() * smooth_progress(page, 0.35, 1.0);
         let mut frame = self.canvas_frame(2, rect, cx);
         if lyrics_reveal > 0.0 && self.stage_seed_to != 0 {
-            frame = frame.child(div().absolute().inset_0().opacity(lyrics_reveal).child(
+            let background_opacity = if self.desktop_backdrop || self.backdrop_image.is_some() {
+                if self.theme_light { 0.84 } else { 0.89 }
+            } else {
+                1.0
+            };
+            frame = frame.child(div().absolute().inset_0().opacity(lyrics_reveal * background_opacity).child(
                 crate::lyric_backdrop::stage(
                     self.stage_seed_from, self.stage_seed_to, self.art_light_mix.value(),
                     self.displayed_art_light(), self.theme_light, if self.reduced { 0.0 } else { self.flow_t },
@@ -5462,19 +5479,32 @@ impl AppState {
             );
         }
         let background_name = self.backdrop_error.clone().or_else(|| {
-            self.backdrop_path.as_ref().and_then(|path| path.file_name()).map(|name| {
-                let mut name = name.to_string_lossy().into_owned();
+            if self.desktop_backdrop {
+                return Some("透出桌面".into());
+            }
+            self.backdrop_path.as_deref().map(|path| {
+                let mut name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+                #[cfg(target_os = "windows")]
+                if crate::video_backdrop::is_video(path) {
+                    name.push_str(" · 视频");
+                    return name;
+                }
                 if self.backdrop_image.as_ref().is_some_and(|image| image.frame_count() > 1) {
                     name.push_str(" · 动图");
                 }
                 name
             })
         }).unwrap_or_else(|| "默认".into());
-        let background_actions = div().flex().gap(px(6.0)).pl(px(96.0))
-            .child(Button::new("hub:background:choose".into(), "选择图片/动图")
+        let background_actions = div().flex().flex_wrap().gap(px(6.0)).pl(px(96.0))
+            .child(Button::new("hub:background:choose".into(), if cfg!(windows) { "选择图片或 MP4" } else { "选择图片或动图" })
                 .variant(ButtonVariant::Secondary)
                 .on_click(cx.listener(|this, _, window, cx| this.pick_backdrop(window, cx)))
                 .into_element(palette, metrics))
+            .when(cfg!(windows), |actions| actions.child(
+                Button::new("hub:background:desktop".into(), if self.desktop_backdrop { "关闭透出" } else { "透出桌面" })
+                    .variant(if self.desktop_backdrop { ButtonVariant::Primary } else { ButtonVariant::Secondary })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_desktop_backdrop(cx)))
+                    .into_element(palette, metrics)))
             .child(Button::new("hub:background:reset".into(), "恢复默认")
                 .variant(ButtonVariant::Ghost)
                 .on_click(cx.listener(|this, _, _, cx| this.clear_backdrop(cx)))

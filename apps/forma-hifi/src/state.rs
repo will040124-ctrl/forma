@@ -130,7 +130,15 @@ pub struct AppState {
     pub backdrop_path: Option<PathBuf>,
     pub backdrop_image: Option<Arc<RenderImage>>,
     pub backdrop_error: Option<String>,
+    pub desktop_backdrop: bool,
+    desktop_backdrop_applied: bool,
     backdrop_generation: u64,
+    #[cfg(target_os = "windows")]
+    backdrop_video_task: Option<gpui::Task<()>>,
+    #[cfg(target_os = "windows")]
+    pending_video_backdrop: Option<PathBuf>,
+    #[cfg(target_os = "windows")]
+    backdrop_viewport: Option<tokio::sync::watch::Sender<(u32, u32)>>,
     pub material: AetherPreset,
     pub reduced: bool,
     pub focus: FocusBank,
@@ -337,7 +345,15 @@ impl AppState {
             backdrop_path: cfg.backdrop.clone(),
             backdrop_image: None,
             backdrop_error: None,
+            desktop_backdrop: cfg!(windows) && cfg.desktop_backdrop,
+            desktop_backdrop_applied: false,
             backdrop_generation: 0,
+            #[cfg(target_os = "windows")]
+            backdrop_video_task: None,
+            #[cfg(target_os = "windows")]
+            pending_video_backdrop: None,
+            #[cfg(target_os = "windows")]
+            backdrop_viewport: None,
             material: cfg.material,
             reduced: cfg.reduced,
             focus: FocusBank::new(),
@@ -491,7 +507,7 @@ impl AppState {
             login_poll: 0.0,
             overlay: cx.new(|_| OverlayState::new()),
         };
-        if let Some(path) = state.backdrop_path.clone() {
+        if !state.desktop_backdrop && let Some(path) = state.backdrop_path.clone() {
             state.load_backdrop(path, cx);
         }
         state
@@ -527,6 +543,17 @@ impl AppState {
     fn load_backdrop(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.backdrop_generation = self.backdrop_generation.wrapping_add(1);
         let generation = self.backdrop_generation;
+        #[cfg(target_os = "windows")]
+        {
+            self.backdrop_video_task.take();
+            self.backdrop_viewport.take();
+            self.pending_video_backdrop.take();
+            if crate::video_backdrop::is_video(&path) {
+                self.pending_video_backdrop = Some(path);
+                cx.notify();
+                return;
+            }
+        }
         let source = path.clone();
         let decode = cx.background_executor().spawn(async move {
             crate::visual::load_backdrop_file(&source)
@@ -538,6 +565,7 @@ impl AppState {
                 if let Some(image) = image {
                     if let Some(old) = state.backdrop_image.replace(image) { cx.drop_image(old, None); }
                     state.backdrop_path = Some(path);
+                    state.desktop_backdrop = false;
                     state.backdrop_error = None;
                     state.save_settings();
                 } else {
@@ -548,9 +576,66 @@ impl AppState {
         }).detach();
     }
 
+    #[cfg(target_os = "windows")]
+    fn update_video_backdrop(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let logical = window.viewport_size();
+        let dpr = window.scale_factor();
+        let viewport = (
+            (f32::from(logical.width) * dpr).round() as u32,
+            (f32::from(logical.height) * dpr).round() as u32,
+        );
+        if viewport.0 == 0 || viewport.1 == 0 {
+            return;
+        }
+        if let Some(sender) = &self.backdrop_viewport {
+            sender.send_if_modified(|size| {
+                if *size == viewport {
+                    return false;
+                }
+                *size = viewport;
+                true
+            });
+        }
+        let Some(path) = self.pending_video_backdrop.take() else { return; };
+        let generation = self.backdrop_generation;
+        let (sender, size) = tokio::sync::watch::channel(viewport);
+        self.backdrop_viewport = Some(sender);
+        let mut frames = crate::video_backdrop::open(path.clone(), size);
+        self.backdrop_video_task = Some(cx.spawn(async move |this, cx| {
+            let mut first = true;
+            while let Some(frame) = frames.recv().await {
+                let active = this.update(cx, |state, cx| {
+                    if generation != state.backdrop_generation {
+                        return false;
+                    }
+                    match frame {
+                        Ok(image) => {
+                            if let Some(old) = state.backdrop_image.replace(image) {
+                                cx.drop_image(old, None);
+                            }
+                            if first {
+                                first = false;
+                                state.backdrop_path = Some(path.clone());
+                                state.desktop_backdrop = false;
+                                state.backdrop_error = None;
+                                state.save_settings();
+                            }
+                        }
+                        Err(error) => state.backdrop_error = Some(format!("无法播放视频背景（{error}）")),
+                    }
+                    cx.notify();
+                    true
+                });
+                if !matches!(active, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+    }
+
     pub fn pick_backdrop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true, directories: false, multiple: false, prompt: Some("选择全景背景图片".into()),
+            files: true, directories: false, multiple: false, prompt: Some("选择全景背景".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await && let Some(path) = paths.into_iter().next() {
@@ -559,11 +644,33 @@ impl AppState {
         }).detach();
     }
 
-    pub fn clear_backdrop(&mut self, cx: &mut Context<Self>) {
+    fn release_backdrop(&mut self, cx: &mut Context<Self>) {
         self.backdrop_generation = self.backdrop_generation.wrapping_add(1);
+        #[cfg(target_os = "windows")]
+        {
+            self.backdrop_video_task.take();
+            self.backdrop_viewport.take();
+            self.pending_video_backdrop.take();
+        }
         if let Some(image) = self.backdrop_image.take() { cx.drop_image(image, None); }
-        self.backdrop_path = None;
         self.backdrop_error = None;
+    }
+
+    pub fn toggle_desktop_backdrop(&mut self, cx: &mut Context<Self>) {
+        self.desktop_backdrop = !self.desktop_backdrop;
+        if self.desktop_backdrop {
+            self.release_backdrop(cx);
+        } else if let Some(path) = self.backdrop_path.clone() {
+            self.load_backdrop(path, cx);
+        }
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub fn clear_backdrop(&mut self, cx: &mut Context<Self>) {
+        self.release_backdrop(cx);
+        self.backdrop_path = None;
+        self.desktop_backdrop = false;
         self.save_settings();
         cx.notify();
     }
@@ -1433,14 +1540,27 @@ impl AppState {
 impl Render for AppState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tick(window, cx);
+        #[cfg(target_os = "windows")]
+        if self.pending_video_backdrop.is_some() || self.backdrop_viewport.is_some() {
+            self.update_video_backdrop(window, cx);
+        }
+        if self.desktop_backdrop_applied != self.desktop_backdrop {
+            let appearance = if self.desktop_backdrop {
+                gpui::WindowBackgroundAppearance::Transparent
+            } else {
+                gpui::WindowBackgroundAppearance::Opaque
+            };
+            window.set_background_appearance(appearance);
+            self.desktop_backdrop_applied = self.desktop_backdrop;
+        }
         let palette = self.palette();
         div()
             .relative()
             .flex()
             .flex_col()
             .size_full()
-            .bg(gpui::rgb(palette.canvas))
-            .child(hub::aurora(self.flow_t, self.theme_light, self.reduced))
+            .when(!self.desktop_backdrop, |root| root.bg(gpui::rgb(palette.canvas))
+                .child(hub::aurora(self.flow_t, self.theme_light, self.reduced)))
             .when_some(self.backdrop_image.clone(), |root, image| root.child(
                 gpui::img(image).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Cover)))
             .child(self.render_hub(window, cx))
@@ -1471,6 +1591,7 @@ struct Settings {
     audio_output: forma_audio::OutputPreferences,
     lyric_style: crate::lyrics_page::LyricStyle,
     backdrop: Option<PathBuf>,
+    desktop_backdrop: bool,
     light: bool,
     material: AetherPreset,
     reduced: bool,
@@ -1490,6 +1611,7 @@ impl Default for Settings {
                 device_id: None,
             },
             backdrop: None,
+            desktop_backdrop: false,
             lyric_style: Default::default(),
             light: true,
             material: AetherPreset::Clear,
@@ -1553,6 +1675,7 @@ fn load_settings() -> Settings {
                     path => Some(PathBuf::from(path)),
                 };
             }
+            "desktop_backdrop" => s.desktop_backdrop = v.trim() == "1",
             "lyric_style" => {
                 s.lyric_style = crate::lyrics_page::LyricStyle::ALL.into_iter()
                     .find(|style| style.id() == v.trim()).unwrap_or_default();
@@ -1584,7 +1707,7 @@ impl AppState {
     pub(crate) fn save_settings(&self) {
         if let Some(path) = settings_path() {
             let text = format!(
-                "theme={}\nflow={}\nvolume={:.3}\nquality={}\nshuffle={}\nrepeat={}\nmaterial={}\nlyric_style={}\nbackdrop={}\naudio_mode={}\naudio_device={}\n",
+                "theme={}\nflow={}\nvolume={:.3}\nquality={}\nshuffle={}\nrepeat={}\nmaterial={}\nlyric_style={}\nbackdrop={}\ndesktop_backdrop={}\naudio_mode={}\naudio_device={}\n",
                 if self.theme_light { "light" } else { "dark" },
                 if self.reduced { "off" } else { "on" },
                 self.snap.volume,
@@ -1598,6 +1721,7 @@ impl AppState {
                 self.material.label(),
                 self.lyric_style.id(),
                 self.backdrop_path.as_deref().unwrap_or(std::path::Path::new("")).display(),
+                u8::from(self.desktop_backdrop),
                 if self.audio_output.mode == forma_audio::OutputMode::Exclusive { "exclusive" } else { "shared" },
                 self.audio_output.device_id.as_deref().unwrap_or_default(),
             );
