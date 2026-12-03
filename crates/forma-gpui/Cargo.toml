@@ -1,0 +1,18 @@
+[package]
+name = "forma-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui = { workspace = true }
+forma-core = { path = "../forma-core" }
+forma-material = { path = "../forma-material" }
+forma-gpu = { path = "../forma-gpu" }
+forma-motion = { path = "../forma-motion" }
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+smallvec = "1"
+
+[dev-dependencies]
+gpui_platform = { workspace = true }

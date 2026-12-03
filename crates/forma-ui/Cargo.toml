@@ -1,0 +1,18 @@
+[package]
+name = "forma-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+forma-core = { path = "../forma-core" }
+forma-geometry = { path = "../forma-geometry" }
+forma-typography = { path = "../forma-typography" }
+forma-motion = { path = "../forma-motion" }
+forma-theme = { path = "../forma-theme" }
+forma-layout = { path = "../forma-layout" }
+forma-spatial = { path = "../forma-spatial" }
+forma-material = { path = "../forma-material" }
+forma-interaction = { path = "../forma-interaction" }
+forma-gpui = { path = "../forma-gpui" }
+forma-components = { path = "../forma-components" }

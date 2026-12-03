@@ -1,0 +1,50 @@
+[workspace]
+resolver = "2"
+exclude = ["vendor/folia-rust"]
+members = [
+    "crates/forma-core",
+    "crates/forma-geometry",
+    "crates/forma-layout",
+    "crates/forma-motion",
+    "crates/forma-spatial",
+    "crates/forma-material",
+    "crates/forma-gpu",
+    "crates/forma-typography",
+    "crates/forma-interaction",
+    "crates/forma-theme",
+    "crates/forma-gpui",
+    "crates/forma-components",
+    "crates/forma-ui",
+    "crates/forma-audio",
+    "crates/forma-library",
+    "apps/forma-hifi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.92"
+
+[workspace.dependencies]
+# Pinned snapshot of zed's gpui at rev f126950f9d3b62666f97437ae5d4ccac2272c4db
+# (Apache-2.0). See docs/phase0-tech-report.md for verification notes.
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["windows-manifest"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14" }
+unicode-segmentation = "1.13"
+forma-audio = { path = "crates/forma-audio" }
+forma-library = { path = "crates/forma-library" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# The probe measures its own CPU compositor; keep math representative even in dev.
+[profile.dev.package.forma-core]
+opt-level = 2
+
+[patch.crates-io]
+gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }

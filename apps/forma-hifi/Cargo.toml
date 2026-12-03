@@ -1,0 +1,27 @@
+[package]
+name = "forma-hifi"
+version = "0.1.0-beta.1"
+edition.workspace = true
+license = "AGPL-3.0-only"
+
+[dependencies]
+gpui = { workspace = true }
+gpui_platform = { workspace = true }
+forma-ui = { path = "../../crates/forma-ui" }
+forma-gpui = { path = "../../crates/forma-gpui" }
+forma-audio = { path = "../../crates/forma-audio" }
+forma-library = { path = "../../crates/forma-library" }
+image = "0.25"
+smallvec = "1"
+folia-lyrics = { path = "../../vendor/folia-rust/crates/folia-lyrics" }
+folia-core = { path = "../../vendor/folia-rust/crates/folia-core" }
+folia-omni = { path = "../../vendor/folia-rust/crates/folia-omni", default-features = false, features = ["netease"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
+
+tempfile = "3"
+serde_json = "1"
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"

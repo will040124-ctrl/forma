@@ -1,0 +1,53 @@
+[package]
+name = "folia-omni"
+description = "Online music facade and platform providers for Folia"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["netease", "kugou", "qq", "bodian", "qishui", "spotify"]
+netease = []
+kugou = []
+qq = ["dep:bytes", "dep:futures-util", "dep:rumqttc", "dep:rustls", "dep:rustls-platform-verifier", "dep:tokio-tungstenite"]
+bodian = []
+qishui = []
+spotify = ["dep:librespot-audio", "dep:librespot-core", "dep:librespot-metadata"]
+ytm = []
+
+[dependencies]
+bytes = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+rumqttc = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-platform-verifier = { workspace = true, optional = true }
+tokio-tungstenite = { workspace = true, optional = true }
+folia-core.workspace = true
+folia-lyrics.workspace = true
+folia-store.workspace = true
+aes.workspace = true
+chacha20.workspace = true
+base64.workspace = true
+flate2.workspace = true
+image.workspace = true
+keyring.workspace = true
+librespot-audio = { workspace = true, optional = true }
+librespot-core = { workspace = true, optional = true }
+librespot-metadata = { workspace = true, optional = true }
+md-5.workspace = true
+num-bigint.workspace = true
+qrcode.workspace = true
+reqwest.workspace = true
+ring.workspace = true
+rquickjs.workspace = true
+rsa.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+
+[lints]
+workspace = true

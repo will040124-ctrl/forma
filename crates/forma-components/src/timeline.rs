@@ -1,0 +1,398 @@
+use std::{
+    cell::Cell,
+    marker::PhantomData,
+    rc::Rc,
+};
+
+use forma_theme::{ControlMetrics, ControlPalette};
+use gpui::{
+    Bounds, Context, DispatchPhase, Div, ElementId, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Role, Stateful, Window, canvas, div, fill, point, prelude::*,
+    px, rgb, rgba, size,
+};
+
+pub fn timeline_value_at(x: f32, width: f32, duration: f32) -> f32 {
+    if !x.is_finite() || !width.is_finite() || width <= 0.0 || duration <= 0.0 {
+        return 0.0;
+    }
+    (x / width).clamp(0.0, 1.0) * duration
+}
+
+/// Compact playback timeline. Mouse motion previews the new position; the
+/// engine is called only on release or on a keyboard adjustment.
+pub struct MediaScrubber<V> {
+    id: ElementId,
+    duration: f32,
+    position: f32,
+    focus: FocusHandle,
+    preview: Rc<Cell<Option<f32>>>,
+    seek: Rc<dyn Fn(&mut V, f32, &mut Window, &mut Context<V>)>,
+}
+
+impl<V: 'static> MediaScrubber<V> {
+    pub fn new(
+        id: ElementId,
+        duration: f32,
+        position: f32,
+        focus: &FocusHandle,
+        preview: Rc<Cell<Option<f32>>>,
+        seek: impl Fn(&mut V, f32, &mut Window, &mut Context<V>) + 'static,
+    ) -> Self {
+        Self { id, duration: duration.max(0.0), position, focus: focus.clone(), preview, seek: Rc::new(seek) }
+    }
+
+    pub fn into_element(self, palette: ControlPalette, cx: &mut Context<V>) -> Stateful<Div> {
+        const INSET: f32 = 7.0;
+        let playing_position = self.preview.get().unwrap_or(self.position).clamp(0.0, self.duration);
+        let active = self.preview.get().is_some();
+        let duration = self.duration;
+        let ratio = if duration > 0.0 { playing_position / duration } else { 0.0 };
+        let rail = Rc::new(Cell::new((0.0, 0.0)));
+        let paint_rail = rail.clone();
+        let value_at = move |x: f32| {
+            let (left, width) = rail.get();
+            timeline_value_at(x - left, width, duration)
+        };
+        let down_value = value_at.clone();
+        let move_value = value_at.clone();
+        let release_value = value_at;
+        let move_preview = self.preview.clone();
+        let release_preview = self.preview.clone();
+        let release_seek = self.seek.clone();
+        let update_drag = cx.listener(move |view, event: &MouseMoveEvent, window, cx| {
+            if move_preview.get().is_none() {
+                return;
+            }
+            let value = move_value(f32::from(event.position.x));
+            if event.pressed_button == Some(MouseButton::Left) {
+                if move_preview.get() == Some(value) {
+                    return;
+                }
+                move_preview.set(Some(value));
+            } else if move_preview.take().is_some() {
+                release_seek(view, value, window, cx);
+            }
+            cx.notify();
+        });
+        let release_seek = self.seek.clone();
+        let finish_drag = cx.listener(move |view, event: &MouseUpEvent, window, cx| {
+            if event.button == MouseButton::Left && release_preview.take().is_some() {
+                release_seek(view, release_value(f32::from(event.position.x)), window, cx);
+                cx.notify();
+            }
+        });
+        let focus = self.focus.clone();
+        let scrub = div().id(self.id).w_full().min_w_0().h(px(24.0)).relative()
+            .role(Role::Slider).aria_label("播放进度")
+            .aria_value(format!("{playing_position:.0} / {duration:.0} 秒"))
+            .tab_index(if duration > 0.0 { 0 } else { -1 })
+            .track_focus(&self.focus).rounded(px(5.0)).border_1()
+            .border_color(rgba(0x00000000))
+            .focus_visible(move |s| s.border_color(rgb(palette.focus_ring)))
+            .when(duration > 0.0, |s| s.cursor_pointer())
+            .child(canvas(|_, _, _| (), move |bounds, _, window, _| {
+                if duration > 0.0 {
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture { update_drag(event, window, cx); }
+                    });
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture { finish_drag(event, window, cx); }
+                    });
+                }
+                let width = (f32::from(bounds.size.width) - INSET * 2.0).max(0.0);
+                let left = bounds.origin.x + px(INSET);
+                let center = bounds.origin.y + bounds.size.height / 2.0;
+                paint_rail.set((f32::from(left), width));
+                if width == 0.0 { return; }
+                let rail_bounds = Bounds { origin: point(left, center - px(2.0)), size: size(px(width), px(4.0)) };
+                let rail_color = rgba((palette.text_muted << 8) | 0x52);
+                window.paint_quad(fill(rail_bounds, rail_color).corner_radii(px(2.0)));
+                if duration <= 0.0 { return; }
+                let progress = width * ratio;
+                if progress > 0.0 {
+                    let fill_bounds = Bounds { size: size(px(progress), px(4.0)), ..rail_bounds };
+                    window.paint_quad(fill(fill_bounds, rgb(palette.accent)).corner_radii(px(2.0)));
+                }
+                let x = left + px(progress);
+                let radius = if active { 6.5 } else { 4.5 };
+                let dot = Bounds { origin: point(x - px(radius), center - px(radius)), size: size(px(radius * 2.0), px(radius * 2.0)) };
+                window.paint_quad(fill(dot, rgb(palette.accent)).corner_radii(px(radius))
+                    .border_widths(px(1.0)).border_color(rgb(palette.on_accent)));
+            }).absolute().inset_0());
+        if duration <= 0.0 { return scrub; }
+
+        let down_preview = self.preview.clone();
+        let key_preview = self.preview;
+        let key_seek = self.seek;
+        scrub.on_mouse_down(MouseButton::Left, cx.listener(move |_, event: &MouseDownEvent, window, cx| {
+            focus.focus(window, cx);
+            down_preview.set(Some(down_value(f32::from(event.position.x))));
+            cx.stop_propagation();
+            cx.notify();
+        }))
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+            let value = match event.keystroke.key.as_str() {
+                "left" => playing_position - 1.0,
+                "right" => playing_position + 1.0,
+                "home" => 0.0,
+                "end" => duration,
+                "escape" if key_preview.take().is_some() => {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                _ => return,
+            };
+            key_seek(view, value.clamp(0.0, duration), window, cx);
+            cx.stop_propagation();
+            cx.notify();
+        }))
+    }
+}
+
+/// Media scrubber: tick ruler, progress band, playhead and caller-owned drag.
+pub struct Timeline<V> {
+    id: ElementId,
+    duration: f32,
+    playhead: f32,
+    width: f32,
+    height: f32,
+    step: f32,
+    marks: usize,
+    focus: FocusHandle,
+    drag: Rc<Cell<bool>>,
+    on_seek: Rc<dyn Fn(&mut V, f32, &mut Window, &mut Context<V>)>,
+    _view: PhantomData<fn(&mut V)>,
+}
+
+impl<V: 'static> Timeline<V> {
+    pub fn new(
+        id: ElementId,
+        duration: f32,
+        playhead: f32,
+        focus: &FocusHandle,
+        drag: Rc<Cell<bool>>,
+        on_seek: impl Fn(&mut V, f32, &mut Window, &mut Context<V>) + 'static,
+    ) -> Self {
+        let duration = duration.max(0.0);
+        Self {
+            id,
+            duration,
+            playhead: playhead.clamp(0.0, duration),
+            width: 560.0,
+            height: 56.0,
+            step: (duration / 100.0).max(0.01),
+            marks: 10,
+            focus: focus.clone(),
+            drag,
+            on_seek: Rc::new(on_seek),
+            _view: PhantomData,
+        }
+    }
+
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width.max(80.0);
+        self
+    }
+
+    pub fn step(mut self, step: f32) -> Self {
+        self.step = step.max(0.0);
+        self
+    }
+
+    pub fn marks(mut self, marks: usize) -> Self {
+        self.marks = marks.max(2);
+        self
+    }
+
+    pub fn into_element(
+        self,
+        palette: ControlPalette,
+        metrics: ControlMetrics,
+        cx: &mut Context<V>,
+    ) -> Stateful<Div> {
+        let width = self.width;
+        let height = self.height;
+        let duration = self.duration;
+        let playhead = self.playhead;
+        let step = self.step;
+        let norm = if duration > 0.0 {
+            (playhead / duration).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let x = norm * width;
+        let origin = Rc::new(Cell::new(0.0));
+        let paint_origin = origin.clone();
+        let drag = self.drag.clone();
+        let ruler_y = height - 18.0;
+
+        let mut root = div()
+            .id(self.id)
+            .relative()
+            .w(px(width))
+            .h(px(height))
+            .rounded(px(metrics.control_radius))
+            .border_1()
+            .border_color(rgba(0x00000000))
+            .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
+            .track_focus(&self.focus)
+            .cursor_pointer()
+            .child(
+                canvas(
+                    move |bounds, _, _| bounds,
+                    move |_outer, bounds, _window, _| {
+                        paint_origin.set(f32::from(bounds.origin.x));
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .right(px(0.0))
+                    .top(px(ruler_y))
+                    .h(px(1.0))
+                    .bg(rgb(palette.border)),
+            );
+
+        for index in 0..self.marks {
+            let t = index as f32 / (self.marks - 1) as f32;
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(px(t * (width - 1.0)))
+                    .top(px(ruler_y))
+                    .w(px(1.0))
+                    .h(px(if index % 5 == 0 { 8.0 } else { 4.0 }))
+                    .bg(rgb(palette.border)),
+            );
+        }
+
+        root = root
+            .child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(18.0))
+                    .w(px(x))
+                    .h(px(3.0))
+                    .rounded_full()
+                    .bg(rgb(palette.text)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px((x - 2.0).max(0.0)))
+                    .top(px(8.0))
+                    .w(px(4.0))
+                    .h(px(height - 30.0))
+                    .rounded_full()
+                    .bg(rgb(palette.text)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px((x - 5.0).clamp(0.0, width - 10.0)))
+                    .top(px(4.0))
+                    .w(px(10.0))
+                    .h(px(10.0))
+                    .rounded_full()
+                    .bg(rgb(palette.text))
+                    .border_2()
+                    .border_color(rgb(palette.card)),
+            );
+
+        let focus = self.focus.clone();
+        let seek = self.on_seek.clone();
+        let origin_down = origin.clone();
+        let origin_move = origin.clone();
+        let drag_down = drag.clone();
+        let drag_move = drag.clone();
+        let drag_up = drag.clone();
+
+        root.on_mouse_down(
+            MouseButton::Left,
+            cx.listener({
+                let seek = seek.clone();
+                move |view: &mut V,
+                      event: &MouseDownEvent,
+                      window: &mut Window,
+                      cx: &mut Context<V>| {
+                    focus.focus(window, cx);
+                    drag_down.set(true);
+                    let local = f32::from(event.position.x) - origin_down.get();
+                    seek(
+                        view,
+                        timeline_value_at(local, width, duration),
+                        window,
+                        cx,
+                    );
+                }
+            }),
+        )
+        .on_mouse_move(cx.listener({
+            let seek = seek.clone();
+            move |view: &mut V,
+                  event: &MouseMoveEvent,
+                  window: &mut Window,
+                  cx: &mut Context<V>| {
+                if !drag_move.get() {
+                    return;
+                }
+                let local = f32::from(event.position.x) - origin_move.get();
+                seek(
+                    view,
+                    timeline_value_at(local, width, duration),
+                    window,
+                    cx,
+                );
+            }
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener({
+                let drag_up = drag_up.clone();
+                move |_: &mut V, _: &MouseUpEvent, _: &mut Window, _: &mut Context<V>| {
+                    drag_up.set(false);
+                }
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener({
+                let drag_up = drag_up.clone();
+                move |_: &mut V, _: &MouseUpEvent, _: &mut Window, _: &mut Context<V>| {
+                    drag_up.set(false);
+                }
+            }),
+        )
+        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+            let next = match event.keystroke.key.as_str() {
+                "left" => playhead - step,
+                "right" => playhead + step,
+                "home" => 0.0,
+                "end" => duration,
+                _ => return,
+            };
+            cx.stop_propagation();
+            seek(view, next.clamp(0.0, duration), window, cx);
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seek_maps_and_clamps() {
+        assert_eq!(timeline_value_at(0.0, 200.0, 100.0), 0.0);
+        assert_eq!(timeline_value_at(100.0, 200.0, 100.0), 50.0);
+        assert_eq!(timeline_value_at(500.0, 200.0, 100.0), 100.0);
+        assert_eq!(timeline_value_at(f32::NAN, 200.0, 100.0), 0.0);
+    }
+}

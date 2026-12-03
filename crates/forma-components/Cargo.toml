@@ -1,0 +1,22 @@
+[package]
+name = "forma-components"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui = { workspace = true }
+forma-theme = { path = "../forma-theme" }
+forma-geometry = { path = "../forma-geometry" }
+forma-typography = { path = "../forma-typography" }
+forma-motion = { path = "../forma-motion" }
+forma-interaction = { path = "../forma-interaction" }
+forma-layout = { path = "../forma-layout" }
+forma-spatial = { path = "../forma-spatial" }
+forma-gpui = { path = "../forma-gpui" }
+forma-material = { path = "../forma-material" }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
+gpui_platform = { workspace = true }

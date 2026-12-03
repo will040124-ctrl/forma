@@ -1,0 +1,9 @@
+[package]
+name = "forma-layout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+forma-motion = { path = "../forma-motion" }
+forma-theme = { path = "../forma-theme" }

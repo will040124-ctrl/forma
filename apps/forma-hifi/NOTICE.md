@@ -1,0 +1,25 @@
+# Forma HiFi — 第三方声明
+
+本应用（`apps/forma-hifi`）以 **AGPL-3.0-only** 发布，因其链接以下 AGPL 上游：
+
+- **Folia-rust** — https://github.com/Techuouo520/Folia-rust
+  rev `cdb110dcd54db5cc41c1052f866d1ddac1a044d3`（2026-11-30 main）。
+  复用范围：`folia-lyrics`（歌词格式探测与解析：LRC / 增强 LRC / VTT / TTML / YRC / QRC / KRC）
+  、`folia-core`（行/逐字时间轴类型）、`folia-omni`（在线音源接口）和 `folia-store`（存储组件）。
+  渲染、动效与界面由 Forma UI 实现。
+  未复用其 wgpu 渲染栈（folia-render / folia-ui / cryoglyph）。
+  **发行源码**：源码包内含随该版本构建的组件和许可证。上游工作区的 Rust 版本被设为 1.95，便于使用当前工具链构建。
+
+其余依赖许可：
+
+- **symphonia** 0.6.1 — MPL-2.0（仅调用 API，未修改其源文件）
+- **ncmdump** 0.8.0 — MIT（ncm 本地解密，经 forma-library 引入；仅限本人下载文件自用转换）
+- **wasapi** 0.28.0 — MIT
+- **lofty** 0.25.5 — MIT / Apache-2.0
+- **realfft** 3.5.1 — MIT
+- **image** 0.25 — MIT / Apache-2.0
+- **GPUI (gpui-pre)** 0.3.14 — Apache-2.0（zed 快照 f126950）
+- **icu_segmenter**（经 folia-lyrics 引入）— Unicode-DFS-2016 / MIT（ICU4X 数据）
+
+仓库其余 crate（`forma-*`、`forma-audio`、`forma-library`）保持 Apache-2.0。
+测试音频与封面为本地合成（`scripts/gen-hifi-testlib.py`），不含第三方版权素材。

@@ -1,0 +1,120 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["test", "crates/cryoglyph"]
+
+[workspace.package]
+version = "0.1.3"
+edition = "2024"
+rust-version = "1.95"
+license = "AGPL-3.0-only"
+repository = "https://github.com/Techuouo520/Folia-rust"
+
+[workspace.dependencies]
+bytes = "1.12.1"
+futures-util = { version = "0.3.34", features = ["sink"] }
+rumqttc = { version = "=0.25.1", default-features = false }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "=0.7.1"
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
+unicode-script = "0.5.8"
+unicode-vo = "0.1.0"
+folia-core = { path = "crates/folia-core" }
+folia-media = { path = "crates/folia-media" }
+folia-ai = { path = "crates/folia-ai" }
+folia-acoustics = { path = "crates/folia-acoustics" }
+folia-store = { path = "crates/folia-store" }
+folia-i18n = { path = "crates/folia-i18n" }
+folia-ui = { path = "crates/folia-ui" }
+folia-lyrics = { path = "crates/folia-lyrics" }
+folia-library = { path = "crates/folia-library" }
+folia-omni = { path = "crates/folia-omni" }
+folia-player = { path = "crates/folia-player" }
+folia-visualizer = { path = "crates/folia-visualizer" }
+folia-render = { path = "crates/folia-render" }
+folia-analysis = { path = "crates/folia-analysis" }
+
+aes = "=0.8.4"
+chacha20 = "=0.10.2"
+anyhow = "1.0.104"
+base64 = "0.23.1"
+bytemuck = "1.25.2"
+parking_lot = "0.12.5"
+wgpu = "27.0.1"
+cpal = "0.18.2"
+directories = "6.0.0"
+encoding_rs = "0.8.44"
+flate2 = "=1.1.10"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+icu_segmenter = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+lyon_path = "1.0.19"
+svgtypes = "0.16.2"
+iced = { version = "0.14.0", default-features = false, features = ["advanced", "canvas", "crisp", "image-without-codecs", "linux-theme-detection", "svg", "thread-pool", "tokio", "wayland", "web-colors", "wgpu", "x11"] }
+iced_wgpu = "=0.14.0"
+iced_runtime = "0.14.0"
+keyring = "=4.2.0"
+librespot-audio = { version = "=0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"] }
+librespot-core = { version = "=0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"] }
+librespot-metadata = { version = "=0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"] }
+lofty = "0.25.5"
+libloading = "0.9.1"
+lucide-static-svg = "1.65.0"
+md-5 = "=0.10.6"
+num-bigint = "=0.4.8"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
+open = "=5.3.2"
+qrcode = { version = "=0.14.1", default-features = false }
+quick-xml = "0.42.0"
+rayon = "1.12.0"
+realfft = "3.5.1"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "form", "gzip", "deflate"] }
+rquickjs = "=0.14.0"
+rsa = "=0.9.10"
+rfd = "0.17.2"
+ring = "=0.17.14"
+rtrb = "0.4.1"
+rubato = "5.0.1"
+rusqlite = { version = "0.41.1", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+symphonia = { version = "0.6.1", features = ["all"] }
+sys-locale = "0.3.2"
+sysinfo = { version = "=0.36.1", default-features = false, features = ["system"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", default-features = false, features = ["sync", "rt", "time", "net", "macros"] }
+url = "2.5.8"
+zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
+toml = "1.1.8"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+walkdir = "2.5.0"
+winresource = { version = "0.1.34", default-features = false }
+winit = "=0.30.13"
+x11rb = "0.13.2"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+zhconv = "0.4.2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+# Coverage gamma for dark text in web color mode; see crates/cryoglyph/PATCH.md.
+[patch.crates-io]
+cryoglyph = { path = "crates/cryoglyph" }
+
+# File and line numbers in backtraces without full debug info; keeps target/ a fraction of the size.
+[profile.dev]
+debug = "line-tables-only"
