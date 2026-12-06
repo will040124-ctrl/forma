@@ -7,9 +7,11 @@ license.workspace = true
 [dependencies]
 gpui = { workspace = true }
 forma-core = { path = "../forma-core" }
+forma-geometry = { path = "../forma-geometry" }
 forma-material = { path = "../forma-material" }
 forma-gpu = { path = "../forma-gpu" }
 forma-motion = { path = "../forma-motion" }
+forma-theme = { path = "../forma-theme" }
 anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 smallvec = "1"

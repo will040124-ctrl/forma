@@ -3,6 +3,8 @@
 
 pub mod bands;
 pub mod decode;
+pub mod dsd;
+pub mod dsp;
 pub mod engine;
 pub mod ring;
 pub mod sink;
@@ -10,7 +12,9 @@ pub mod sink;
 #[cfg(windows)]
 pub mod wasapi_sink;
 
-pub use decode::{probe, AudioSpec, DecodeError, Decoder, Probe};
+pub use bands::StereoMeter;
+pub use decode::{probe, AudioSpec, DecodeError, Decoder, MediaSource, Probe, StreamInput, StreamReadState, StreamSourceFactory};
+pub use dsp::{CrossfeedMode, DsdMode, DspConfig, EqBand, FilterKind, LoudnessStats, ReplayGainMode, TrackReplayGain};
 pub use engine::{Command, Engine, Snapshot};
 pub use ring::SharedRing;
 pub use sink::{NullSink, OutputDevice, OutputMode, OutputPreferences, OutputRoute, Sink};

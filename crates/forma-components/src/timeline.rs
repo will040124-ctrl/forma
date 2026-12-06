@@ -2,8 +2,10 @@ use std::{
     cell::Cell,
     marker::PhantomData,
     rc::Rc,
+    time::Instant,
 };
 
+use forma_motion::{MotionPreset, MotionValue};
 use forma_theme::{ControlMetrics, ControlPalette};
 use gpui::{
     Bounds, Context, DispatchPhase, Div, ElementId, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -27,6 +29,7 @@ pub struct MediaScrubber<V> {
     focus: FocusHandle,
     preview: Rc<Cell<Option<f32>>>,
     seek: Rc<dyn Fn(&mut V, f32, &mut Window, &mut Context<V>)>,
+    tactile_motion: Option<bool>,
 }
 
 impl<V: 'static> MediaScrubber<V> {
@@ -38,7 +41,12 @@ impl<V: 'static> MediaScrubber<V> {
         preview: Rc<Cell<Option<f32>>>,
         seek: impl Fn(&mut V, f32, &mut Window, &mut Context<V>) + 'static,
     ) -> Self {
-        Self { id, duration: duration.max(0.0), position, focus: focus.clone(), preview, seek: Rc::new(seek) }
+        Self { id, duration: duration.max(0.0), position, focus: focus.clone(), preview, seek: Rc::new(seek), tactile_motion: None }
+    }
+
+    pub fn tactile(mut self, reduced_motion: bool) -> Self {
+        self.tactile_motion = Some(reduced_motion);
+        self
     }
 
     pub fn into_element(self, palette: ControlPalette, cx: &mut Context<V>) -> Stateful<Div> {
@@ -46,6 +54,9 @@ impl<V: 'static> MediaScrubber<V> {
         let playing_position = self.preview.get().unwrap_or(self.position).clamp(0.0, self.duration);
         let active = self.preview.get().is_some();
         let duration = self.duration;
+        let motion = self.tactile_motion;
+        let visual_id = crate::support::sub_id(&self.id, "scrubber-lane");
+        let shadow = crate::support::cap_shadow(palette);
         let ratio = if duration > 0.0 { playing_position / duration } else { 0.0 };
         let rail = Rc::new(Cell::new((0.0, 0.0)));
         let paint_rail = rail.clone();
@@ -90,7 +101,12 @@ impl<V: 'static> MediaScrubber<V> {
             .border_color(rgba(0x00000000))
             .focus_visible(move |s| s.border_color(rgb(palette.focus_ring)))
             .when(duration > 0.0, |s| s.cursor_pointer())
-            .child(canvas(|_, _, _| (), move |bounds, _, window, _| {
+            .when(motion.is_some(), |s| s.on_hover(cx.listener(|_, _: &bool, _, cx| cx.notify())))
+            .child(canvas(move |_, window, cx| {
+                motion.map(|_| window.use_keyed_state(visual_id, cx, |_, _| {
+                    (MotionValue::new(4.0, MotionPreset::Focus), Instant::now())
+                }))
+            }, move |bounds, visual, window, cx| {
                 if duration > 0.0 {
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture { update_drag(event, window, cx); }
@@ -104,20 +120,40 @@ impl<V: 'static> MediaScrubber<V> {
                 let center = bounds.origin.y + bounds.size.height / 2.0;
                 paint_rail.set((f32::from(left), width));
                 if width == 0.0 { return; }
-                let rail_bounds = Bounds { origin: point(left, center - px(2.0)), size: size(px(width), px(4.0)) };
-                let rail_color = rgba((palette.text_muted << 8) | 0x52);
-                window.paint_quad(fill(rail_bounds, rail_color).corner_radii(px(2.0)));
+                let thickness = if let Some(visual) = visual {
+                    let engaged = duration > 0.0 && (active || bounds.contains(&window.mouse_position()));
+                    visual.update(cx, |(spring, previous), _| {
+                        let now = Instant::now();
+                        spring.set_reduced(motion.unwrap_or(false));
+                        spring.retarget(if engaged { 7.0 } else { 4.0 });
+                        spring.step(now.duration_since(*previous).as_secs_f32().clamp(1.0 / 240.0, 0.05));
+                        *previous = now;
+                        if !spring.is_settled() {
+                            window.request_animation_frame();
+                        }
+                        spring.value()
+                    })
+                } else { 4.0 };
+                let corners = px(thickness / 2.0);
+                let rail_bounds = Bounds { origin: point(left, center - corners), size: size(px(width), px(thickness)) };
+                let rail_color = if motion.is_some() { rgba(palette.elevation().well_bg) } else { rgba((palette.text_muted << 8) | 0x52) };
+                window.paint_quad(fill(rail_bounds, rail_color).corner_radii(corners));
                 if duration <= 0.0 { return; }
                 let progress = width * ratio;
                 if progress > 0.0 {
-                    let fill_bounds = Bounds { size: size(px(progress), px(4.0)), ..rail_bounds };
-                    window.paint_quad(fill(fill_bounds, rgb(palette.accent)).corner_radii(px(2.0)));
+                    let fill_bounds = Bounds { size: size(px(progress), px(thickness)), ..rail_bounds };
+                    window.paint_quad(fill(fill_bounds, rgb(palette.accent)).corner_radii(corners));
                 }
                 let x = left + px(progress);
-                let radius = if active { 6.5 } else { 4.5 };
+                let radius = if motion.is_some() { 6.0 + (thickness - 4.0) / 2.0 } else if active { 6.5 } else { 4.5 };
                 let dot = Bounds { origin: point(x - px(radius), center - px(radius)), size: size(px(radius * 2.0), px(radius * 2.0)) };
-                window.paint_quad(fill(dot, rgb(palette.accent)).corner_radii(px(radius))
-                    .border_widths(px(1.0)).border_color(rgb(palette.on_accent)));
+                if motion.is_some() {
+                    window.paint_drop_shadows(dot, gpui::Corners::all(px(radius)), &shadow);
+                }
+                let (thumb, border) = if motion.is_some() { (rgb(0xffffff), rgba(palette.elevation().cap_border)) }
+                    else { (rgb(palette.accent), rgb(palette.on_accent)) };
+                window.paint_quad(fill(dot, thumb).corner_radii(px(radius))
+                    .border_widths(px(1.0)).border_color(border));
             }).absolute().inset_0());
         if duration <= 0.0 { return scrub; }
 

@@ -4,6 +4,7 @@
 //! is counted as an underrun by the engine.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 struct Inner {
@@ -15,14 +16,21 @@ pub struct SharedRing {
     inner: Mutex<Inner>,
     space: Condvar,
     cap: usize,
+    /// Lock-free mirror of `inner.buf.len()` so UI snapshots and decode watermarks
+    /// never contend with the realtime audio output thread.
+    len: AtomicUsize,
 }
 
 impl SharedRing {
     pub fn new(cap: usize) -> Arc<Self> {
         Arc::new(Self {
-            inner: Mutex::new(Inner { buf: VecDeque::new(), closed: false }),
+            inner: Mutex::new(Inner {
+                buf: VecDeque::with_capacity(cap),
+                closed: false,
+            }),
             space: Condvar::new(),
             cap,
+            len: AtomicUsize::new(0),
         })
     }
 
@@ -39,13 +47,50 @@ impl SharedRing {
             }
             let n = (self.cap - g.buf.len()).min(samples.len() - i);
             g.buf.extend(&samples[i..i + n]);
+            self.len.store(g.buf.len(), Ordering::Release);
             i += n;
         }
     }
 
-    /// Output-thread side: non-blocking; missing samples become silence.
+    /// Queues whole frames that fit now in small lock holds so the output thread
+    /// never observes long mutex contention.
+    pub(crate) fn push_available(&self, samples: &[f32], channels: usize) -> usize {
+        let ch = channels.max(1);
+        let max_batch = (2048 / ch).max(1) * ch;
+        let mut inner = self.inner.lock().unwrap();
+        if inner.closed {
+            return 0;
+        }
+        let limit = (self.cap.saturating_sub(inner.buf.len()))
+            .min(samples.len())
+            .min(max_batch);
+        let count = limit - limit % ch;
+        if count > 0 {
+            inner.buf.extend(&samples[..count]);
+            self.len.store(inner.buf.len(), Ordering::Release);
+        }
+        count
+    }
+
+    /// Output-thread side: bounded non-blocking acquisition that rides out brief
+    /// microsecond producer copies instead of dropping a whole DMA period.
     pub fn pop_try(&self, out: &mut [f32]) -> usize {
-        let Ok(mut g) = self.inner.try_lock() else { return 0 };
+        let mut guard = None;
+        for attempt in 0..68 {
+            if let Ok(g) = self.inner.try_lock() {
+                guard = Some(g);
+                break;
+            }
+            if attempt < 64 {
+                std::hint::spin_loop();
+            } else {
+                std::thread::yield_now();
+            }
+        }
+        let Some(mut g) = guard else {
+            out.fill(0.0);
+            return 0;
+        };
         let n = g.buf.len().min(out.len());
         for (dst, src) in out.iter_mut().zip(g.buf.drain(..n)) {
             *dst = src;
@@ -53,17 +98,22 @@ impl SharedRing {
         for dst in out.iter_mut().skip(n) {
             *dst = 0.0;
         }
+        self.len.store(g.buf.len(), Ordering::Release);
+        drop(g);
         self.space.notify_one();
         n
     }
 
     pub fn clear(&self) {
-        self.inner.lock().unwrap().buf.clear();
+        let mut g = self.inner.lock().unwrap();
+        g.buf.clear();
+        self.len.store(0, Ordering::Release);
+        drop(g);
         self.space.notify_one();
     }
 
     pub fn len(&self) -> usize {
-        self.inner.lock().unwrap().buf.len()
+        self.len.load(Ordering::Acquire)
     }
 
     pub fn close(&self) {

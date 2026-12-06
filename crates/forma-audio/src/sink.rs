@@ -49,10 +49,23 @@ pub trait Sink: 'static {
     fn configure(&mut self, _preferences: &OutputPreferences) {}
     fn route(&self) -> OutputRoute { OutputRoute::default() }
     fn take_error(&mut self) -> Option<String> { None }
+    /// Whether a default-device notification calls for reopening this output.
+    fn take_route_change(&mut self) -> bool { false }
+    /// Whether a write failure on an already open output can be retried.
+    fn can_reconnect(&self) -> bool { false }
     fn open(&mut self, spec: &AudioSpec) -> Result<(), String>;
+    /// Suspend or resume the device clock, retaining its queued samples.
+    fn set_paused(&mut self, _paused: bool) -> Result<(), String> { Ok(()) }
+    /// Discard audio already buffered in the sink after a timeline jump.
+    fn flush(&mut self) -> Result<(), String> { Ok(()) }
+    /// When true (e.g. DSD over PCM), skip software gain and de-click fades so
+    /// carrier marker bytes remain bit-identical.
+    fn set_raw_passthrough(&mut self, _raw: bool) {}
     /// Pull up to `frames` frames from the ring, apply `gain`, and hand them to
     /// the device. Returns frames actually written.
     fn pump(&mut self, ring: &SharedRing, frames: usize, gain: f32) -> usize;
+    /// Whether samples already submitted to the device have finished playing.
+    fn is_drained(&self) -> bool { true }
     fn mode(&self) -> OutputMode;
     fn info(&self) -> OutputInfo;
     fn close(&mut self);
@@ -61,27 +74,29 @@ pub trait Sink: 'static {
 pub struct NullSink {
     pub written: Arc<AtomicU64>,
     rate: u32,
+    channels: usize,
 }
 
 impl NullSink {
     pub fn new() -> Self {
-        Self { written: Arc::new(AtomicU64::new(0)), rate: 44100 }
+        Self { written: Arc::new(AtomicU64::new(0)), rate: 44100, channels: 2 }
     }
 }
 
 impl Sink for NullSink {
     fn open(&mut self, spec: &AudioSpec) -> Result<(), String> {
         self.rate = spec.sample_rate;
+        self.channels = usize::from(spec.channels.max(1));
         Ok(())
     }
     fn pump(&mut self, ring: &SharedRing, frames: usize, _gain: f32) -> usize {
-        let mut buf = vec![0.0f32; frames * 2];
+        let mut buf = vec![0.0f32; frames * self.channels];
         let n = ring.pop_try(&mut buf);
-        self.written.fetch_add((n / 2) as u64, Ordering::Relaxed);
+        self.written.fetch_add((n / self.channels) as u64, Ordering::Relaxed);
         std::thread::sleep(std::time::Duration::from_secs_f64(
             frames as f64 / self.rate as f64,
         ));
-        n / 2
+        n / self.channels
     }
     fn mode(&self) -> OutputMode {
         OutputMode::Shared

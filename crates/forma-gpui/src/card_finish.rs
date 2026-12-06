@@ -1,13 +1,30 @@
 //! A small analytical surface for cards that do not need live refraction.
 
 use forma_core::color::LinearRgba;
+use forma_geometry::CONTINUOUS_RECT_SMOOTHNESS;
 use forma_material::AetherPreset;
 use std::f32::consts::TAU;
 
 use gpui::{
-    Background, Corners, IntoElement, Rgba, canvas, fill, linear_color_stop, linear_gradient,
-    prelude::*, px, rgb,
+    Background, IntoElement, Pixels, Rgba, Size, canvas, linear_color_stop, linear_gradient,
+    prelude::*, rgb,
 };
+use crate::{squircle_fill_path, squircle_stroke_path};
+
+/// Express stops against the whole surface projection, even when GPUI
+/// switches which dimension it uses to normalize the gradient axis.
+pub fn projected_gradient_stops(size: Size<Pixels>, angle: f32, offset: [f32; 2], stops: [f32; 2]) -> [f32; 2] {
+    let width = f32::from(size.width).max(1.0);
+    let height = f32::from(size.height).max(1.0);
+    let (sin, cos) = (angle - 90.0).to_radians().sin_cos();
+    let longest = width.max(height);
+    let (x, y) = (cos * width / longest, sin * height / longest);
+    let extent = if x.abs() > y.abs() { width } else { height };
+    let normalization = x.hypot(y) * extent;
+    let span = (x.abs() * width + y.abs() * height) / normalization;
+    let shift = (x * width * offset[0] + y * height * offset[1]) / normalization;
+    stops.map(|stop| 0.5 + (stop - 0.5) * span + shift)
+}
 
 /// Lighting layers drawn with the platform renderer over one rounded shape.
 /// No intermediate image, texture cache or secondary graphics device is needed.
@@ -126,7 +143,10 @@ impl CardFinish {
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
-                let corners = Corners::all(px(radius.max(0.0)));
+                let smoothness = CONTINUOUS_RECT_SMOOTHNESS;
+                let Some(surface) = squircle_fill_path(bounds, radius, smoothness) else {
+                    return;
+                };
                 if let Some((colors, seconds, strength)) = self.flow {
                     let phase = seconds * TAU / 48.0;
                     let (neutral, dark, middle, light): (f32, f32, f32, f32) = if self.light_theme {
@@ -140,17 +160,25 @@ impl CardFinish {
                         tint.s = (tint.s * 1.24).min(0.73);
                         Rgba::from(tint)
                     };
-                    let primary_axis = self.axis + 42.0 * phase.sin();
+                    let (sin, cos) = phase.sin_cos();
+                    let primary_axis = self.axis + 16.0 * sin;
+                    let [start, end] = projected_gradient_stops(
+                        bounds.size, primary_axis, [0.16 * cos, 0.12 * sin], [-0.12, 1.12],
+                    );
                     let primary = linear_gradient(
                         primary_axis,
-                        linear_color_stop(grade(colors[2], light), 0.0),
-                        linear_color_stop(grade(colors[0], dark), 1.0),
+                        linear_color_stop(grade(colors[2], light), start),
+                        linear_color_stop(grade(colors[0], dark), end),
                     );
-                    window.paint_quad(fill(bounds, primary.opacity(self.base_opacity)).corner_radii(corners));
+                    window.paint_path(surface.clone(), primary.opacity(self.base_opacity));
 
                     let accent = grade(colors[1], middle);
-                    let accent_axis = 275.0 + 54.0 * (phase + 1.2).sin();
-                    let accent_end = 0.78 + 0.16 * (2.0 * phase - 0.3).cos();
+                    let (accent_sin, accent_cos) = (phase + 1.2).sin_cos();
+                    let accent_axis = self.axis + 128.0 + 18.0 * accent_sin;
+                    let accent_end = 0.91 + 0.10 * (2.0 * phase - 0.3).cos();
+                    let [start, end] = projected_gradient_stops(
+                        bounds.size, accent_axis, [0.34 * accent_sin, 0.24 * accent_cos], [-0.20, accent_end],
+                    );
                     let sweep = linear_gradient(
                         accent_axis,
                         linear_color_stop(
@@ -158,26 +186,56 @@ impl CardFinish {
                                 a: self.gloss * strength,
                                 ..accent
                             },
-                            0.0,
+                            start,
                         ),
-                        linear_color_stop(Rgba { a: 0.0, ..accent }, accent_end),
+                        linear_color_stop(Rgba { a: 0.0, ..accent }, end),
                     );
-                    window.paint_quad(fill(bounds, sweep.opacity(self.base_opacity)).corner_radii(corners));
+                    window.paint_path(surface.clone(), sweep.opacity(self.base_opacity));
                 } else {
-                    window.paint_quad(fill(bounds, self.base.opacity(self.base_opacity)).corner_radii(corners));
+                    window.paint_path(surface.clone(), self.base.opacity(self.base_opacity));
                 }
 
-                window.paint_quad(fill(bounds, self.light.opacity(self.base_opacity)).corner_radii(corners));
+                let mouse = window.mouse_position();
+                let pointer_hover = bounds.contains(&mouse);
+                let (ptr_nx, ptr_ny) = if pointer_hover {
+                    let bw = f32::from(bounds.size.width).max(1.0);
+                    let bh = f32::from(bounds.size.height).max(1.0);
+                    let nx = ((f32::from(mouse.x) - f32::from(bounds.origin.x)) / bw * 2.0 - 1.0).clamp(-1.0, 1.0);
+                    let ny = ((f32::from(mouse.y) - f32::from(bounds.origin.y)) / bh * 2.0 - 1.0).clamp(-1.0, 1.0);
+                    (nx, ny)
+                } else {
+                    (0.0, 0.0)
+                };
+
+                window.paint_path(surface.clone(), self.light.opacity(self.base_opacity));
                 if let Some((angle, extent)) = self.reflection {
                     let highlight = rgb(0xfffff9);
                     let phase = self.ambient_time * TAU / 32.0;
-                    let angle = angle + 23.0 * phase.sin();
+                    let angle = angle + 23.0 * phase.sin() + ptr_nx * 24.0 - ptr_ny * 14.0;
                     let extent = (extent + 0.14 * (phase + 0.8).cos()).clamp(0.12, 0.98);
-                    let amount = self.gloss * if self.light_theme { 0.31 } else { 0.23 };
+                    let [start, end] = projected_gradient_stops(bounds.size, angle, [0.0, 0.0], [0.0, extent]);
+                    let amount = self.gloss * if self.light_theme { 0.31 } else { 0.23 }
+                        + if pointer_hover { 0.05 } else { 0.0 };
                     let edge_light = linear_gradient(angle,
-                        linear_color_stop(highlight.opacity(amount), 0.0),
-                        linear_color_stop(highlight.opacity(0.0), extent));
-                    window.paint_quad(fill(bounds, edge_light).corner_radii(corners));
+                        linear_color_stop(highlight.opacity(amount), start),
+                        linear_color_stop(highlight.opacity(0.0), end));
+                    window.paint_path(surface, edge_light);
+                }
+                if let Some(edge) = squircle_stroke_path(bounds, radius, smoothness, 1.0) {
+                    let opacity = self.base_opacity * if self.light_theme { 0.26 } else { 0.14 };
+                    window.paint_path(edge, rgb(0xfffff9).opacity(opacity));
+                }
+                if pointer_hover
+                    && let Some(edge) = squircle_stroke_path(bounds, radius, smoothness, 1.25)
+                {
+                    let ptr_angle = ptr_ny.atan2(ptr_nx).to_degrees() + 90.0;
+                    let [start, end] = projected_gradient_stops(bounds.size, ptr_angle, [0.0, 0.0], [0.0, 0.65]);
+                    let rim = linear_gradient(
+                        ptr_angle,
+                        linear_color_stop(rgb(0xffffff).opacity(0.20), start),
+                        linear_color_stop(rgb(0xffffff).opacity(0.0), end),
+                    );
+                    window.paint_path(edge, rim);
                 }
             },
         )

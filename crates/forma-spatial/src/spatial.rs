@@ -333,6 +333,15 @@ impl SpatialCanvas {
         self.inertia = world_velocity;
     }
 
+    /// Converts screen-space release velocity (px/s) into clamped world-space pan inertia.
+    pub fn fling_screen(&mut self, screen_velocity: [f32; 2]) {
+        let zoom = self.zoom.target.clamp(self.min_zoom, self.max_zoom);
+        let max_speed = 2400.0 / zoom;
+        let vx = (-screen_velocity[0] / zoom).clamp(-max_speed, max_speed);
+        let vy = (-screen_velocity[1] / zoom).clamp(-max_speed, max_speed);
+        self.inertia = [vx, vy];
+    }
+
     pub fn stop_inertia(&mut self) {
         self.inertia = [0.0, 0.0];
     }
@@ -909,5 +918,17 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn fling_screen_maps_opposite_world_velocity_and_clamps() {
+        let mut canvas = SpatialCanvas::new([800.0, 600.0], 2.0, [0.0, 0.0], 0.5, 4.0);
+        canvas.fling_screen([400.0, -200.0]);
+        assert!((canvas.inertia[0] + 200.0).abs() < 1e-4);
+        assert!((canvas.inertia[1] - 100.0).abs() < 1e-4);
+
+        canvas.fling_screen([100_000.0, -100_000.0]);
+        assert!((canvas.inertia[0].abs() - 1200.0).abs() < 1e-4);
+        assert!((canvas.inertia[1].abs() - 1200.0).abs() < 1e-4);
     }
 }

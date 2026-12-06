@@ -8,5 +8,17 @@ rust-version.workspace = true
 [dependencies]
 forma-material = { path = "../forma-material" }
 bytemuck = { version = "1", features = ["derive"] }
+
+[target.'cfg(not(windows))'.dependencies]
 pollster = "0.4"
 wgpu = "30"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D_Fxc",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+] }

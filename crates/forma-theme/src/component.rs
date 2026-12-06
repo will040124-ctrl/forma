@@ -4,6 +4,28 @@
 use forma_motion::{MotionPreset, Spring};
 use forma_typography::type_scale;
 
+/// Glass palette. Colors use sRGB `0xRRGGBBAA`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassTokens {
+    pub plate_tint: u32,
+    pub plate_rim: u32,
+    pub plate_sub_tint: u32,
+    pub saturate: f32,
+    pub blur_level: f32,
+}
+
+/// Recessed wells, elevated caps and their boundaries. Colors use sRGB `0xRRGGBBAA`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ElevationTokens {
+    pub well_bg: u32,
+    pub well_hover: u32,
+    pub cap_bg: u32,
+    pub cap_hover: u32,
+    pub cap_border: u32,
+    pub hairline: u32,
+    pub shadow: u32,
+}
+
 /// Colors for one component theme. Values are sRGB `0xRRGGBB`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ControlPalette {
@@ -26,6 +48,54 @@ pub struct ControlPalette {
 }
 
 impl ControlPalette {
+    fn is_dark(self) -> bool {
+        relative_luminance(self.text) >= relative_luminance(self.canvas)
+    }
+
+    pub fn glass(self) -> GlassTokens {
+        let (plate_tint, plate_rim, plate_sub_tint) = if self.is_dark() {
+            (0x161a22dc, 0xffffff2c, 0xffffff14)
+        } else {
+            (0xf4f6f8e2, 0xffffffc8, 0x1a1d220f)
+        };
+        GlassTokens {
+            plate_tint,
+            plate_rim,
+            plate_sub_tint,
+            saturate: 1.45,
+            blur_level: 3.5,
+        }
+    }
+
+    pub fn elevation(self) -> ElevationTokens {
+        if self.is_dark() {
+            ElevationTokens {
+                well_bg: 0xffffff14,
+                well_hover: 0xffffff21,
+                cap_bg: 0x2b313cf0,
+                cap_hover: 0x363d49ff,
+                cap_border: 0xffffff24,
+                hairline: 0xffffff18,
+                shadow: 0x0000005c,
+            }
+        } else {
+            ElevationTokens {
+                well_bg: 0x1a1d2211,
+                well_hover: 0x1a1d221c,
+                cap_bg: 0xffffffff,
+                cap_hover: 0xf7f9fcff,
+                cap_border: 0x1a1d2214,
+                hairline: 0x1a1d2214,
+                shadow: 0x0a0c0f24,
+            }
+        }
+    }
+
+    /// Secondary text on a translucent plate, including at the brightest and darkest backdrop extremes.
+    pub fn glass_text_muted(self) -> u32 {
+        if self.is_dark() { 0xe5e9f2 } else { 0x353d47 }
+    }
+
     pub const DARK: Self = Self {
         canvas: 0x0b0d10,
         card: 0x1d222a,
@@ -154,9 +224,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn glass_anchors_stay_readable_over_backdrop_extremes() {
+        for (palette, min_alpha) in [(ControlPalette::LIGHT, 0.70), (ControlPalette::DARK, 0.66)] {
+            let glass = palette.glass();
+            let elevation = palette.elevation();
+            let alpha = (glass.plate_tint & 255) as f32 / 255.0;
+            assert!(alpha >= min_alpha);
+            assert!((1.35..=1.55).contains(&glass.saturate));
+            assert!((0.0..=5.0).contains(&glass.blur_level));
+            assert!((elevation.well_bg & 255) < (elevation.well_hover & 255));
+            for backdrop in [0, 255] {
+                let plate = [24, 16, 8].into_iter().fold(0, |color, shift| {
+                    let tint = ((glass.plate_tint >> shift) & 255) as f32;
+                    (color << 8) | (alpha * tint + (1.0 - alpha) * backdrop as f32).round() as u32
+                });
+                assert!(contrast_ratio(palette.text, plate) >= 4.5);
+                assert!(contrast_ratio(palette.glass_text_muted(), plate) >= 4.5);
+            }
+        }
+    }
+
+    #[test]
     fn body_text_passes_aaa_on_surfaces() {
         for palette in [ControlPalette::DARK, ControlPalette::LIGHT] {
-            for surface in [palette.surface, palette.surface_hover, palette.surface_pressed] {
+            for surface in [
+                palette.surface,
+                palette.surface_hover,
+                palette.surface_pressed,
+            ] {
                 assert!(contrast_ratio(palette.text, surface) >= 7.0);
             }
         }

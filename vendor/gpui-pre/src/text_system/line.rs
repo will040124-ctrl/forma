@@ -460,6 +460,38 @@ impl WrappedLine {
         self.layout.len()
     }
 
+    /// Paint the cached glyph geometry with a single foreground color.
+    pub fn paint_colored(
+        &self,
+        origin: Point<Pixels>,
+        line_height: Pixels,
+        align: TextAlign,
+        align_width: Option<Pixels>,
+        color: Hsla,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<()> {
+        let ink = DecorationRun {
+            len: self.len().try_into().unwrap_or(u32::MAX),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        paint_line(
+            origin,
+            &self.layout.unwrapped_layout,
+            line_height,
+            align,
+            align_width.or(self.layout.wrap_width),
+            &[ink],
+            &self.wrap_boundaries,
+            window,
+            cx,
+            &mut |_, _, _, _, _| {},
+        )
+    }
+
     /// Paint this line of text to the window.
     pub fn paint(
         &self,

@@ -3,7 +3,9 @@
 
 use forma_motion::{MotionPreset, MotionValue};
 use forma_theme::{ControlMetrics, ControlPalette};
-use gpui::{Div, ElementId, Role, Stateful, div, prelude::*, px, rgb};
+use gpui::{Div, ElementId, FontWeight, Role, Stateful, div, prelude::*, px, rgb, rgba};
+
+use crate::support::cap_shadow;
 
 /// Hold-then-fade state for a status line. `show` replaces the message and
 /// restarts the hold; `tick` counts down and then springs out.
@@ -92,6 +94,8 @@ pub struct Toast {
     message: String,
     progress: f32,
     width: Option<f32>,
+    accent: Option<u32>,
+    glass: bool,
 }
 
 impl Toast {
@@ -101,6 +105,8 @@ impl Toast {
             message: message.into(),
             progress: 1.0,
             width: None,
+            accent: None,
+            glass: false,
         }
     }
 
@@ -114,28 +120,66 @@ impl Toast {
         self
     }
 
+    pub fn accent(mut self, color: u32) -> Self {
+        self.accent = Some(color);
+        self
+    }
+
+    pub fn glass(mut self, enabled: bool) -> Self {
+        self.glass = enabled;
+        self
+    }
+
     pub fn into_element(self, palette: ControlPalette, metrics: ControlMetrics) -> Stateful<Div> {
+        let dot_color = self.accent.unwrap_or(palette.accent);
         let mut root = div()
             .id(self.id)
+            .relative()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(8.0))
-            .px(px(12.0))
-            .py(px(8.0))
-            .rounded(px(metrics.control_radius))
-            .bg(rgb(palette.card))
-            .border_1()
-            .border_color(rgb(palette.border))
             .opacity(self.progress)
             .role(Role::Status)
-            .aria_label(self.message.clone())
-            .child(
-                div()
-                    .text_size(px(metrics.body_size))
-                    .text_color(rgb(palette.text))
-                    .child(self.message),
-            );
+            .aria_label(self.message.clone());
+
+        if self.glass {
+            let elev = palette.elevation();
+            root = root
+                .top(px(12.0 * (1.0 - self.progress)))
+                .px(px(14.0))
+                .py(px(8.0))
+                .rounded_full()
+                .bg(rgba(palette.glass().plate_tint))
+                .border_1()
+                .border_color(rgba(elev.cap_border))
+                .shadow(cap_shadow(palette))
+                .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(rgb(dot_color)))
+                .child(
+                    div()
+                        .text_size(px(metrics.body_size))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(palette.text))
+                        .child(self.message),
+                );
+        } else {
+            root = root
+                .px(px(12.0))
+                .py(px(8.0))
+                .rounded(px(metrics.control_radius))
+                .bg(rgb(palette.card))
+                .border_1()
+                .border_color(rgb(palette.border))
+                .when(self.accent.is_some(), |r| {
+                    r.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(rgb(dot_color)))
+                })
+                .child(
+                    div()
+                        .text_size(px(metrics.body_size))
+                        .text_color(rgb(palette.text))
+                        .child(self.message),
+                );
+        }
 
         root = match self.width {
             Some(width) => root.w(px(width)),

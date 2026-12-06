@@ -1,6 +1,6 @@
 use forma_components::{
     Dialog, ListControl, ListItem, Menu, MenuEntry, RadioGroup, Select, Slider, Table, TableColumn,
-    Tabs, Tree, TreeRow,
+    Tabs, TabsVariant, Tree, TreeRow,
 };
 use forma_interaction::ScrollModel;
 use forma_theme::{ControlMetrics, ControlPalette};
@@ -145,6 +145,7 @@ impl Render for Host {
                 cx.notify();
             },
         )
+        .variant(TabsVariant::Segmented)
         .into_element(palette, metrics, cx);
 
         let slider = Slider::<Self>::new(

@@ -35,6 +35,18 @@ pub mod radius {
     pub const LARGE: f32 = 8.0;
 }
 
+/// Concentric corner radii for the glass and tactile surface families.
+pub struct RadiusScale;
+
+impl RadiusScale {
+    pub const CHIP: f32 = 8.0;
+    pub const CONTROL: f32 = 10.0;
+    pub const TILE: f32 = 14.0;
+    pub const SHEET: f32 = 24.0;
+    pub const DOCK: f32 = 22.0;
+    pub const PILL: f32 = 999.0;
+}
+
 /// Icon box sizes in logical pixels. The glyph is drawn inside this box, so a
 /// control's hit area stays independent of the icon's optical weight.
 pub mod icon_size {

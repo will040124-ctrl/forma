@@ -1,12 +1,12 @@
 use std::{marker::PhantomData, rc::Rc};
 
-use gpui::{Role, Toggled, 
-    AnimationExt, ClickEvent, Context, Div, ElementId, FocusHandle, SpringAnimation, SpringConfig,
-    Stateful, Window, div, prelude::*, px, rgb, rgba,
-};
 use forma_theme::{ControlMetrics, ControlPalette};
+use gpui::{
+    AnimationExt, ClickEvent, Context, Div, ElementId, FocusHandle, Role, SpringAnimation,
+    SpringConfig, Stateful, Toggled, Window, div, prelude::*, px, rgb, rgba,
+};
 
-use crate::support::sub_id;
+use crate::support::{cap_shadow, spring_playback, sub_id};
 
 /// Two-state switch. The knob position is driven by a real spring so an
 /// interrupted toggle keeps its velocity instead of restarting.
@@ -15,6 +15,8 @@ pub struct Toggle<V> {
     checked: bool,
     enabled: bool,
     error: bool,
+    label: String,
+    reduced_motion: bool,
     focus: FocusHandle,
     on_toggle: Option<Rc<dyn Fn(&mut V, bool, &mut Window, &mut Context<V>)>>,
     _view: PhantomData<fn(&mut V)>,
@@ -27,6 +29,8 @@ impl<V: 'static> Toggle<V> {
             checked,
             enabled: true,
             error: false,
+            label: "开关".into(),
+            reduced_motion: false,
             focus: focus.clone(),
             on_toggle: None,
             _view: PhantomData,
@@ -40,6 +44,16 @@ impl<V: 'static> Toggle<V> {
 
     pub fn error(mut self, error: bool) -> Self {
         self.error = error;
+        self
+    }
+
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
+        self
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
         self
     }
 
@@ -61,51 +75,66 @@ impl<V: 'static> Toggle<V> {
         let checked = self.checked;
         let enabled = self.enabled;
         let knob_id = sub_id(&id, "knob");
+        let color_id = sub_id(&id, "track-color");
+        let group = format!("switch:{id:?}");
         let on_toggle = self.on_toggle.clone();
 
-        let track_bg = if checked {
-            palette.accent
-        } else {
-            palette.surface_pressed
-        };
+        let elevation = palette.elevation();
         let hover_bg = if checked {
-            palette.accent_hover
+            rgb(palette.accent_hover)
         } else {
-            palette.surface_hover
-        };
-        let knob_bg = if checked {
-            palette.on_accent
-        } else {
-            palette.text_muted
+            rgba(elevation.well_hover)
         };
 
         let target = if checked { 22.0 } else { 0.0 };
+        let playback = spring_playback(self.reduced_motion);
+        let accent = div()
+            .absolute()
+            .inset_0()
+            .rounded_full()
+            .bg(rgb(palette.accent))
+            .with_spring(
+                color_id,
+                SpringAnimation::new(SpringConfig::new(420.0, 32.0, 1.0))
+                    .to(if checked { 1.0 } else { 0.0 })
+                    .playback(playback),
+                |this, value| this.opacity(value.clamp(0.0, 1.0)),
+            );
         let knob = div()
+            .id("cap")
             .absolute()
             .top(px(3.0))
             .w(px(18.0))
             .h(px(18.0))
             .rounded_full()
-            .bg(rgb(knob_bg))
+            .bg(rgb(0xffffff))
+            .shadow(cap_shadow(palette))
+            .group_active(group.clone(), |style| style.w(px(21.0)).ml(px(-1.5)))
             .with_spring(
                 knob_id,
                 SpringAnimation::new(SpringConfig::new(420.0, 32.0, 1.0))
                     .to(target)
+                    .playback(playback)
                     .with_epsilon(0.2),
                 |this, left| this.left(px(3.0 + left)),
             );
 
         let mut track = div()
             .id(id)
+            .group(group)
             .relative()
             .w(px(48.0))
             .h(px(26.0))
             .rounded_full()
             .role(Role::Switch)
-            .aria_label("开关")
-            .aria_toggled(if checked { Toggled::True } else { Toggled::False })
+            .aria_label(self.label)
+            .aria_toggled(if checked {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
             .aria_description(if self.error { "输入有误" } else { "" })
-            .bg(rgb(track_bg))
+            .bg(rgba(elevation.well_bg))
             .border_1()
             .border_color(if self.error {
                 rgb(palette.error)
@@ -116,7 +145,7 @@ impl<V: 'static> Toggle<V> {
         if enabled {
             let focus = self.focus.clone();
             track = track
-                .hover(move |style| style.bg(rgb(hover_bg)))
+                .hover(move |style| style.bg(hover_bg))
                 .cursor_pointer()
                 .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
                 .tab_index(0)
@@ -131,11 +160,12 @@ impl<V: 'static> Toggle<V> {
                         }
                     },
                 ))
-
         } else {
             track = track.opacity(0.45);
         }
 
-        track.child(knob)
+        track.child(accent).child(knob)
     }
 }
+
+pub type PillSwitch<V> = Toggle<V>;

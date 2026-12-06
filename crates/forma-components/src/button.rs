@@ -1,10 +1,10 @@
 use std::rc::Rc;
 
+use forma_theme::{ControlMetrics, ControlPalette, RadiusScale};
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, MouseButton,
     MouseDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb, rgba,
 };
-use forma_theme::{ControlMetrics, ControlPalette};
 
 use crate::icon::{Icon, IconSource};
 
@@ -13,6 +13,9 @@ pub enum ButtonVariant {
     Primary,
     Secondary,
     Ghost,
+    Tinted,
+    Elevated,
+    Recessed,
 }
 
 fn content_for(icon: &Option<(IconSource, f32)>, label: &str, color: u32) -> AnyElement {
@@ -30,7 +33,10 @@ pub struct Button {
     error: bool,
     square: bool,
     square_size: f32,
+    pill: bool,
     icon: Option<(IconSource, f32)>,
+    trailing_icon: Option<IconSource>,
+    badge: Option<String>,
     focus: Option<FocusHandle>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 }
@@ -45,7 +51,10 @@ impl Button {
             error: false,
             square: false,
             square_size: 36.0,
+            pill: false,
             icon: None,
+            trailing_icon: None,
+            badge: None,
             focus: None,
             on_click: None,
         }
@@ -65,9 +74,23 @@ impl Button {
         self
     }
 
-
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
         self.variant = variant;
+        self
+    }
+
+    pub fn pill(mut self) -> Self {
+        self.pill = true;
+        self
+    }
+
+    pub fn trailing_icon(mut self, icon: IconSource) -> Self {
+        self.trailing_icon = Some(icon);
+        self
+    }
+
+    pub fn badge(mut self, badge: impl Into<String>) -> Self {
+        self.badge = Some(badge.into());
         self
     }
 
@@ -107,23 +130,43 @@ impl Button {
     }
 
     pub fn into_element(self, palette: ControlPalette, metrics: ControlMetrics) -> Stateful<Div> {
+        let elevation = palette.elevation();
+        let accent = rgb(palette.accent);
         let (bg, hover, active, text) = match self.variant {
             ButtonVariant::Primary => (
-                Some(palette.accent),
-                palette.accent_hover,
-                palette.accent_pressed,
+                Some(accent),
+                rgb(palette.accent_hover),
+                rgb(palette.accent_pressed),
                 palette.on_accent,
             ),
             ButtonVariant::Secondary => (
-                Some(palette.card),
-                palette.card_hover,
-                palette.surface_pressed,
+                Some(rgb(palette.card)),
+                rgb(palette.card_hover),
+                rgb(palette.surface_pressed),
                 palette.text,
             ),
             ButtonVariant::Ghost => (
                 None,
-                palette.card_hover,
-                palette.surface_pressed,
+                rgb(palette.card_hover),
+                rgb(palette.surface_pressed),
+                palette.text,
+            ),
+            ButtonVariant::Tinted => (
+                Some(accent.opacity(0.14)),
+                accent.opacity(0.20),
+                accent.opacity(0.24),
+                palette.text,
+            ),
+            ButtonVariant::Elevated => (
+                Some(rgba(elevation.cap_bg)),
+                rgba(elevation.cap_hover),
+                rgba(elevation.cap_bg),
+                palette.text,
+            ),
+            ButtonVariant::Recessed => (
+                Some(rgba(elevation.well_bg)),
+                rgba(elevation.well_hover),
+                rgba(elevation.well_hover),
                 palette.text,
             ),
         };
@@ -131,22 +174,39 @@ impl Button {
         let icon = self.icon.clone();
         let label = self.label.clone();
 
+        let tactile = matches!(
+            self.variant,
+            ButtonVariant::Primary
+                | ButtonVariant::Tinted
+                | ButtonVariant::Elevated
+                | ButtonVariant::Recessed
+        );
+        let group = format!("button:{:?}", self.id);
         let mut element = div()
             .id(self.id)
+            .group(group.clone())
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(metrics.control_radius))
+            .rounded(px(if self.pill {
+                RadiusScale::PILL
+            } else if tactile {
+                RadiusScale::CONTROL
+            } else {
+                metrics.control_radius
+            }))
             .border_1()
             .border_color(if self.error {
                 rgb(palette.error)
+            } else if self.variant == ButtonVariant::Elevated {
+                rgba(elevation.cap_border)
             } else {
                 rgba(0x00000000)
             })
             .text_size(px(metrics.body_size))
             .text_color(rgb(text))
             .role(Role::Button)
-            .aria_label(self.label.clone())
+            .aria_label(label.clone())
             .aria_description(if self.error { "操作有误" } else { "" })
             .font_weight(if self.variant == ButtonVariant::Primary {
                 FontWeight::MEDIUM
@@ -160,7 +220,10 @@ impl Button {
         }
 
         if let Some(background) = bg {
-            element = element.bg(rgb(background));
+            element = element.bg(background);
+        }
+        if self.variant == ButtonVariant::Elevated {
+            element = element.shadow(crate::support::cap_shadow(palette));
         }
 
         if !self.enabled {
@@ -171,28 +234,51 @@ impl Button {
                 .child(content);
         }
 
+        let hover_border = rgba(elevation.cap_border);
         element = element
-            .hover(move |style| style.bg(rgb(hover)))
-            .active(move |style| style.bg(rgb(active)))
+            .hover(move |style| style.bg(hover).border_color(hover_border))
+            .active(move |style| style.bg(active))
             .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
             .tab_index(0)
             .cursor_pointer();
 
         if let Some(focus) = self.focus.clone() {
-            element = element
-                .track_focus(&focus)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
-                        focus.focus(window, cx);
-                    },
-                );
+            element = element.track_focus(&focus).on_mouse_down(
+                MouseButton::Left,
+                move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+                    focus.focus(window, cx);
+                },
+            );
         }
         if let Some(handler) = self.on_click {
             element = element.on_click(move |event, window, cx| handler(event, window, cx));
         }
 
-        let content = content_for(&icon, &label, text);
+        let mut content = div()
+            .id("face")
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.0))
+            .child(content_for(&icon, &label, text));
+        if tactile {
+            content = content.group_active(group, |style| style.top(px(0.5)).opacity(0.84));
+        }
+        if let Some(icon) = self.trailing_icon {
+            content = content.child(Icon::new(icon, 12.0, text).into_element());
+        }
+        if let Some(badge) = self.badge {
+            content = content.child(
+                div()
+                    .rounded(px(RadiusScale::CHIP))
+                    .px(px(4.0))
+                    .border_1()
+                    .border_color(rgba(elevation.hairline))
+                    .text_size(px(metrics.meta_size))
+                    .child(badge),
+            );
+        }
         element.child(content)
     }
 }

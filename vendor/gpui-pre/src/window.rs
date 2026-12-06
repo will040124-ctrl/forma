@@ -5656,6 +5656,32 @@ impl Window {
         frame_index: usize,
         grayscale: bool,
     ) -> Result<()> {
+        self.paint_image_sprite(bounds, image_bounds, corner_radii, 0.0, data, frame_index, grayscale)
+    }
+
+    /// Paints frame zero using superelliptic corners on the Windows sprite renderer.
+    /// The ordinary rounded mask is used on renderers without this extension.
+    pub fn paint_image_with_corner_exponent(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image_bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        exponent: f32,
+        data: Arc<RenderImage>,
+    ) -> Result<()> {
+        self.paint_image_sprite(bounds, image_bounds, corner_radii, exponent, data, 0, false)
+    }
+
+    fn paint_image_sprite(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image_bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        corner_exponent: f32,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: bool,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let visible_bounds = bounds.intersect(&image_bounds);
@@ -5734,7 +5760,11 @@ impl Window {
 
         self.next_frame.scene.insert_primitive(PolychromeSprite {
             order: 0,
-            pad: 0,
+            pad: if cfg!(target_os = "windows") && corner_exponent.is_finite() && corner_exponent > 2.0 {
+                corner_exponent.to_bits()
+            } else {
+                0
+            },
             grayscale: grayscale.into(),
             bounds: visible_bounds_snapped,
             content_mask,

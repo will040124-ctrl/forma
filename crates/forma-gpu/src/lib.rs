@@ -4,33 +4,40 @@
 //! result is read back into RGBA8 so GPUI can display it today; it is not an
 //! injection into GPUI's internal D3D11 render pass.
 
+#[cfg(not(windows))]
 use std::sync::OnceLock;
 
+#[cfg(not(windows))]
 use bytemuck::{Pod, Zeroable};
+#[cfg(not(windows))]
 use forma_material::{AetherParams, AetherQuality, SurfaceRect};
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct Uniforms {
-    rect: [f32; 4],
-    p0: [f32; 4],
-    p1: [f32; 4],
-    tint: [f32; 4],
-    meta: [f32; 4],
+pub mod backdrop;
+#[cfg(windows)]
+mod d3d11;
+mod kawase;
+mod nebbia;
+pub use backdrop::{
+    CinemaBokehUniforms, FlutedGlassUniforms, GpuBackdrop, LatentUniforms, LiquidChromeUniforms,
+};
+pub use kawase::BlurredBackdrop;
+pub use nebbia::{NebbiaCover, NebbiaMode, NebbiaSettings};
+
+#[cfg(windows)]
+pub use d3d11::GpuAether;
+#[cfg(all(windows, test))]
+pub(crate) use d3d11::GpuContext;
+
+#[cfg(not(windows))]
+pub(crate) struct GpuContext {
+    pub(crate) info: String,
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
 }
 
-pub struct GpuAether {
-    info: String,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    pipeline: wgpu::ComputePipeline,
-    bind_group_layout: wgpu::BindGroupLayout,
-}
-
-impl GpuAether {
-    /// Creates a compute device. Returns `None` when no adapter is available;
-    /// callers must fall back to the CPU renderer.
-    pub fn new() -> Option<Self> {
+#[cfg(not(windows))]
+impl GpuContext {
+    fn new() -> Option<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::LowPower,
@@ -41,6 +48,47 @@ impl GpuAether {
         .ok()?;
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
+        let info = format!("{:?} / {:?}", adapter.get_info().backend, adapter.get_info().name);
+        Some(Self { info, device, queue })
+    }
+
+    pub(crate) fn shared() -> Option<&'static Self> {
+        if std::env::var_os("FORMA_CPU_MATERIAL").is_some() {
+            return None;
+        }
+        static CTX: OnceLock<Option<GpuContext>> = OnceLock::new();
+        CTX.get_or_init(GpuContext::new).as_ref()
+    }
+}
+
+#[cfg(not(windows))]
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Uniforms {
+    rect: [f32; 4],
+    p0: [f32; 4],
+    p1: [f32; 4],
+    tint: [f32; 4],
+    meta: [f32; 4],
+}
+
+#[cfg(not(windows))]
+pub struct GpuAether {
+    info: String,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipeline: wgpu::ComputePipeline,
+    bind_group_layout: wgpu::BindGroupLayout,
+}
+
+#[cfg(not(windows))]
+impl GpuAether {
+    /// Creates a compute device. Returns `None` when no adapter is available;
+    /// callers must fall back to the CPU renderer.
+    pub fn new() -> Option<Self> {
+        let ctx = GpuContext::shared()?;
+        let device = ctx.device.clone();
+        let queue = ctx.queue.clone();
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("forma-aether"),
@@ -95,9 +143,8 @@ impl GpuAether {
             cache: None,
         });
 
-        let info = format!("{:?} / {:?}", adapter.get_info().backend, adapter.get_info().name);
         Some(Self {
-            info,
+            info: ctx.info.clone(),
             device,
             queue,
             pipeline,
@@ -309,6 +356,7 @@ impl GpuAether {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use forma_material::{AetherParams, AetherQuality, SurfaceRect};
 
     fn scene(w: usize, h: usize) -> Vec<u8> {
         let mut px = vec![0u8; w * h * 4];

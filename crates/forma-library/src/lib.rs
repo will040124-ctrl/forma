@@ -1,15 +1,21 @@
 //! Local music library: recursive scan, tags, embedded covers, lyric sources.
 //! Deliberately GPUI-free and AGPL-free: lyric *parsing* lives in the app crate.
 
+mod catalog_index;
 pub mod cover;
+pub mod cue;
 pub mod lyrics;
 pub mod ncm;
 pub mod scan;
+pub mod tag;
 
-pub use cover::{cover_rgba, resize_png, Cover};
+pub use catalog_index::CatalogIndex;
+pub use cover::{cover_rgba, file_cover_rgba, resize_png, Cover};
+pub use cue::{parse_cue_file, CueSheet, CueTrack};
 pub use lyrics::{lyrics_source, LyricSource};
 pub use ncm::{decode_to, is_ncm, NcmMeta};
-pub use scan::{read_track, scan};
+pub use scan::{read_catalog_track, read_track, scan, scan_catalog, scan_catalog_until_cancelled};
+pub use tag::embed_track_metadata;
 
 use forma_audio::AudioSpec;
 use std::path::PathBuf;
@@ -24,10 +30,36 @@ pub struct Track {
     pub album_artist: Option<String>,
     pub published: Option<i64>,
     pub track_no: u32,
+    pub disc_no: u32,
+    pub genre: Option<String>,
+    pub cue_start: Option<f64>,
+    pub cue_end: Option<f64>,
+    pub rg_track_gain: Option<f32>,
+    pub rg_track_peak: Option<f32>,
+    pub rg_album_gain: Option<f32>,
+    pub rg_album_peak: Option<f32>,
+    pub dr: Option<u8>,
     pub duration: f64,
     pub spec: AudioSpec,
     pub lossless: bool,
     pub cover: Option<Cover>,
+}
+
+impl Track {
+    /// Returns `true` for DSD or lossless PCM sources exceeding CD resolution (48 kHz or 16 bit).
+    pub fn is_hires(&self) -> bool {
+        self.spec.codec.starts_with("DSD")
+            || (self.lossless && (self.spec.sample_rate > 48_000 || self.spec.bit_depth > 16))
+    }
+
+    pub fn replay_gain(&self) -> forma_audio::TrackReplayGain {
+        forma_audio::TrackReplayGain {
+            track_gain_db: self.rg_track_gain,
+            track_peak: self.rg_track_peak,
+            album_gain_db: self.rg_album_gain,
+            album_peak: self.rg_album_peak,
+        }
+    }
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct AlbumManifest {

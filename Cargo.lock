@@ -1966,6 +1966,7 @@ dependencies = [
  "forma-material",
  "pollster 0.4.0",
  "wgpu",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -1974,9 +1975,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "forma-core",
+ "forma-geometry",
  "forma-gpu",
  "forma-material",
  "forma-motion",
+ "forma-theme",
  "gpui-pre",
  "gpui-pre-platform",
  "image",
@@ -1985,20 +1988,24 @@ dependencies = [
 
 [[package]]
 name = "forma-hifi"
-version = "0.1.0-beta.2"
+version = "0.2.0"
 dependencies = [
  "embed-resource",
  "folia-core",
  "folia-lyrics",
  "folia-omni",
  "forma-audio",
+ "forma-gpu",
  "forma-gpui",
  "forma-library",
  "forma-ui",
  "gpui-pre",
  "gpui-pre-platform",
  "image",
+ "raw-window-handle",
+ "serde",
  "serde_json",
+ "sha2 0.10.9",
  "smallvec",
  "tempfile",
  "tokio",

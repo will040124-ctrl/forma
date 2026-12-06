@@ -1321,7 +1321,8 @@ SubpixelSpriteFragmentOutput subpixel_sprite_fragment(MonochromeSpriteFragmentIn
 
 struct PolychromeSprite {
     uint order;
-    uint pad;
+    // Zero for the ordinary circular corner mask, otherwise an f32 exponent.
+    uint corner_exponent;
     AtlasTile tile;
     uint grayscale;
     float opacity;
@@ -1375,7 +1376,23 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     if (sprite.grayscale != 0u) {
         color.rgb = dot(color.rgb, GRAYSCALE_FACTORS);
     }
-    float distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
+    float distance;
+    if (sprite.corner_exponent == 0u) {
+        distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
+    } else {
+        float2 half_size = sprite.bounds.size * 0.5;
+        float2 delta = input.position.xy - (sprite.bounds.origin + half_size);
+        float radius = pick_corner_radius(delta, sprite.corner_radii);
+        float2 shoulder = abs(delta) - half_size + radius;
+        float major = max(shoulder.x, shoulder.y);
+        float minor = min(shoulder.x, shoulder.y);
+        if (minor <= 0.0) {
+            distance = major - radius;
+        } else {
+            float exponent = asfloat(sprite.corner_exponent);
+            distance = major * pow(1.0 + pow(minor / major, exponent), 1.0 / exponent) - radius;
+        }
+    }
     color.a *= input.opacity * saturate(0.5 - distance);
     return color;
 }

@@ -1,3 +1,19 @@
 /target/
+/artifacts/
 /.forma-online/
 /.forma-cache/
+/NVIDIA Corporation/
+/vibe_images/
+/_patch_scroll_methods.py
+/vendor/folia-rust.zip
+/vendor/gpui-pre/.cargo-ok
+/vendor/gpui-pre-windows/.cargo-ok
+/apps/forma-probe/
+/apps/forma-showcase/
+/apps/forma-studio/
+/examples/
+/docs/_v6g.py
+/docs/hifi-mockup*.html
+/docs/assets/hifi/*.png
+/docs/assets/hifi/*.jpg
+!/docs/assets/hifi/cover-3.png

@@ -6,4 +6,4 @@ pub mod tokens;
 pub use component::*;
 pub use surface::*;
 pub use theme::*;
-pub use tokens::SurfaceClass;
+pub use tokens::{RadiusScale, SurfaceClass};

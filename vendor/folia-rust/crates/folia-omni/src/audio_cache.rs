@@ -1,6 +1,6 @@
 // Audio URL prefetch and progressive disk downloads shared by native and LX sources.
 
-use crate::{AudioSource, Omni, OmniError, cached_file, resolve_quality};
+use crate::{AudioSource, Omni, OmniError, audio_ranges::RangeResource, cached_file, resolve_quality};
 use folia_core::{AudioInput, AudioQuality, Download, Queue, Repeat, Track};
 use parking_lot::Mutex;
 use std::collections::VecDeque;
@@ -8,12 +8,19 @@ use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 const URL_TTL: Duration = Duration::from_secs(1200);
 const MAX_ENTRIES: usize = 200;
 const PLAYABLE_PREFIX: u64 = 64 * 1024;
+const COMPRESSED_PREFIX: u64 = 24 * 1024;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+const RECONNECT_HEADER_TIMEOUT: Duration = Duration::from_secs(6);
+const RECONNECT_ATTEMPTS: usize = 2;
+const DOWNLOAD_HANDOFF_GRACE: Duration = Duration::from_millis(180);
+static NEXT_PARTIAL_ID: AtomicU64 = AtomicU64::new(0);
 
 pub fn url_is_fresh(fetched: Instant, now: Instant) -> bool {
     now.saturating_duration_since(fetched) < URL_TTL
@@ -54,10 +61,95 @@ impl PrefetchPlan {
 #[derive(Default)]
 struct Entry {
     source: Option<(AudioSource, Instant, u64)>,
-    input: Option<AudioInput>,
+    input: Option<AudioTransfer>,
     lyrics: Option<Option<folia_core::Lyrics>>,
 }
+
+impl Entry {
+    fn forget_failed_transfer(&mut self, failed: &AudioTransfer) {
+        if self.input.as_ref().is_some_and(|input| input.demand.same_channel(&failed.demand)) {
+            self.input = None;
+            if !failed.demand.borrow().stopping {
+                self.source = None;
+            }
+        }
+    }
+}
+
 type SharedEntry = Arc<tokio::sync::Mutex<Entry>>;
+
+#[derive(Default)]
+struct DownloadDemand {
+    listeners: usize,
+    finish: bool,
+    stopping: bool,
+}
+
+/// Keeps a progressive download alive while a playback request still needs it.
+#[must_use = "keep the lease alive for the lifetime of the playback request"]
+pub struct PlaybackDownload(watch::Sender<DownloadDemand>);
+
+impl Drop for PlaybackDownload {
+    fn drop(&mut self) {
+        self.0.send_modify(|demand| demand.listeners -= 1);
+    }
+}
+
+#[derive(Clone)]
+struct AudioTransfer {
+    input: AudioInput,
+    demand: watch::Sender<DownloadDemand>,
+    progress: watch::Receiver<()>,
+}
+
+impl AudioTransfer {
+    fn acquire(&self, load: Load) -> Option<PlaybackDownload> {
+        match load {
+            Load::ScopedStream => self.demand.send_if_modified(|demand| {
+                if demand.stopping {
+                    return false;
+                }
+                demand.listeners += 1;
+                true
+            }).then(|| PlaybackDownload(self.demand.clone())),
+            Load::Stream | Load::Complete => {
+                // Existing playback callers and explicit downloads own this transfer until EOF.
+                self.demand.send_if_modified(|demand| {
+                    if demand.stopping || demand.finish {
+                        return false;
+                    }
+                    demand.finish = true;
+                    true
+                });
+                None
+            }
+            Load::Prefetch => None,
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.input.download.as_ref().is_none_or(|download| download.progress().1)
+    }
+}
+
+async fn wait_until_unused(demand: watch::Sender<DownloadDemand>) {
+    let mut changes = demand.subscribe();
+    loop {
+        let _ = changes.wait_for(|state| !state.finish && state.listeners == 0).await;
+        tokio::time::sleep(DOWNLOAD_HANDOFF_GRACE).await;
+        if demand.send_if_modified(|state| {
+            if state.finish || state.listeners > 0 {
+                return false;
+            }
+            state.stopping = true;
+            true
+        }) {
+            return;
+        }
+    }
+}
+
+type LoadedAudio = (AudioInput, Option<PlaybackDownload>);
 
 #[derive(Default)]
 pub(crate) struct AudioCache {
@@ -89,8 +181,7 @@ impl AudioCache {
                         entry
                             .input
                             .as_ref()
-                            .and_then(|input| input.download.as_ref())
-                            .is_none_or(|download| download.progress().1)
+                            .is_none_or(AudioTransfer::finished)
                     })
             })
         {
@@ -168,6 +259,12 @@ impl Omni {
         self.prepare_track_audio_after(track, preference, &[]).await
     }
 
+    /// Resolve and cache an audio address without opening the media download.
+    pub async fn prefetch_track_audio_source(&self, track: &Track, preference: AudioQuality) -> Result<(), OmniError> {
+        self.read_track_input(track, preference, Load::Prefetch, &[]).await?;
+        Ok(())
+    }
+
     /// Continues source fallback after a stream failed beyond the initial playable prefix.
     pub async fn prepare_track_audio_after(
         &self,
@@ -175,12 +272,21 @@ impl Omni {
         preference: AudioQuality,
         failed: &[PathBuf],
     ) -> Result<AudioInput, OmniError> {
-        self.read_track_input(track, preference, Load::Stream, failed).await
+        Ok(self.read_track_input(track, preference, Load::Stream, failed).await?.0)
+    }
+
+    /// Progressive playback that releases an unfinished transfer when its last lease is dropped.
+    pub async fn prepare_scoped_track_audio(
+        &self,
+        track: &Track,
+        preference: AudioQuality,
+    ) -> Result<(AudioInput, Option<PlaybackDownload>), OmniError> {
+        self.read_track_input(track, preference, Load::ScopedStream, &[]).await
     }
 
     /// Compatibility for callers that need the complete file, including platform downloads.
     pub async fn fetch_track_audio(&self, track: &Track, preference: AudioQuality) -> Result<PathBuf, OmniError> {
-        Ok(self.read_track_input(track, preference, Load::Complete, &[]).await?.path)
+        Ok(self.read_track_input(track, preference, Load::Complete, &[]).await?.0.path)
     }
 
     async fn read_track_input(
@@ -189,7 +295,7 @@ impl Omni {
         quality: AudioQuality,
         load: Load,
         failed: &[PathBuf],
-    ) -> Result<AudioInput, OmniError> {
+    ) -> Result<LoadedAudio, OmniError> {
         loop {
             let mut access = self.cache.read().await?;
             let result = tokio::select! {
@@ -210,7 +316,7 @@ impl Omni {
         preference: AudioQuality,
         load: Load,
         failed: &[PathBuf],
-    ) -> Result<AudioInput, OmniError> {
+    ) -> Result<LoadedAudio, OmniError> {
         let song = track.online.as_ref().ok_or(OmniError::Unavailable)?;
         let provider = self.provider(&song.provider)?;
         let stem = format!("{}-{}", song.provider, song.id);
@@ -245,7 +351,7 @@ impl Omni {
         preference: AudioQuality,
         load: Load,
         failed: &[PathBuf],
-    ) -> Result<AudioInput, OmniError> {
+    ) -> Result<LoadedAudio, OmniError> {
         let provider = self.provider(&song.provider)?;
         let level = resolve_quality(provider.audio_quality_levels(), preference);
         let stem = format!("{}-{}", song.provider, song.id);
@@ -255,16 +361,16 @@ impl Omni {
         }
         let dir = self.cache.path().join("audio");
         if let Some(path) = cached_file(&dir, &key).or_else(|| cached_file(&dir, &stem)) {
-            return Ok(path.into());
+            return Ok((path.into(), None));
         }
         if let Some(file) = provider.audio_file(song, level) {
             if load == Load::Prefetch {
-                return Ok(PathBuf::new().into());
+                return Ok((PathBuf::new().into(), None));
             }
             let entry = self.audio_cache.entry(&key);
             let _guard = entry.lock().await;
             if let Some(path) = cached_file(&dir, &key) {
-                return Ok(path.into());
+                return Ok((path.into(), None));
             }
             let file = file.await?;
             validate_extension(&file.extension)?;
@@ -274,7 +380,7 @@ impl Omni {
             let partial = path.with_extension("part");
             std::fs::write(&partial, &file.bytes).map_err(io_err)?;
             std::fs::rename(partial, &path).map_err(io_err)?;
-            return Ok(path.into());
+            return Ok((path.into(), None));
         }
         self.load_source(&key, || provider.audio_source(song, level), load).await
     }
@@ -284,26 +390,32 @@ impl Omni {
         key: &str,
         resolve: impl FnOnce() -> F,
         load: Load,
-    ) -> Result<AudioInput, OmniError> {
+    ) -> Result<LoadedAudio, OmniError> {
         let started = Instant::now();
         let dir = self.cache.path().join("audio");
         let shared = self.audio_cache.entry(key);
         let mut entry = shared.lock().await;
-        if let Some(path) = cached_file(&dir, key) {
-            return Ok(path.into());
-        }
-        if entry.source.as_ref().is_some_and(|(source, at, revision)| {
-            source.preview && (*revision != self.audio_cache_revision() || !url_is_fresh(*at, Instant::now()))
-        }) {
-            entry.input = None;
-        }
-        if let Some(input) = &entry.input {
-            let result = ready(input, load).await;
-            if result.is_ok() {
-                return result;
+        loop {
+            if let Some(path) = cached_file(&dir, key) {
+                return Ok((path.into(), None));
             }
-            entry.input = None;
-            entry.source = None;
+            if entry.input.as_ref().is_none_or(AudioTransfer::finished)
+                && entry.source.as_ref().is_some_and(|(source, at, revision)| {
+                    source.preview && (*revision != self.audio_cache_revision() || !url_is_fresh(*at, Instant::now()))
+                }) {
+                entry.input = None;
+            }
+            let Some(transfer) = entry.input.clone() else { break; };
+            let lease = transfer.acquire(load);
+            // Let a cancelled writer close and remove its partial file before opening another.
+            let mode = if transfer.demand.borrow().stopping { Load::Complete } else { load };
+            // Playback can use the prefix while a download job waits for the complete file.
+            drop(entry);
+            if let Ok(input) = ready(&transfer, mode).await {
+                return Ok((input, lease));
+            }
+            entry = shared.lock().await;
+            entry.forget_failed_transfer(&transfer);
         }
         let revision = self.audio_cache_revision();
         if entry
@@ -321,31 +433,31 @@ impl Omni {
             "playback address ready"
         );
         if load == Load::Prefetch {
-            return Ok(PathBuf::new().into());
+            return Ok((PathBuf::new().into(), None));
         }
-        let input = match self.download(key, source, started).await {
-            Ok(input) => input,
+        let (transfer, lease) = match self.download(key, source, started, load).await {
+            Ok(loaded) => loaded,
             Err(err) => {
                 entry.source = None;
                 return Err(err);
             }
         };
-        entry.input = Some(input.clone());
-        let result = ready(&input, load).await;
+        entry.input = Some(transfer.clone());
+        drop(entry);
+        let result = ready(&transfer, load).await;
         if result.is_err() {
-            entry.source = None;
-            entry.input = None;
+            shared.lock().await.forget_failed_transfer(&transfer);
         }
         tracing::debug!(
             song = key,
             ready_ms = started.elapsed().as_secs_f64() * 1000.0,
-            streaming = load == Load::Stream,
+            streaming = load.is_stream(),
             "playback input ready"
         );
-        result
+        result.map(|input| (input, lease))
     }
 
-    async fn download(&self, key: &str, source: &AudioSource, started: Instant) -> Result<AudioInput, OmniError> {
+    async fn download(&self, key: &str, source: &AudioSource, started: Instant, load: Load) -> Result<(AudioTransfer, Option<PlaybackDownload>), OmniError> {
         validate_extension(&source.extension)?;
         let name = if source.preview { format!("{key}-preview") } else { key.to_owned() };
         let mut access = self.cache.writer()?;
@@ -362,19 +474,46 @@ impl Omni {
         .map_err(|_| OmniError::AudioTimeout("response headers"))?
         .and_then(reqwest::Response::error_for_status)
         .map_err(|err| OmniError::Http(err.without_url()))?;
+        if response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+            return Err(OmniError::Response("audio server returned an unsolicited partial response".into()));
+        }
         tracing::debug!(song = key, headers_ms = started.elapsed().as_secs_f64() * 1000.0, "playback download started");
-        let partial = path.with_extension("part");
-        let writer = File::create(&partial).map_err(io_err)?;
-        let reader = File::open(&partial).map_err(io_err)?;
+        // Each writer owns its partial file, including when a second player shares this cache.
+        let (partial, writer) = loop {
+            let id = NEXT_PARTIAL_ID.fetch_add(1, Ordering::Relaxed);
+            let partial = dir.join(format!("{name}.{}.{id}.part", std::process::id()));
+            match File::create_new(&partial) {
+                Ok(file) => break (partial, file),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(io_err(error)),
+            }
+        };
+        let reader = match File::open(&partial) {
+            Ok(file) => file,
+            Err(error) => {
+                drop(writer);
+                let _ = std::fs::remove_file(&partial);
+                return Err(io_err(error));
+            }
+        };
         let download = Download::new(reader, response.content_length());
-        let ranges = crate::audio_ranges::start(self.http.clone(), &response, partial.clone(), download.clone());
-        let input = AudioInput { path: path.clone(), download: Some(download.clone()) };
+        let resource = RangeResource::from_response(self.http.clone(), &response);
+        let ranges = resource.clone().map(|resource| resource.start(partial.clone(), download.clone()));
+        let (progress, progress_signal) = watch::channel(());
+        let transfer = AudioTransfer {
+            input: AudioInput { path: path.clone(), download: Some(download.clone()) },
+            demand: watch::Sender::new(DownloadDemand::default()),
+            progress: progress_signal,
+        };
+        let lease = transfer.acquire(load);
+        let demand = transfer.demand.clone();
         let key = key.to_owned();
         tokio::spawn(async move {
             let result = tokio::select! {
                 biased;
                 _ = access.changed.changed() => Err(OmniError::CacheMoving),
-                result = write_download(response, writer, &download, &key, &path, started, deadline) => result,
+                () = wait_until_unused(demand) => Err(OmniError::AudioCancelled),
+                result = write_download(response, writer, &download, &key, &path, started, deadline, resource.as_ref(), &progress) => result,
             };
             if let Some(ranges) = ranges {
                 ranges.abort();
@@ -388,8 +527,8 @@ impl Omni {
                 std::fs::rename(&partial, &path).map_err(|source| OmniError::Io { path: path.clone(), source })
             });
             if let Err(error) = &result {
-                if matches!(error, OmniError::CacheMoving) {
-                    tracing::debug!(song = key, "audio download cancelled for cache relocation");
+                if matches!(error, OmniError::CacheMoving | OmniError::AudioCancelled) {
+                    tracing::debug!(song = key, "audio download cancelled");
                 } else {
                     tracing::error!(song = key, error = error as &dyn std::error::Error, "audio download failed");
                 }
@@ -398,9 +537,10 @@ impl Omni {
                 }
             }
             download.finish(result.map_err(|error| folia_store::error_chain(&error)));
+            progress.send_replace(());
             drop(access);
         });
-        Ok(input)
+        Ok((transfer, lease))
     }
 }
 
@@ -416,20 +556,43 @@ fn failed_key(failed: &[PathBuf], key: &str) -> bool {
 enum Load {
     Prefetch,
     Stream,
+    ScopedStream,
     Complete,
 }
 
-async fn ready(input: &AudioInput, load: Load) -> Result<AudioInput, OmniError> {
+impl Load {
+    fn is_stream(self) -> bool {
+        matches!(self, Self::Stream | Self::ScopedStream)
+    }
+}
+
+fn playable_prefix(path: &std::path::Path) -> u64 {
+    let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+    if ext.eq_ignore_ascii_case("mp3") || ext.eq_ignore_ascii_case("aac") {
+        COMPRESSED_PREFIX
+    } else {
+        PLAYABLE_PREFIX
+    }
+}
+
+async fn ready(transfer: &AudioTransfer, load: Load) -> Result<AudioInput, OmniError> {
+    let input = &transfer.input;
     if let Some(download) = &input.download {
+        let mut progress = transfer.progress.clone();
+        let prefix = playable_prefix(&input.path);
+        let mut closed = false;
         loop {
             let (bytes, done, error) = download.progress();
             if let Some(error) = error {
                 return Err(OmniError::Response(error));
             }
-            if done || load == Load::Prefetch || (load == Load::Stream && bytes >= PLAYABLE_PREFIX) {
+            if done || load == Load::Prefetch || (load.is_stream() && bytes >= prefix) {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            if closed {
+                return Err(OmniError::Response("audio transfer ended unexpectedly".into()));
+            }
+            closed = progress.changed().await.is_err();
         }
     }
     Ok(input.clone())
@@ -443,33 +606,64 @@ async fn write_download(
     path: &std::path::Path,
     started: Instant,
     mut deadline: tokio::time::Instant,
+    resource: Option<&RangeResource>,
+    progress: &watch::Sender<()>,
 ) -> Result<(), OmniError> {
     let expected = response.content_length();
     let io_err = |source| OmniError::Io { path: path.to_owned(), source };
     let mut bytes = 0_u64;
-    while let Some(chunk) = tokio::time::timeout_at(deadline, response.chunk())
-        .await
-        .map_err(|_| {
-            OmniError::AudioTimeout(if bytes < PLAYABLE_PREFIX { "initial audio data" } else { "more audio data" })
-        })?
-        .map_err(|err| OmniError::Http(err.without_url()))?
-    {
-        if bytes == 0 {
-            tracing::debug!(
-                song = key,
-                first_ms = started.elapsed().as_secs_f64() * 1000.0,
-                "playback first audio bytes"
-            );
+    let prefix = playable_prefix(path);
+    let mut retries = RECONNECT_ATTEMPTS;
+    loop {
+        let interrupted = match tokio::time::timeout_at(deadline, response.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
+                if chunk.is_empty() {
+                    continue;
+                }
+                let end = bytes + chunk.len() as u64;
+                if expected.is_some_and(|length| end > length) {
+                    return Err(OmniError::Response("audio response exceeds its declared size".into()));
+                }
+                if bytes == 0 {
+                    tracing::debug!(song = key, first_ms = started.elapsed().as_secs_f64() * 1000.0, "playback first audio bytes");
+                }
+                file.write_all(&chunk).map_err(io_err)?;
+                let reached_prefix = bytes < prefix && end >= prefix;
+                bytes = end;
+                download.publish(bytes);
+                if reached_prefix {
+                    progress.send_replace(());
+                }
+                if bytes >= prefix {
+                    deadline = tokio::time::Instant::now() + DOWNLOAD_TIMEOUT;
+                }
+                continue;
+            }
+            Ok(Ok(None)) if bytes > 0 && expected.is_none_or(|length| bytes == length) => break,
+            Ok(Ok(None)) => OmniError::Response("incomplete audio download".into()),
+            Ok(Err(error)) => OmniError::Http(error.without_url()),
+            Err(_) => OmniError::AudioTimeout(if bytes < prefix { "initial audio data" } else { "more audio data" }),
+        };
+        let Some(resource) = resource.filter(|_| bytes > 0 && expected.is_some_and(|length| bytes < length)) else {
+            return Err(interrupted);
+        };
+        loop {
+            if retries == 0 {
+                return Err(interrupted);
+            }
+            retries -= 1;
+            tokio::time::sleep(Duration::from_millis(250 * (RECONNECT_ATTEMPTS - retries) as u64)).await;
+            match resource.resume(bytes, RECONNECT_HEADER_TIMEOUT).await {
+                Ok(Some(reconnected)) => {
+                    tracing::debug!(song = key, offset = bytes, "audio download reconnected at buffered byte");
+                    response = reconnected;
+                    deadline = tokio::time::Instant::now() + DOWNLOAD_TIMEOUT;
+                    break;
+                }
+                Ok(None) => return Err(interrupted),
+                Err(error) => tracing::debug!(song = key, error = &error as &dyn std::error::Error, "audio reconnect failed"),
+            }
         }
-        file.write_all(&chunk).map_err(io_err)?;
-        bytes += chunk.len() as u64;
-        download.publish(bytes);
-        if bytes >= PLAYABLE_PREFIX && !chunk.is_empty() {
-            deadline = tokio::time::Instant::now() + DOWNLOAD_TIMEOUT;
-        }
-    }
-    if bytes == 0 || expected.is_some_and(|length| length != bytes) {
-        return Err(OmniError::Response("incomplete audio download".into()));
     }
     file.flush().map_err(io_err)?;
     tracing::debug!(

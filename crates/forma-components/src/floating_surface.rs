@@ -1,14 +1,180 @@
 use std::rc::Rc;
 
-use forma_gpui::MaterialSurface;
-use forma_material::{InteractionSpecs, MaterialSpec};
-use forma_theme::{ControlMetrics, ControlPalette};
+use forma_gpui::{GlassBackdropFrame, MaterialSurface, paint_glass_plate, paint_glass_region};
+use forma_material::{GlassTier, InteractionSpecs, MaterialSpec};
+use forma_theme::{ControlMetrics, ControlPalette, RadiusScale};
 use gpui::{
-    AnimationExt, AnyElement, Context, ElementId, Entity, FocusHandle, MouseButton, MouseDownEvent,
-    MouseUpEvent, Render, Role, SpringAnimation, SpringConfig, Window, div, prelude::*, px, rgb, rgba,
+    AnimationExt, AnyElement, Bounds, Context, ElementId, Entity, FocusHandle, MouseButton,
+    MouseDownEvent, MouseUpEvent, Pixels, Render, Role, SpringAnimation, SpringConfig, Window,
+    canvas, div, point, prelude::*, px, rgb, rgba, size,
 };
 
-use crate::support::sub_id;
+use crate::support::{spring_playback, sub_id};
+
+pub struct GlassSheet {
+    id: ElementId,
+    tier: GlassTier,
+    frame: Option<GlassBackdropFrame>,
+    stage: Option<Bounds<Pixels>>,
+    padding: f32,
+    radius: f32,
+    open: bool,
+    motion: bool,
+    reduced_motion: bool,
+    label: String,
+}
+
+impl GlassSheet {
+    pub fn new(id: ElementId, tier: GlassTier) -> Self {
+        let radius = match tier {
+            GlassTier::UltraThin => RadiusScale::PILL,
+            GlassTier::Dock => RadiusScale::DOCK,
+            GlassTier::Sheet | GlassTier::Popover => RadiusScale::SHEET,
+            GlassTier::Card => RadiusScale::TILE,
+        };
+        Self {
+            id,
+            tier,
+            frame: None,
+            stage: None,
+            padding: 12.0,
+            radius,
+            open: true,
+            motion: true,
+            reduced_motion: false,
+            label: String::new(),
+        }
+    }
+
+    pub fn backdrop(mut self, frame: Option<&GlassBackdropFrame>) -> Self {
+        self.frame = frame.cloned();
+        self
+    }
+
+    pub fn stage_bounds(mut self, bounds: Bounds<Pixels>) -> Self {
+        self.stage = Some(bounds);
+        self
+    }
+
+    pub fn padding(mut self, padding: f32) -> Self {
+        self.padding = padding.max(0.0);
+        self
+    }
+
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = radius.max(0.0);
+        self
+    }
+
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
+        self
+    }
+
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    pub fn animate(mut self, animate: bool) -> Self {
+        self.motion = animate;
+        self
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+
+    /// Paint under an existing panel whose shell already owns layout and motion.
+    pub fn background(self, palette: ControlPalette) -> impl IntoElement {
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                if let Some(stage) = self.stage {
+                    paint_glass_region(window, bounds, stage, self.radius, self.tier, palette, self.frame.as_ref());
+                } else {
+                    paint_glass_plate(window, bounds, self.radius, self.tier, palette, self.frame.as_ref());
+                }
+            },
+        ).absolute().inset_0()
+    }
+
+    pub fn into_element(
+        self,
+        content: impl IntoElement,
+        palette: ControlPalette,
+    ) -> impl IntoElement {
+        let id = self.id;
+        let tier = self.tier;
+        let radius = self.radius;
+        let frame = self.frame;
+        let stage = self.stage;
+        let content = content.into_any_element();
+        div()
+            .id(id.clone())
+            .relative()
+            .w_full()
+            .role(Role::Group)
+            .aria_label(self.label)
+            .text_color(rgb(palette.text))
+            .child(
+                div().relative().w_full().p(px(self.padding)).with_spring(
+                    sub_id(&id, "phase"),
+                    SpringAnimation::new(SpringConfig::new(360.0, 30.0, 1.0))
+                        .to(if self.open { 1.0 } else { 0.0 })
+                        .from(0.0)
+                        .with_epsilon(0.002)
+                        .playback(spring_playback(self.reduced_motion || !self.motion)),
+                    move |body, progress| {
+                        let phase = progress.clamp(0.0, 1.0);
+                        body.top(px(10.0 * (1.0 - phase)))
+                            .opacity(phase)
+                            .child(
+                                canvas(
+                                    |_, _, _| (),
+                                    move |bounds, (), window, _| {
+                                        let inset = (1.0 - phase) * 0.02;
+                                        let dx = bounds.size.width * inset;
+                                        let dy = bounds.size.height * inset;
+                                        let bounds = Bounds {
+                                            origin: bounds.origin + point(dx, dy),
+                                            size: size(
+                                                bounds.size.width - dx * 2.0,
+                                                bounds.size.height - dy * 2.0,
+                                            ),
+                                        };
+                                        if let Some(stage) = stage {
+                                            paint_glass_region(
+                                                window,
+                                                bounds,
+                                                stage,
+                                                radius,
+                                                tier,
+                                                palette,
+                                                frame.as_ref(),
+                                            );
+                                        } else {
+                                            paint_glass_plate(
+                                                window,
+                                                bounds,
+                                                radius,
+                                                tier,
+                                                palette,
+                                                frame.as_ref(),
+                                            );
+                                        }
+                                    },
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
+                            .child(content)
+                    },
+                ),
+            )
+    }
+}
 
 /// Material-backed floating panel with hover/press optical states and a spring
 /// lift. The caller owns the `MaterialSurface` (scene + rect) and the content;
@@ -169,14 +335,12 @@ impl Render for FloatingSurface {
             .id(sub_id(&self.id, "panel"))
             .role(Role::Group)
             .aria_label("材质浮层")
-            .on_hover(cx.listener(
-                move |this, hovered: &bool, _window, cx| {
-                    if this.hovered != *hovered {
-                        this.hovered = *hovered;
-                        this.animate_to_target(cx);
-                    }
-                },
-            ))
+            .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                if this.hovered != *hovered {
+                    this.hovered = *hovered;
+                    this.animate_to_target(cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, window, cx| {

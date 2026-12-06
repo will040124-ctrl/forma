@@ -8,13 +8,18 @@
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::Arc;
+use std::time::Duration;
 
-use folia_core::{AudioQuality, OnlineId, Track};
+use folia_core::{AudioInput, AudioQuality, OnlineId, Track};
 
 pub use folia_core::AudioQuality as Quality;
-use folia_omni::{Collection, LoginQr, Omni};
+use folia_omni::{CachedCover, Collection, LoginQr, Omni};
 pub use folia_omni::LoginState;
 use gpui::RenderImage;
+use tokio::sync::Semaphore;
+
+use crate::lyric_sources::LyricQuery;
+use crate::lyrics_page::{self, LoadedLyrics};
 
 /// One playable online song, detached from folia's types for the UI.
 #[derive(Clone, Debug)]
@@ -29,25 +34,12 @@ pub struct OnlineSong {
     pub cover_url: Option<String>,
 }
 
-/// Word timing for the folia-style lyric stage.
-#[derive(Clone, Debug)]
-pub struct OnlineLyricWord {
-    pub start: f64,
-    pub end: f64,
-    pub text: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct OnlineLyricLine {
-    pub start: f64,
-    pub end: f64,
-    pub text: String,
-    pub words: Vec<OnlineLyricWord>,
-    pub translation: Option<String>,
-    pub romanization: Option<String>,
-    /// TTML background voice carried by this line (pre-chorus whispers etc.).
-    pub background: Vec<OnlineLyricWord>,
-    pub is_chorus: bool,
+/// The requester supplies a track generation for every asynchronous lyric result.
+#[derive(Clone, Copy)]
+pub(crate) enum LyricRequest {
+    Playback(u64),
+    Local(u64),
+    Preview { track: u64, serial: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,26 +76,28 @@ fn quality_chain(pref: AudioQuality) -> Vec<(AudioQuality, &'static str)> {
             (High, "高"),
             (Standard, "标准"),
         ],
-        other => vec![(other, "高"), (Standard, "标准")],
     }
 }
 
 pub enum Req {
     DownloadAlbum { id: String, library: PathBuf, quality: Quality },
+    DownloadTrack { song: OnlineSong, library: PathBuf, quality: Quality },
     StartQr,
     Poll,
     Logout,
     Sync,
     OpenCollection(usize),
-    Lyrics(u64, OnlineSong),
-    /// Match online lyrics for a local track by title + artist.
-    RemoteLyrics { title: String, artist: String },
+    Like { provider: String, id: String, liked: bool },
+    Lyrics(LyricRequest, OnlineSong),
+    RemoteLyrics { track: u64, query: LyricQuery },
+    LyricCandidates { track: u64, serial: u64, query: LyricQuery },
     Search { generation: u64, query: String },
 }
 
 pub enum Evt {
     AlbumProgress(String),
     AlbumFinished { library: PathBuf, result: Result<String, String> },
+    TrackDownloadFinished { library: PathBuf, result: Result<String, String> },
     Ready,
     Qr(LoginQr),
     State(LoginState),
@@ -117,6 +111,12 @@ pub enum Evt {
         fm: Vec<OnlineSong>,
         lists: Vec<OnlineList>,
     },
+    LikedIds(std::collections::HashSet<String>),
+    LikeResult {
+        id: String,
+        liked: bool,
+        ok: bool,
+    },
     Songs {
         index: usize,
         title: String,
@@ -124,11 +124,13 @@ pub enum Evt {
     },
     Cover {
         key: String,
-        path: PathBuf,
+        url: String,
+        image: Arc<RenderImage>,
     },
     AudioReady {
         request: u64,
-        path: PathBuf,
+        input: AudioInput,
+        duration: f64,
         title: String,
         artist: String,
         quality: String,
@@ -137,12 +139,15 @@ pub enum Evt {
         id: String,
     },
     PlaybackError { request: u64, message: String },
-    PlaybackCover { request: u64, path: PathBuf },
+    PlaybackCover { request: u64, image: Arc<RenderImage>, palette: [u32; 3] },
     Lyrics {
-        request: Option<u64>,
-        key: String,
-        word_timed: bool,
-        lines: Vec<OnlineLyricLine>,
+        request: LyricRequest,
+        result: Result<Option<LoadedLyrics>, String>,
+    },
+    LyricCandidates {
+        track: u64,
+        serial: u64,
+        results: Result<Vec<OnlineSong>, String>,
     },
     Search {
         generation: u64,
@@ -154,10 +159,16 @@ pub struct PlaybackRequest {
     pub request: u64,
     pub song: OnlineSong,
     pub quality: AudioQuality,
+    pub next_source: tokio::sync::watch::Receiver<Option<OnlineId>>,
+}
+
+pub enum PlaybackControl {
+    Play(PlaybackRequest),
+    Cancel,
 }
 
 pub struct Worker {
-    pub playback: mpsc::Sender<PlaybackRequest>,
+    pub playback: mpsc::Sender<PlaybackControl>,
     pub tx: mpsc::Sender<Req>,
     pub rx: mpsc::Receiver<Evt>,
 }
@@ -181,6 +192,7 @@ fn sync_home(
     rt: &tokio::runtime::Runtime,
     cache: &mut Vec<Collection>,
     etx: &mpsc::Sender<Evt>,
+    cover_decoders: &Arc<Semaphore>,
 ) {
     let account = rt.block_on(omni.account("netease")).ok().flatten();
     if let Some(a) = &account {
@@ -240,7 +252,7 @@ fn sync_home(
             want.push(("radar".into(), u));
         }
     }
-    for c in collections.iter().take(10) {
+    for c in collections.iter() {
         let idx = cache.len();
         cache.push(c.clone());
         lists.push(OnlineList {
@@ -262,12 +274,20 @@ fn sync_home(
         lists,
     });
 
+    if let Ok(Some(ids)) = rt.block_on(omni.liked_song_ids("netease")) {
+        let _ = etx.send(Evt::LikedIds(ids.into_iter().collect()));
+    }
+
     let omni = omni.clone();
     let etx = etx.clone();
+    let cover_decoders = cover_decoders.clone();
     rt.spawn(async move {
-        for (key, url) in want.into_iter().take(12) {
-            if let Ok(path) = omni.fetch_cover(&url, 256).await {
-                let _ = etx.send(Evt::Cover { key, path: path.to_path_buf() });
+        for (key, url) in want.into_iter().take(32) {
+            if let Ok(cover) = omni.fetch_cover(&url, 256).await
+                && let Some(image) = decode_cover(cover, &cover_decoders, |path| {
+                    crate::visual::load_cover_file(path, 256)
+                }).await {
+                let _ = etx.send(Evt::Cover { key, url, image });
             }
         }
     });
@@ -283,102 +303,124 @@ fn normalize_key(text: &str) -> String {
 async fn send_lyrics(
     omni: &Omni,
     etx: &mpsc::Sender<Evt>,
-    request: Option<u64>,
-    key: &str,
+    request: LyricRequest,
     song: &OnlineSong,
 ) {
-    let id = OnlineId {
-        provider: song.provider.clone(),
-        id: song.id.clone(),
+    let id = OnlineId { provider: song.provider.clone(), id: song.id.clone() };
+    let result = match tokio::time::timeout(std::time::Duration::from_secs(8), omni.fetch_lyrics(&id)).await {
+        Ok(Ok(lyrics)) => Ok(lyrics.map(lyrics_page::from_parsed)
+            .filter(|lyrics| lyrics.lines.iter().any(|line| !line.text.trim().is_empty()))),
+        Ok(Err(_)) => Err("获取歌词失败，请重试".into()),
+        Err(_) => Err("获取歌词超时，请重试".into()),
     };
-    let fetched = omni.fetch_lyrics(&id).await.ok().flatten();
-    let (word_timed, lines) = match fetched {
-        Some(lyrics) => (
-            lyrics.word_timed,
-            lyrics
-                .lines
-                .iter()
-                .map(|line| OnlineLyricLine {
-                    start: line.start,
-                    end: line.end,
-                    text: line.text.clone(),
-                    words: line
-                        .words
-                        .iter()
-                        .map(|w| OnlineLyricWord {
-                            start: w.start,
-                            end: w.end,
-                            text: w.text.clone(),
-                        })
-                        .collect(),
-                    translation: line.translation.clone(),
-                    romanization: line.romanization.clone(),
-                    background: line
-                        .background_vocals
-                        .iter()
-                        .flat_map(|bg| {
-                            if bg.words.is_empty() {
-                                vec![OnlineLyricWord {
-                                    start: bg.start,
-                                    end: bg.end,
-                                    text: bg.text.clone(),
-                                }]
-                            } else {
-                                bg.words
-                                    .iter()
-                                    .map(|w| OnlineLyricWord {
-                                        start: w.start,
-                                        end: w.end,
-                                        text: w.text.clone(),
-                                    })
-                                    .collect()
-                            }
-                        })
-                        .collect(),
-                    is_chorus: line.is_chorus,
-                })
-                .collect(),
-        ),
-        None => (false, Vec::new()),
+    let _ = etx.send(Evt::Lyrics { request, result });
+}
+
+fn lyric_title_match(expected: &str, got: &str) -> u8 {
+    if !expected.is_empty() && expected == got {
+        0
+    } else if !expected.is_empty() && !got.is_empty() && (got.contains(expected) || expected.contains(got)) {
+        1
+    } else {
+        2
+    }
+}
+
+async fn lyric_candidates(omni: &Omni, query: &LyricQuery) -> Result<Vec<OnlineSong>, String> {
+    let search = format!("{} {}", query.title, query.artist);
+    let page = match tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        omni.search("netease", search.trim(), 16, 0),
+    ).await {
+        Ok(Ok(page)) => page,
+        Ok(Err(_)) => return Err("搜索歌词版本失败，请重试".into()),
+        Err(_) => return Err("搜索歌词版本超时，请重试".into()),
     };
-    let _ = etx.send(Evt::Lyrics {
-        request,
-        key: key.to_string(),
-        word_timed,
-        lines,
+    let title = normalize_key(&query.title);
+    let artist = normalize_key(&query.artist);
+    let mut seen = std::collections::HashSet::new();
+    let mut candidates: Vec<_> = page.items.iter().filter_map(song)
+        .filter(|song| seen.insert((song.provider.clone(), song.id.clone())))
+        .collect();
+    candidates.sort_by_key(|song| {
+        let artist_match = artist.is_empty() || lyric_title_match(&artist, &normalize_key(&song.artist)) < 2;
+        let duration_delta = if query.duration > 0.0 && song.duration > 0.0 {
+            ((song.duration - query.duration).abs() * 1000.0) as u64
+        } else {
+            u64::MAX
+        };
+        (lyric_title_match(&title, &normalize_key(&song.title)), !artist_match, duration_delta)
     });
+    candidates.truncate(8);
+    Ok(candidates)
 }
 
 async fn fetch_playback(omni: &Omni, etx: &mpsc::Sender<Evt>, playback: &PlaybackRequest) {
-    let PlaybackRequest { request, song, quality } = playback;
+    let PlaybackRequest { request, song, quality, next_source } = playback;
     let id = OnlineId { provider: song.provider.clone(), id: song.id.clone() };
+    let track = Track { online: Some(id), ..Track::default() };
     let mut chosen = None;
     // Prefer the requested quality and a full song over a restricted preview.
     for (preference, label) in quality_chain(*quality) {
         let resolved = omni.resolve_audio_quality(&song.provider, preference);
-        if let Ok(path) = omni.fetch_audio(&id, resolved).await {
-            let preview = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains("preview"));
-            chosen = Some((path, label, preview));
+        if let Ok((input, lease)) = omni.prepare_scoped_track_audio(&track, resolved).await {
+            let preview = input.path.file_stem().and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with("-preview"));
+            chosen = Some((input, lease, label, preview));
             if !preview { break; }
         }
     }
-    let Some((path, label, preview)) = chosen else {
+    let Some((input, lease, label, preview)) = chosen else {
         let _ = etx.send(Evt::PlaybackError {
             request: *request,
             message: format!("获取音频失败：{}", song.title),
         });
         return;
     };
-    let _ = etx.send(Evt::AudioReady {
+    let delivered = etx.send(Evt::AudioReady {
         request: *request,
-        path,
+        input,
+        duration: song.duration,
         title: song.title.clone(),
         artist: song.artist.clone(),
         quality: label.to_owned(),
         preview,
         provider: song.provider.clone(),
         id: song.id.clone(),
-    });
+    }).is_ok();
+    if !delivered {
+        return;
+    }
+    // Keep the stream lease alive until the playback actor cancels the request.
+    let _lease = lease;
+    let mut next_source = next_source.clone();
+    // Let the current stream fill its buffer before resolving the successor's address.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    loop {
+        let next = next_source.borrow_and_update().clone();
+        if let Some(next) = next {
+            let prefetch = async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let quality = omni.resolve_audio_quality(&next.provider, *quality);
+                let track = Track { online: Some(next), ..Track::default() };
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(4),
+                    omni.prefetch_track_audio_source(&track, quality),
+                ).await;
+            };
+            tokio::select! {
+                biased;
+                changed = next_source.changed() => {
+                    if changed.is_err() { break; }
+                    continue;
+                }
+                () = prefetch => {}
+            }
+        }
+        if next_source.changed().await.is_err() {
+            break;
+        }
+    }
 }
 
 async fn download_album(
@@ -410,10 +452,21 @@ async fn download_album(
     }
     let stage = tempfile::Builder::new().prefix(".album-").tempdir_in(&root)?;
     let mut entries = Vec::with_capacity(total);
+    let mut album_cover_bytes: Option<Vec<u8>> = None;
     if let Some(url) = album.cover_url.as_ref().or_else(|| detail.tracks.iter().find_map(|t| t.cover_url.as_ref())) {
-        let cover = omni.fetch_cover(url, 1024).await?;
-        image::load_from_memory(&fs::read(&*cover)?)?.save(stage.path().join("cover.png"))?;
+        if let Ok(Ok(cover)) = tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            omni.fetch_cover(url, 1024),
+        ).await
+            && let Ok(bytes) = fs::read(&*cover)
+        {
+            if let Ok(img) = image::load_from_memory(&bytes) {
+                let _ = img.save(stage.path().join("cover.png"));
+            }
+            album_cover_bytes = Some(bytes);
+        }
     }
+    let mut skipped_preview = 0usize;
     for (index, track) in detail.tracks.iter().enumerate() {
         let _ = tx.send(Evt::AlbumProgress(format!("《{}》  {}/{} · {}", album.name, index + 1, total, track.title)));
         let online = track.online.as_ref().ok_or("曲目缺少网易云 ID")?;
@@ -426,43 +479,216 @@ async fn download_album(
             }
         }
         let Some((source, preview)) = chosen else {
-            return Err(format!("《{}》下载失败：所选音质不可用", track.title).into());
+            skipped_preview += 1;
+            continue;
         };
         if preview {
-            return Err(format!("《{}》仅提供试听，整张专辑尚未入库", track.title).into());
+            skipped_preview += 1;
+            continue;
         }
         let ext = source.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
         if !matches!(ext.as_str(), "flac"|"wav"|"mp3"|"m4a"|"aac"|"ogg"|"opus"|"alac") {
-            return Err(format!("《{}》的音频格式暂不支持：{ext}", track.title).into());
+            skipped_preview += 1;
+            continue;
         }
         let title: String = track.title.chars().take(65).map(|c|
             if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
-        let file = format!("{:03} - {}.{ext}", index + 1, title);
+        let file = format!("{:03} - {}.{ext}", entries.len() + 1, title);
         let local = stage.path().join(&file);
         fs::copy(source, &local)?;
         forma_audio::probe(&local).map_err(|e| format!("《{}》音频无法读取：{e:?}", track.title))?;
+        let _ = forma_library::embed_track_metadata(
+            &local,
+            Some(&track.title),
+            track.artist.as_deref(),
+            Some(&album.name),
+            album_cover_bytes.as_deref(),
+        );
         entries.push(AlbumEntry { id: online.id.clone(), file, title: track.title.clone(),
             artist: track.artist.clone().unwrap_or_default() });
     }
+    if entries.is_empty() {
+        return Err("该专辑仅提供试听，暂无完整音轨可下载".into());
+    }
+    let downloaded = entries.len();
     let manifest = AlbumManifest { id, name: album.name, artist: album.creator.unwrap_or_else(||
         detail.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(" / ")),
         published: detail.published, tracks: entries };
     fs::write(stage.path().join("forma-album.json"), serde_json::to_vec_pretty(&manifest)?)?;
     fs::rename(stage.path(), dest)?;
-    Ok(format!("《{}》已加入本地曲库 · {} 首", manifest.name, total))
+    if skipped_preview > 0 {
+        Ok(format!("《{}》已入库 · {} 首（跳过 {} 首试听）", manifest.name, downloaded, skipped_preview))
+    } else {
+        Ok(format!("《{}》已加入本地曲库 · {} 首", manifest.name, downloaded))
+    }
 }
 
-async fn fetch_playback_cover(omni: &Omni, etx: &mpsc::Sender<Evt>, playback: &PlaybackRequest) {
+fn format_lrc_lines(lyrics: &folia_core::Lyrics) -> String {
+    let mut out = String::new();
+    for line in &lyrics.lines {
+        let total_ms = (line.start.max(0.0) * 1000.0).round() as u64;
+        let mins = total_ms / 60_000;
+        let secs = (total_ms % 60_000) / 1000;
+        let cs = (total_ms % 1000) / 10;
+        out.push_str(&format!("[{mins:02}:{secs:02}.{cs:02}]{}\n", line.text));
+    }
+    out
+}
+
+async fn download_track(
+    omni: &Omni,
+    song: &OnlineSong,
+    library: &std::path::Path,
+    quality: Quality,
+    tx: &mpsc::Sender<Evt>,
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    use std::fs;
+
+    let _ = tx.send(Evt::AlbumProgress(format!("正在下载《{}》…", song.title)));
+    let track = Track {
+        title: song.title.clone(),
+        artist: Some(song.artist.clone()),
+        album: Some(song.album.clone()),
+        duration: song.duration,
+        cover_url: song.cover_url.clone(),
+        online: Some(OnlineId { provider: song.provider.clone(), id: song.id.clone() }),
+        ..Track::default()
+    };
+    let mut chosen = None;
+    for (preference, label) in quality_chain(quality) {
+        if let Ok(path) = omni.fetch_track_audio(&track, omni.resolve_audio_quality(&song.provider, preference)).await {
+            let preview = path.file_name().is_some_and(|n| n.to_string_lossy().contains("preview"));
+            chosen = Some((path, preview, label));
+            if !preview { break; }
+        }
+    }
+    let Some((source, preview, label)) = chosen else {
+        return Err(format!("《{}》下载失败：所选音质不可用", song.title).into());
+    };
+    if preview {
+        return Err(format!("《{}》仅提供试听，无法下载完整版", song.title).into());
+    }
+    let ext = source.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !matches!(ext.as_str(), "flac"|"wav"|"mp3"|"m4a"|"aac"|"ogg"|"opus"|"alac") {
+        return Err(format!("《{}》音频格式暂不支持：{ext}", song.title).into());
+    }
+
+    let sanitize = |s: &str, max_len: usize| -> String {
+        s.chars()
+            .take(max_len)
+            .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
+            .collect()
+    };
+    let clean_artist = sanitize(&song.artist, 40);
+    let clean_title = sanitize(&song.title, 65);
+    let stem = if clean_artist.is_empty() {
+        clean_title
+    } else {
+        format!("{clean_artist} - {clean_title}")
+    };
+    let dir = library.join("网易云单曲");
+    fs::create_dir_all(&dir)?;
+    let dest = dir.join(format!("{stem}.{ext}"));
+    let cover_bytes = if let Some(url) = song.cover_url.as_deref().filter(|u| !u.is_empty()) {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            omni.fetch_cover(url, 1024),
+        ).await {
+            Ok(Ok(cached)) => fs::read(&*cached).ok(),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if dest.is_file() {
+        // Backfill missing embedded cover/tags on previously downloaded singles.
+        if forma_library::cover_rgba(&dest, 64).is_none()
+            && let Some(bytes) = cover_bytes.as_deref()
+        {
+            let embedded = forma_library::embed_track_metadata(
+                &dest,
+                Some(&song.title),
+                Some(&song.artist),
+                Some(&song.album),
+                Some(bytes),
+            );
+            if embedded.is_err()
+                && let Ok(img) = image::load_from_memory(bytes)
+            {
+                let _ = img.to_rgb8().save(dir.join(format!("{stem}.jpg")));
+            }
+            return Ok(format!("《{}》已在本地曲库（已补全高清封面）", song.title));
+        }
+        return Ok(format!("《{}》已在本地曲库", song.title));
+    }
+    let temp = dir.join(format!(".tmp-{stem}.{ext}"));
+    fs::copy(&source, &temp)?;
+    if let Err(err) = forma_audio::probe(&temp) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("《{}》音频无法读取：{err:?}", song.title).into());
+    }
+    let embed_ok = forma_library::embed_track_metadata(
+        &temp,
+        Some(&song.title),
+        Some(&song.artist),
+        Some(&song.album),
+        cover_bytes.as_deref(),
+    )
+    .is_ok();
+    fs::rename(&temp, &dest)?;
+    if !embed_ok
+        && let Some(bytes) = cover_bytes.as_deref()
+        && let Ok(img) = image::load_from_memory(bytes)
+    {
+        let _ = img.to_rgb8().save(dir.join(format!("{stem}.jpg")));
+    }
+
+    if let Ok(Ok(Some(lyrics))) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        omni.fetch_lyrics(&OnlineId { provider: song.provider.clone(), id: song.id.clone() }),
+    ).await {
+        let lrc_text = format_lrc_lines(&lyrics);
+        if !lrc_text.is_empty() {
+            let _ = fs::write(dir.join(format!("{stem}.lrc")), lrc_text);
+        }
+    }
+
+    Ok(format!("已下载《{}》（{label}）", song.title))
+}
+
+async fn decode_cover<T: Send + 'static>(
+    cover: CachedCover,
+    decoders: &Arc<Semaphore>,
+    decode: impl FnOnce(&std::path::Path) -> Option<T> + Send + 'static,
+) -> Option<T> {
+    let permit = decoders.clone().acquire_owned().await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        // Keep both the permit and the disk cache lease until decoding ends,
+        // even if a rapid track switch cancels the waiting request.
+        let _permit = permit;
+        decode(&cover)
+    }).await.ok().flatten()
+}
+
+async fn fetch_playback_cover(
+    omni: &Omni,
+    etx: &mpsc::Sender<Evt>,
+    playback: &PlaybackRequest,
+    cover_decoders: &Arc<Semaphore>,
+) {
     if let Some(url) = &playback.song.cover_url {
-        if let Ok(cover) = omni.fetch_cover(url, 512).await {
-            let _ = etx.send(Evt::PlaybackCover { request: playback.request, path: cover.to_path_buf() });
+        if let Ok(cover) = omni.fetch_cover(url, 512).await
+            && let Some((image, palette)) = decode_cover(cover, cover_decoders, |path| {
+                crate::visual::load_cover_file_palette(path, 512)
+            }).await {
+            let _ = etx.send(Evt::PlaybackCover { request: playback.request, image, palette });
         }
     }
 }
 
 pub fn spawn(cache_dir: PathBuf) -> Worker {
     let (tx, rx) = mpsc::channel();
-    let (playback, playback_rx) = mpsc::channel::<PlaybackRequest>();
+    let (playback, playback_rx) = mpsc::channel::<PlaybackControl>();
     let (etx, erx) = mpsc::channel();
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_multi_thread()
@@ -484,22 +710,29 @@ pub fn spawn(cache_dir: PathBuf) -> Worker {
             }
         };
         let _ = etx.send(Evt::Ready);
+        let cover_decoders = Arc::new(Semaphore::new(2));
 
         // Playback dispatch stays independent of homepage/search/playlist work.
         let playback_omni = omni.clone();
         let playback_events = etx.clone();
+        let playback_cover_decoders = cover_decoders.clone();
         let runtime = rt.handle().clone();
         std::thread::spawn(move || {
             let mut previous: Option<tokio::task::JoinHandle<()>> = None;
-            while let Ok(request) = playback_rx.recv() {
+            while let Ok(mut control) = playback_rx.recv() {
+                for newer in playback_rx.try_iter() {
+                    control = newer;
+                }
                 if let Some(task) = previous.take() { task.abort(); }
+                let PlaybackControl::Play(request) = control else { continue; };
                 let omni = playback_omni.clone();
                 let etx = playback_events.clone();
+                let cover_decoders = playback_cover_decoders.clone();
                 previous = Some(runtime.spawn(async move {
                     tokio::join!(
                         fetch_playback(&omni, &etx, &request),
-                        fetch_playback_cover(&omni, &etx, &request),
-                        send_lyrics(&omni, &etx, Some(request.request), &request.song.title, &request.song),
+                        fetch_playback_cover(&omni, &etx, &request, &cover_decoders),
+                        send_lyrics(&omni, &etx, LyricRequest::Playback(request.request), &request.song),
                     );
                 }));
             }
@@ -512,7 +745,7 @@ pub fn spawn(cache_dir: PathBuf) -> Worker {
 
         // A session from a previous run restores the whole online wall.
         if omni.restore_session("netease").unwrap_or(false) {
-            sync_home(&omni, &rt, &mut cache, &etx);
+            sync_home(&omni, &rt, &mut cache, &etx, &cover_decoders);
         }
 
         while let Ok(req) = rx.recv() {
@@ -534,7 +767,7 @@ pub fn spawn(cache_dir: PathBuf) -> Worker {
                                 let _ = etx.send(Evt::State(state));
                                 if confirmed {
                                     let _ = omni.save_session("netease");
-                                    sync_home(&omni, &rt, &mut cache, &etx);
+                                    sync_home(&omni, &rt, &mut cache, &etx, &cover_decoders);
                                 }
                             }
                             Err(e) => {
@@ -548,7 +781,7 @@ pub fn spawn(cache_dir: PathBuf) -> Worker {
                     key = None;
                     cache.clear();
                 }
-                Req::Sync => sync_home(&omni, &rt, &mut cache, &etx),
+                Req::Sync => sync_home(&omni, &rt, &mut cache, &etx, &cover_decoders),
                 Req::DownloadAlbum { id, library, quality } => {
                     let omni = omni.clone();
                     let tx = etx.clone();
@@ -556,6 +789,15 @@ pub fn spawn(cache_dir: PathBuf) -> Worker {
                         let result = download_album(&omni, &id, &library, quality, &tx).await
                             .map_err(|e| e.to_string());
                         let _ = tx.send(Evt::AlbumFinished { library, result });
+                    });
+                }
+                Req::DownloadTrack { song, library, quality } => {
+                    let omni = omni.clone();
+                    let tx = etx.clone();
+                    rt.spawn(async move {
+                        let result = download_track(&omni, &song, &library, quality, &tx).await
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(Evt::TrackDownloadFinished { library, result });
                     });
                 }
                 Req::OpenCollection(idx) => {
@@ -574,11 +816,20 @@ pub fn spawn(cache_dir: PathBuf) -> Worker {
                         }
                     }
                 }
+                Req::Like { provider, id, liked } => {
+                    let omni = omni.clone();
+                    let etx = etx.clone();
+                    rt.spawn(async move {
+                        let song_id = OnlineId { provider, id: id.clone() };
+                        let ok = omni.like_song(&song_id, liked).await.is_ok();
+                        let _ = etx.send(Evt::LikeResult { id, liked, ok });
+                    });
+                }
                 Req::Lyrics(request, song) => {
                     let omni = omni.clone();
                     let etx = etx.clone();
                     rt.spawn(async move {
-                        send_lyrics(&omni, &etx, Some(request), &song.title, &song).await;
+                        send_lyrics(&omni, &etx, request, &song).await;
                     });
                 }
                 Req::Search { generation, query } => {
@@ -599,42 +850,34 @@ pub fn spawn(cache_dir: PathBuf) -> Worker {
                         let _ = etx.send(Evt::Search { generation, results });
                     }));
                 }
-                Req::RemoteLyrics { title, artist } => {
-                    let query = if artist.trim().is_empty() {
-                        title.clone()
-                    } else {
-                        format!("{title} {artist}")
-                    };
-                    let mut best: Option<OnlineSong> = None;
-                    if let Ok(page) = rt.block_on(omni.search("netease", &query, 6, 0)) {
-                        let want = normalize_key(&title);
-                        best = page
-                            .items
-                            .iter()
-                            .filter(|t| t.online.is_some())
-                            .min_by_key(|t| {
-                                let got = normalize_key(&t.title);
-                                if got == want {
-                                    0
-                                } else if got.contains(&want) || want.contains(&got) {
-                                    1
+                Req::RemoteLyrics { track, query } => {
+                    let omni = omni.clone();
+                    let etx = etx.clone();
+                    rt.spawn(async move {
+                        let request = LyricRequest::Local(track);
+                        let expected = normalize_key(&query.title);
+                        match lyric_candidates(&omni, &query).await {
+                            Ok(candidates) => {
+                                let matched = candidates.into_iter().find(|song| {
+                                    lyric_title_match(&expected, &normalize_key(&song.title)) < 2
+                                });
+                                if let Some(song) = matched {
+                                    send_lyrics(&omni, &etx, request, &song).await;
                                 } else {
-                                    2
+                                    let _ = etx.send(Evt::Lyrics { request, result: Ok(None) });
                                 }
-                            })
-                            .and_then(song);
-                    }
-                    match best {
-                        Some(song) => rt.block_on(send_lyrics(&omni, &etx, None, &title, &song)),
-                        None => {
-                            let _ = etx.send(Evt::Lyrics {
-                                request: None,
-                                key: title,
-                                word_timed: false,
-                                lines: Vec::new(),
-                            });
+                            }
+                            Err(error) => { let _ = etx.send(Evt::Lyrics { request, result: Err(error) }); }
                         }
-                    }
+                    });
+                }
+                Req::LyricCandidates { track, serial, query } => {
+                    let omni = omni.clone();
+                    let etx = etx.clone();
+                    rt.spawn(async move {
+                        let results = lyric_candidates(&omni, &query).await;
+                        let _ = etx.send(Evt::LyricCandidates { track, serial, results });
+                    });
                 }
 
             }

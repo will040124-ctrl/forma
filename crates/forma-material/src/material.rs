@@ -9,9 +9,51 @@ use std::collections::VecDeque;
 
 use crate::optics::{AetherParams, AetherPreset, AetherQuality};
 
+/// Optical finish for surfaces that sit over a stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GlassTier {
+    UltraThin,
+    Dock,
+    Sheet,
+    Popover,
+    Card,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassTierParams {
+    pub blur_level: f32,
+    pub min_tint_alpha: f32,
+    pub saturate: f32,
+    pub rim_gain: f32,
+    pub samples_backdrop: bool,
+}
+
+impl GlassTier {
+    pub const fn params(self) -> GlassTierParams {
+        let (blur_level, min_tint_alpha, saturate, rim_gain) = match self {
+            Self::UltraThin => (1.5, 0.0, 1.35, 0.75),
+            Self::Dock => (2.5, 0.0, 1.55, 1.2),
+            Self::Sheet => (3.5, 0.0, 1.45, 1.0),
+            Self::Popover => (4.0, 0.85, 1.35, 0.85),
+            Self::Card => (0.0, 0.0, 1.0, 0.6),
+        };
+        GlassTierParams {
+            blur_level,
+            min_tint_alpha,
+            saturate,
+            rim_gain,
+            samples_backdrop: !matches!(self, Self::Card),
+        }
+    }
+}
+
 /// Linear blend between two material parameter sets.
 pub fn blend_params(from: &AetherParams, to: &AetherParams, t: f32) -> AetherParams {
-    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+    let t = if t.is_finite() {
+        t.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let lerp = |a: f32, b: f32| a + (b - a) * t;
     AetherParams {
         transmission: lerp(from.transmission, to.transmission),
@@ -101,9 +143,7 @@ impl MaterialKey {
         params: &AetherParams,
         quality: AetherQuality,
     ) -> Self {
-        let q = |value: f32| -> u32 {
-            ((value.clamp(-4.0, 4.0) * 1000.0).round() as i32) as u32
-        };
+        let q = |value: f32| -> u32 { ((value.clamp(-4.0, 4.0) * 1000.0).round() as i32) as u32 };
         Self {
             width: width.min(u16::MAX as usize) as u16,
             height: height.min(u16::MAX as usize) as u16,
@@ -183,6 +223,18 @@ impl MaterialCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glass_tiers_order_blur_and_protect_popover_readability() {
+        let thin = GlassTier::UltraThin.params();
+        let dock = GlassTier::Dock.params();
+        let sheet = GlassTier::Sheet.params();
+        let popover = GlassTier::Popover.params();
+        assert!(thin.blur_level < dock.blur_level && dock.blur_level < sheet.blur_level);
+        assert!(popover.min_tint_alpha >= 0.85);
+        assert!(dock.rim_gain > sheet.rim_gain);
+        assert!(!GlassTier::Card.params().samples_backdrop);
+    }
 
     fn a() -> AetherParams {
         AetherParams {

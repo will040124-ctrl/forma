@@ -7,7 +7,7 @@ mod audio_ranges;
 mod catalog;
 pub use catalog::{Artist, TrackCatalog};
 pub mod lx;
-pub use audio_cache::{PrefetchPlan, prefetch_indices, url_is_fresh};
+pub use audio_cache::{PlaybackDownload, PrefetchPlan, prefetch_indices, url_is_fresh};
 mod paging;
 mod providers;
 mod qr;
@@ -48,6 +48,8 @@ pub enum OmniError {
     QqMqtt(#[from] rumqttc::v5::mqttbytes::Error),
     #[error("audio download timed out after 60 seconds waiting for {0}")]
     AudioTimeout(&'static str),
+    #[error("audio download cancelled")]
+    AudioCancelled,
     #[error("platform answered with code {0}")]
     Platform(i64),
     #[error("unexpected response: {0}")]

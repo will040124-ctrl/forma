@@ -12,6 +12,7 @@ use gpui::{AnyElement, PathBuilder, canvas, div, point, prelude::*, px, rgba, sv
 pub enum IconKind {
     Play,
     Pause,
+    Stop,
     Prev,
     Next,
 }
@@ -24,6 +25,7 @@ impl IconKind {
                 &[[0.32, 0.18], [0.44, 0.18], [0.44, 0.82], [0.32, 0.82]],
                 &[[0.58, 0.18], [0.70, 0.18], [0.70, 0.82], [0.58, 0.82]],
             ],
+            IconKind::Stop => &[&[[0.26, 0.26], [0.74, 0.26], [0.74, 0.74], [0.26, 0.74]]],
             IconKind::Prev => &[
                 &[[0.24, 0.20], [0.33, 0.20], [0.33, 0.80], [0.24, 0.80]],
                 &[[0.78, 0.18], [0.40, 0.50], [0.78, 0.82]],
@@ -39,6 +41,7 @@ impl IconKind {
         match self {
             IconKind::Play => "播放",
             IconKind::Pause => "暂停",
+            IconKind::Stop => "停止",
             IconKind::Prev => "上一首",
             IconKind::Next => "下一首",
         }

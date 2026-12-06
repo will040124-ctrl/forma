@@ -2,28 +2,94 @@
 
 use crate::cover::cover_rgba;
 use crate::Track;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
+use lofty::{config::ParseOptions, file::FileType, probe::Probe};
 use lofty::prelude::*;
 use std::path::{Path, PathBuf};
 
 const THUMBNAIL_EDGE: u32 = 384;
 
-const EXTS: [&str; 8] = ["flac", "wav", "mp3", "m4a", "aac", "ogg", "opus", "alac"];
+const EXTS: [&str; 10] = ["flac", "wav", "mp3", "m4a", "aac", "ogg", "opus", "alac", "dsf", "dff"];
+
+fn parse_gain_db(s: &str) -> Option<f32> {
+    s.split_whitespace().next()?.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+fn parse_peak(s: &str) -> Option<f32> {
+    s.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0)
+}
 
 pub fn read_track(path: &Path) -> Result<Track, String> {
-    let pr = forma_audio::probe(path).map_err(|e| format!("{e:?}"))?;
+    read_track_metadata(path, false)
+}
+
+pub(crate) fn read_track_metadata(path: &Path, catalog: bool) -> Result<Track, String> {
     let mut title = String::new();
     let mut artist = String::new();
     let mut album = String::new();
+    let mut album_artist = None;
+    let mut genre = None;
     let mut track_no = 0u32;
-    if let Ok(tagged) = lofty::read_from_path(path) {
+    let mut disc_no = 0u32;
+    let mut rg_track_gain = None;
+    let mut rg_track_peak = None;
+    let mut rg_album_gain = None;
+    let mut rg_album_peak = None;
+    let mut dr = None;
+    let catalog_flac = catalog && path.extension().and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("flac"));
+    let tags = ParseOptions::new().read_cover_art(false).read_properties(catalog_flac);
+    let tagged = Probe::open(path).ok().and_then(|probe| probe.options(tags).read().ok());
+    // The FLAC stream header already supplies the catalogue's duration and format.
+    // Opening the full demuxer here can also read its embedded picture blocks.
+    let flac_probe = tagged.as_ref().filter(|file| catalog_flac && file.file_type() == FileType::Flac)
+        .and_then(|file| {
+            let properties = file.properties();
+            let duration = properties.duration().as_secs_f64();
+            if duration <= 0.0 { return None; }
+            Some(forma_audio::Probe {
+                spec: forma_audio::AudioSpec {
+                    sample_rate: properties.sample_rate().filter(|value| *value > 0)?,
+                    channels: u16::from(properties.channels().filter(|value| *value > 0)?),
+                    bit_depth: u16::from(properties.bit_depth().filter(|value| *value > 0)?),
+                    codec: "FLAC".into(),
+                },
+                duration,
+            })
+        });
+    let pr = match flac_probe {
+        Some(probe) => probe,
+        None => forma_audio::probe(path).map_err(|e| format!("{e:?}"))?,
+    };
+    if let Some(tagged) = tagged {
         if let Some(t) = tagged.primary_tag() {
             title = t.title().map(|s| s.to_string()).unwrap_or_default();
             artist = t.artist().map(|s| s.to_string()).unwrap_or_default();
             album = t.album().map(|s| s.to_string()).unwrap_or_default();
+            album_artist = t
+                .get_string(lofty::tag::ItemKey::AlbumArtist)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            genre = t
+                .genre()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
             track_no = t.track().unwrap_or(0);
+            disc_no = t.disk().unwrap_or(0);
+            rg_track_gain = t.get_string(lofty::tag::ItemKey::ReplayGainTrackGain).and_then(parse_gain_db);
+            rg_track_peak = t.get_string(lofty::tag::ItemKey::ReplayGainTrackPeak).and_then(parse_peak);
+            rg_album_gain = t.get_string(lofty::tag::ItemKey::ReplayGainAlbumGain).and_then(parse_gain_db);
+            rg_album_peak = t.get_string(lofty::tag::ItemKey::ReplayGainAlbumPeak).and_then(parse_peak);
+            let tag_type = t.tag_type();
+            dr = lofty::tag::ItemKey::from_key(tag_type, "DR")
+                .and_then(|k| t.get_string(k))
+                .or_else(|| {
+                    lofty::tag::ItemKey::from_key(tag_type, "DYNAMIC RANGE")
+                        .and_then(|k| t.get_string(k))
+                })
+                .and_then(|v| v.trim().parse::<u8>().ok());
         }
     }
     if title.is_empty() {
@@ -44,7 +110,7 @@ pub fn read_track(path: &Path) -> Result<Track, String> {
     }
     let lossless = !matches!(
         pr.spec.codec.to_ascii_lowercase().as_str(),
-        "mp3" | "aac" | "vorbis" | "opus"
+        "mp1" | "mp2" | "mp3" | "aac" | "vorbis" | "opus"
     );
     Ok(Track {
         path: path.into(),
@@ -52,9 +118,18 @@ pub fn read_track(path: &Path) -> Result<Track, String> {
         artist,
         album,
         online_album_id: None,
-        album_artist: None,
+        album_artist,
         published: None,
         track_no,
+        disc_no,
+        genre,
+        cue_start: None,
+        cue_end: None,
+        rg_track_gain,
+        rg_track_peak,
+        rg_album_gain,
+        rg_album_peak,
+        dr,
         duration: pr.duration,
         spec: pr.spec,
         lossless,
@@ -63,6 +138,54 @@ pub fn read_track(path: &Path) -> Result<Track, String> {
 }
 
 pub fn scan(dir: &Path) -> Vec<Track> {
+    scan_inner(dir, true, || false, |_, path| read_track_metadata(path, false))
+        .unwrap_or_default()
+}
+
+/// Index tracks and album metadata without retaining or decoding artwork.
+pub fn scan_catalog(dir: &Path) -> Vec<Track> {
+    scan_catalog_until_cancelled(dir, || false).unwrap_or_default()
+}
+
+/// Stops between files when superseded. A cancelled scan never returns a partial catalogue.
+pub fn scan_catalog_until_cancelled(dir: &Path, cancelled: impl Fn() -> bool) -> Option<Vec<Track>> {
+    scan_inner(dir, false, cancelled, |_, path| read_track_metadata(path, true))
+}
+
+/// Read one ordinary library file without decoding artwork.
+pub fn read_catalog_track(path: &Path) -> Option<Track> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !EXTS.contains(&extension.as_str()) { return None; }
+    let mut track = read_track_metadata(path, true).ok()?;
+    if let Some(album) = path.parent().and_then(read_manifest)
+        && let Some(name) = path.file_name().and_then(|name| name.to_str())
+        && let Some((index, entry)) = album.tracks.iter().enumerate().find(|(_, entry)| entry.file == name) {
+        apply_album_metadata(&mut track, &album, index, entry);
+    }
+    Some(track)
+}
+
+fn read_manifest(directory: &Path) -> Option<crate::AlbumManifest> {
+    let bytes = std::fs::read(directory.join("forma-album.json")).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn apply_album_metadata(track: &mut Track, album: &crate::AlbumManifest, index: usize, entry: &crate::AlbumEntry) {
+    track.title.clone_from(&entry.title);
+    track.artist.clone_from(&entry.artist);
+    track.album.clone_from(&album.name);
+    track.album_artist = Some(album.artist.clone());
+    track.published = album.published;
+    track.online_album_id = Some(album.id.clone());
+    track.track_no = index as u32 + 1;
+}
+
+pub(crate) fn scan_inner(
+    dir: &Path,
+    load_covers: bool,
+    cancelled: impl Fn() -> bool,
+    mut read_audio: impl FnMut(&std::fs::DirEntry, &Path) -> Result<Track, String>,
+) -> Option<Vec<Track>> {
     let mut out = Vec::new();
     let mut covers = HashMap::<(u32, u32, u64), Arc<[u8]>>::new();
     let mut load_cover = |path: &Path| {
@@ -76,18 +199,80 @@ pub fn scan(dir: &Path) -> Vec<Track> {
         }
         Some(cover)
     };
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
+    let mut stack = vec![(dir.to_path_buf(), false)];
+    let mut links = Vec::new();
+    let mut visited = HashSet::new();
+    while let Some((d, linked)) = stack.pop().or_else(|| links.pop()) {
+        if cancelled() { return None; }
+        match d.canonicalize() {
+            Ok(identity) => {
+                if linked && identity.components().any(|part| {
+                    part.as_os_str().to_str().is_some_and(|name| {
+                        name.eq_ignore_ascii_case(".forma-cache") || name.eq_ignore_ascii_case(".forma-online")
+                    })
+                }) { continue; }
+                if !visited.insert(identity) { continue; }
+            }
+            Err(_) if linked => continue,
+            Err(_) => {}
+        }
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        let manifest = std::fs::read(d.join("forma-album.json")).ok()
-            .and_then(|bytes| serde_json::from_slice::<crate::AlbumManifest>(&bytes).ok());
+        let dir_entries: Vec<std::fs::DirEntry> = rd.flatten().collect();
+        let manifest = read_manifest(&d);
         let entries: HashMap<_, _> = manifest.iter().flat_map(|album| album.tracks.iter().enumerate())
             .map(|(index, entry)| (entry.file.as_str(), (index, entry))).collect();
-        let album_cover = manifest.as_ref().and_then(|_| std::fs::read(d.join("cover.png")).ok())
-            .and_then(|bytes| crate::resize_png(&bytes, THUMBNAIL_EDGE));
-        for e in rd.flatten() {
+        let album_cover = (load_covers && manifest.is_some())
+            .then(|| crate::file_cover_rgba(&d.join("cover.png"), THUMBNAIL_EDGE)).flatten();
+        let mut cue_consumed = HashSet::<PathBuf>::new();
+        for e in &dir_entries {
+            if cancelled() { return None; }
+            let p = e.path();
+            if p.extension().and_then(|s| s.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("cue"))
+                && let Ok(sheet) = crate::cue::parse_cue_file(&p)
+            {
+                let mut base_cache: HashMap<PathBuf, Track> = HashMap::new();
+                for ct in sheet.tracks {
+                    if !ct.file.exists() {
+                        continue;
+                    }
+                    let canon = ct.file.canonicalize().unwrap_or_else(|_| ct.file.clone());
+                    cue_consumed.insert(canon);
+                    if !base_cache.contains_key(&ct.file)
+                        && let Ok(mut base) = read_track_metadata(&ct.file, !load_covers)
+                    {
+                        if load_covers && base.cover.is_none() {
+                            base.cover = load_cover(&ct.file);
+                        }
+                        base_cache.insert(ct.file.clone(), base);
+                    }
+                    if let Some(base) = base_cache.get(&ct.file) {
+                        let end = ct.end_secs.unwrap_or(base.duration);
+                        let dur = (end - ct.start_secs).max(0.0);
+                        let mut vt = base.clone();
+                        vt.title = ct.title;
+                        if let Some(artist) = ct.artist {
+                            vt.artist = artist;
+                        }
+                        if !sheet.album.is_empty() {
+                            vt.album = sheet.album.clone();
+                        }
+                        if sheet.album_artist.is_some() {
+                            vt.album_artist = sheet.album_artist.clone();
+                        }
+                        vt.track_no = ct.track_no;
+                        vt.cue_start = Some(ct.start_secs);
+                        vt.cue_end = ct.end_secs;
+                        vt.duration = dur;
+                        out.push(vt);
+                    }
+                }
+            }
+        }
+        for e in dir_entries {
+            if cancelled() { return None; }
             let p: PathBuf = e.path();
-            if p.is_dir() {
+            let Ok(kind) = e.file_type() else { continue; };
+            if kind.is_dir() || (kind.is_symlink() && p.is_dir()) {
                 // Hidden folders are app-private (converted ncm cache, online
                 // audio cache), never part of the user's library.
                 if p.file_name()
@@ -96,7 +281,13 @@ pub fn scan(dir: &Path) -> Vec<Track> {
                 {
                     continue;
                 }
-                stack.push(p);
+                // Walk real folders before aliases so a linked directory cannot
+                // replace the ordinary library path when both are present.
+                if kind.is_symlink() {
+                    links.push((p, true));
+                } else {
+                    stack.push((p, linked));
+                }
                 continue;
             }
             let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -104,34 +295,33 @@ pub fn scan(dir: &Path) -> Vec<Track> {
                 // Personal offline conversion; cached next to the library.
                 let cache = d.join(".forma-cache");
                 if let Ok(dec) = crate::ncm::decode_to(&p, &cache) {
-                    if let Ok(mut t) = read_track(&dec) {
-                        t.cover = load_cover(&dec);
+                    if let Ok(mut t) = read_track_metadata(&dec, !load_covers) {
+                        if load_covers { t.cover = load_cover(&dec); }
                         out.push(t);
                     }
                 }
                 continue;
             }
             if EXTS.contains(&ext.as_str()) {
-                if let Ok(mut t) = read_track(&p) {
+                let canon = p.canonicalize().unwrap_or_else(|_| p.clone());
+                if cue_consumed.contains(&canon) {
+                    continue;
+                }
+                if let Ok(mut t) = read_audio(&e, &p) {
                     if let Some((album, (index, entry))) = manifest.as_ref().zip(
                         p.file_name().and_then(|v| v.to_str()).and_then(|name| entries.get(name))) {
-                        t.title.clone_from(&entry.title);
-                        t.artist.clone_from(&entry.artist);
-                        t.album.clone_from(&album.name);
-                        t.album_artist = Some(album.artist.clone());
-                        t.published = album.published;
-                        t.online_album_id = Some(album.id.clone());
-                        t.track_no = *index as u32 + 1;
+                        apply_album_metadata(&mut t, album, *index, entry);
                         t.cover = album_cover.clone();
                     }
-                    if t.cover.is_none() { t.cover = load_cover(&p); }
+                    if load_covers && t.cover.is_none() { t.cover = load_cover(&p); }
                     out.push(t);
                 }
             }
         }
     }
+    if cancelled() { return None; }
     out.sort_by(|a, b| (&a.album, a.track_no).cmp(&(&b.album, b.track_no)));
-    out
+    (!cancelled()).then_some(out)
 }
 
 #[cfg(test)]
@@ -217,5 +407,15 @@ mod tests {
         let t = read_track(&wav).unwrap();
         assert_eq!(t.title, "玻璃雨");
         assert_eq!(t.album, "回声");
+        assert!(!t.is_hires());
+        let mut hires = t.clone();
+        hires.lossless = true;
+        hires.spec.sample_rate = 96_000;
+        assert!(hires.is_hires());
+        hires.spec.sample_rate = 44_100;
+        hires.spec.bit_depth = 24;
+        assert!(hires.is_hires());
+        hires.lossless = false;
+        assert!(!hires.is_hires());
     }
 }

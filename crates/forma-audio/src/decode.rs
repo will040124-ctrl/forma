@@ -1,11 +1,15 @@
 //! Symphonia 0.6 probe / decode / sample-accurate seek, converted to interleaved f32.
 
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::audio::{AudioCodecId, well_known::*};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
+pub use symphonia::core::io::MediaSource;
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::formats::probe::Hint;
@@ -15,6 +19,7 @@ use symphonia::core::units::Time;
 pub struct AudioSpec {
     pub sample_rate: u32,
     pub channels: u16,
+    /// Source sample precision, or zero when the source has no known PCM bit depth.
     pub bit_depth: u16,
     pub codec: String,
 }
@@ -32,9 +37,39 @@ pub enum DecodeError {
     Decode(String),
 }
 
+pub struct StreamReadState {
+    pub cancelled: Arc<AtomicBool>,
+    pub waiting: Arc<AtomicBool>,
+    pub probing: AtomicBool,
+    pub linear_seek: AtomicBool,
+}
+
+pub type StreamSourceFactory = Box<dyn FnOnce(Arc<StreamReadState>) -> Box<dyn MediaSource> + Send>;
+
+pub struct StreamInput {
+    pub path: PathBuf,
+    pub open_source: Option<StreamSourceFactory>,
+}
+
 fn open_reader(path: &Path) -> Result<(Box<dyn FormatReader>, AudioSpec, f64), DecodeError> {
     let file = File::open(path).map_err(|e| DecodeError::Io(e.to_string()))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    probe_reader(path, Box::new(file))
+}
+
+fn is_integer_pcm(codec: AudioCodecId) -> bool {
+    // Symphonia's well-known linear integer PCM IDs form this contiguous
+    // block. Floating-point and companded PCM start after it.
+    (CODEC_ID_PCM_S32LE..=CODEC_ID_PCM_U8_PLANAR).contains(&codec)
+}
+
+fn has_pcm_precision(codec: AudioCodecId) -> bool {
+    is_integer_pcm(codec)
+        || (CODEC_ID_PCM_F32LE..=CODEC_ID_PCM_F64BE_PLANAR).contains(&codec)
+        || matches!(codec, CODEC_ID_FLAC | CODEC_ID_ALAC | CODEC_ID_WAVPACK)
+}
+
+fn probe_reader(path: &Path, source: Box<dyn MediaSource>) -> Result<(Box<dyn FormatReader>, AudioSpec, f64), DecodeError> {
+    let mss = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
@@ -49,8 +84,14 @@ fn open_reader(path: &Path) -> Result<(Box<dyn FormatReader>, AudioSpec, f64), D
     let spec = AudioSpec {
         sample_rate,
         channels: ap.channels.as_ref().map(|c| c.count() as u16).unwrap_or(2),
-        bit_depth: ap.bits_per_sample.unwrap_or(16) as u16,
-        codec: format!("{:?}", ap.codec),
+        bit_depth: if has_pcm_precision(ap.codec) {
+            ap.bits_per_sample.and_then(|bits| u16::try_from(bits).ok()).unwrap_or(0)
+        } else {
+            0
+        },
+        codec: symphonia::default::get_codecs().get_audio_decoder(ap.codec)
+            .map(|decoder| decoder.codec.info.short_name.to_ascii_uppercase())
+            .unwrap_or_else(|| format!("Codec {}", ap.codec)),
     };
     let duration = match track.num_frames {
         Some(n) => n as f64 / sample_rate as f64,
@@ -63,75 +104,183 @@ fn open_reader(path: &Path) -> Result<(Box<dyn FormatReader>, AudioSpec, f64), D
 }
 
 pub fn probe(path: &Path) -> Result<Probe, DecodeError> {
+    if crate::dsd::is_dsd_path(path) {
+        return crate::dsd::probe_dsd(path);
+    }
     let (_, spec, duration) = open_reader(path)?;
     Ok(Probe { spec, duration })
 }
 
+enum DecoderInner {
+    Symphonia {
+        reader: Box<dyn FormatReader>,
+        decoder: Box<dyn AudioDecoder>,
+        track_id: u32,
+        scratch: Vec<f32>,
+    },
+    Dsd(crate::dsd::DsdDecoder),
+}
+
 pub struct Decoder {
-    reader: Box<dyn FormatReader>,
-    decoder: Box<dyn AudioDecoder>,
-    track_id: u32,
+    inner: DecoderInner,
     spec: AudioSpec,
+    exact_pcm: bool,
     duration: f64,
-    scratch: Vec<f32>,
+    stream_read: Option<Arc<StreamReadState>>,
 }
 
 impl Decoder {
     pub fn open(path: &Path) -> Result<Self, DecodeError> {
+        if crate::dsd::is_dsd_path(path) {
+            let dsd = crate::dsd::DsdDecoder::open(path)?;
+            let spec = dsd.spec().clone();
+            let duration = dsd.duration();
+            return Ok(Self {
+                inner: DecoderInner::Dsd(dsd),
+                spec,
+                exact_pcm: false,
+                duration,
+                stream_read: None,
+            });
+        }
         let (reader, spec, duration) = open_reader(path)?;
+        Self::from_reader(reader, spec, duration, None)
+    }
+
+    pub(crate) fn open_input(path: &Path, open_source: Option<StreamSourceFactory>, cancelled: Arc<AtomicBool>) -> Result<Self, DecodeError> {
+        let Some(open_source) = open_source else { return Self::open(path); };
+        let stream = Arc::new(StreamReadState {
+            cancelled,
+            waiting: Arc::new(AtomicBool::new(false)),
+            probing: AtomicBool::new(true),
+            linear_seek: AtomicBool::new(false),
+        });
+        let (reader, spec, duration) = probe_reader(path, open_source(stream.clone()))?;
+        stream.probing.store(false, Ordering::Release);
+        Self::from_reader(reader, spec, duration, Some(stream))
+    }
+
+    fn from_reader(reader: Box<dyn FormatReader>, spec: AudioSpec, duration: f64, stream_read: Option<Arc<StreamReadState>>) -> Result<Self, DecodeError> {
         let track = reader.default_track(TrackType::Audio).ok_or(DecodeError::Unsupported)?;
         let track_id = track.id;
         let params = track.codec_params.as_ref().ok_or(DecodeError::Unsupported)?;
         let ap = params.audio().ok_or(DecodeError::Unsupported)?;
+        let exact_pcm = (is_integer_pcm(ap.codec) || matches!(ap.codec, CODEC_ID_FLAC | CODEC_ID_ALAC))
+            && (1..=24).contains(&spec.bit_depth)
+            && ap.sample_rate.is_some()
+            && ap.channels.is_some();
         let decoder = symphonia::default::get_codecs()
             .make_audio_decoder(ap, &AudioDecoderOptions::default())
             .map_err(|e| DecodeError::Decode(e.to_string()))?;
-        Ok(Self { reader, decoder, track_id, spec, duration, scratch: Vec::new() })
+        Ok(Self {
+            inner: DecoderInner::Symphonia {
+                reader,
+                decoder,
+                track_id,
+                scratch: Vec::new(),
+            },
+            spec,
+            exact_pcm,
+            duration,
+            stream_read,
+        })
     }
 
     pub fn spec(&self) -> &AudioSpec {
         &self.spec
     }
 
+    pub(crate) fn exact_pcm(&self) -> bool {
+        self.exact_pcm
+    }
+
+    pub(crate) fn set_dsd_dop(&mut self, enable: bool) -> bool {
+        if let DecoderInner::Dsd(dsd) = &mut self.inner {
+            dsd.enable_dop(enable);
+            self.spec = dsd.spec().clone();
+            self.exact_pcm = enable;
+            return enable;
+        }
+        false
+    }
+
+    pub(crate) fn dop_candidate(&self) -> Option<(u32, u16)> {
+        if let DecoderInner::Dsd(dsd) = &self.inner {
+            Some((dsd.dop_rate(), dsd.spec().channels))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn is_dop(&self) -> bool {
+        matches!(&self.inner, DecoderInner::Dsd(dsd) if dsd.is_dop())
+    }
+
     pub fn duration(&self) -> f64 {
         self.duration
     }
 
+    pub(crate) fn stream_wait(&self) -> Option<Arc<AtomicBool>> {
+        self.stream_read.as_ref().map(|stream| stream.waiting.clone())
+    }
+
     /// Appends interleaved f32; returns true at end of stream.
     pub fn next_chunk(&mut self, out: &mut Vec<f32>) -> Result<bool, DecodeError> {
-        loop {
-            let packet = match self.reader.next_packet() {
-                Ok(Some(p)) => p,
-                Ok(None) => return Ok(true),
-                Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                    return Ok(true)
+        match &mut self.inner {
+            DecoderInner::Dsd(dsd) => dsd.next_chunk(out),
+            DecoderInner::Symphonia { reader, decoder, track_id, scratch } => loop {
+                let packet = match reader.next_packet() {
+                    Ok(Some(p)) => p,
+                    Ok(None) => return Ok(true),
+                    Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                        return Ok(true)
+                    }
+                    Err(e) => return Err(DecodeError::Decode(e.to_string())),
+                };
+                if packet.track_id != *track_id {
+                    continue;
                 }
-                Err(e) => return Err(DecodeError::Decode(e.to_string())),
-            };
-            if packet.track_id != self.track_id {
-                continue;
-            }
-            let buf = match self.decoder.decode(&packet) {
-                Ok(b) => b,
-                Err(SymError::DecodeError(_)) => continue,
-                Err(e) => return Err(DecodeError::Decode(e.to_string())),
-            };
-            // 0.6's copy_to_vec_interleaved *replaces* the destination, so copy
-            // into a reusable scratch buffer and append ourselves.
-            self.scratch.clear();
-            buf.copy_to_vec_interleaved::<f32>(&mut self.scratch);
-            out.extend_from_slice(&self.scratch);
-            return Ok(false);
+                let buf = match decoder.decode(&packet) {
+                    Ok(b) => b,
+                    Err(SymError::DecodeError(_)) => continue,
+                    Err(e) => return Err(DecodeError::Decode(e.to_string())),
+                };
+                // 0.6's copy_to_vec_interleaved *replaces* the destination, so copy
+                // into a reusable scratch buffer and append ourselves.
+                scratch.clear();
+                buf.copy_to_vec_interleaved::<f32>(scratch);
+                out.extend_from_slice(scratch);
+                return Ok(false);
+            },
         }
     }
 
     pub fn seek(&mut self, secs: f64) -> Result<(), DecodeError> {
-        let time = Time::try_from_secs_f64(secs.max(0.0)).ok_or(DecodeError::Unsupported)?;
-        self.reader
-            .seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track_id) })
-            .map_err(|e| DecodeError::Decode(e.to_string()))?;
-        self.decoder.reset();
-        Ok(())
+        self.seek_position(secs).map(|_| ())
+    }
+
+    pub(crate) fn seek_position(&mut self, secs: f64) -> Result<f64, DecodeError> {
+        match &mut self.inner {
+            DecoderInner::Dsd(dsd) => dsd.seek(secs),
+            DecoderInner::Symphonia { reader, decoder, track_id, .. } => {
+                let time = Time::try_from_secs_f64(secs.max(0.0)).ok_or(DecodeError::Unsupported)?;
+                let mode = if let Some(stream) = &self.stream_read {
+                    stream.linear_seek.store(reader.format_info().short_name == "flac", Ordering::Release);
+                    SeekMode::Coarse
+                } else {
+                    SeekMode::Accurate
+                };
+                let result = reader.seek(mode, SeekTo::Time { time, track_id: Some(*track_id) });
+                if let Some(stream) = &self.stream_read {
+                    stream.linear_seek.store(false, Ordering::Release);
+                }
+                let seeked = result.map_err(|e| DecodeError::Decode(e.to_string()))?;
+                decoder.reset();
+                Ok(reader.tracks().iter().find(|track| track.id == *track_id).and_then(|track| track.time_base)
+                    .and_then(|base| base.calc_time(seeked.actual_ts))
+                    .map_or(secs, |time| time.as_secs_f64()))
+            }
+        }
     }
 }
 

@@ -2,11 +2,28 @@ use std::{marker::PhantomData, rc::Rc};
 
 use forma_theme::{ControlMetrics, ControlPalette};
 use gpui::{
-    AnimationExt, Context, Div, ElementId, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    Role, SpringAnimation, SpringConfig, Stateful, Window, div, prelude::*, px, rgb, rgba,
+    AnimationExt, Context, DefiniteLength, Div, ElementId, FocusHandle, KeyDownEvent, Length,
+    MouseButton, MouseDownEvent, Role, SpringAnimation, SpringConfig, Stateful, Window, div,
+    prelude::*, px, rgb, rgba,
 };
 
-use crate::support::sub_id;
+use crate::{
+    Icon, IconSource,
+    support::{cap_shadow, spring_playback, sub_id},
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabsVariant {
+    #[default]
+    Underline,
+    Segmented,
+}
+
+#[derive(Clone)]
+pub enum TabLeading {
+    Dot(u32),
+    Icon(IconSource),
+}
 
 /// Wraps an index by `delta` within `len` (used for arrow-key tab navigation).
 pub fn step_index(current: usize, len: usize, delta: isize) -> usize {
@@ -23,6 +40,9 @@ pub struct Tabs<V> {
     id: ElementId,
     labels: Vec<String>,
     active: usize,
+    variant: TabsVariant,
+    leading: Vec<Option<TabLeading>>,
+    reduced_motion: bool,
     indicator_offset: f32,
     indicator_width: f32,
     focus: FocusHandle,
@@ -42,6 +62,9 @@ impl<V: 'static> Tabs<V> {
             id,
             labels,
             active,
+            variant: TabsVariant::Underline,
+            leading: Vec::new(),
+            reduced_motion: false,
             indicator_offset: 0.0,
             indicator_width: 40.0,
             focus: focus.clone(),
@@ -53,6 +76,21 @@ impl<V: 'static> Tabs<V> {
     pub fn indicator(mut self, offset: f32, width: f32) -> Self {
         self.indicator_offset = offset;
         self.indicator_width = width.max(8.0);
+        self
+    }
+
+    pub fn variant(mut self, variant: TabsVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    pub fn leading(mut self, leading: Vec<Option<TabLeading>>) -> Self {
+        self.leading = leading;
+        self
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
         self
     }
 
@@ -69,45 +107,105 @@ impl<V: 'static> Tabs<V> {
         let focus = self.focus.clone();
         let indicator_offset = self.indicator_offset;
         let indicator_width = self.indicator_width;
+        let segmented = self.variant == TabsVariant::Segmented;
+        let elevation = palette.elevation();
+        let playback = spring_playback(self.reduced_motion);
 
-        let mut row = div().flex().flex_row().gap(px(4.0));
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .relative()
+            .gap(px(if segmented { 0.0 } else { 4.0 }));
+        if segmented && count > 0 {
+            let part = 1.0 / count as f32;
+            let pct = |value| Length::Definite(DefiniteLength::Fraction(value));
+            let spring = |value| {
+                SpringAnimation::new(SpringConfig::new(520.0, 38.0, 1.0))
+                    .to(value)
+                    .with_epsilon(0.001)
+                    .playback(playback)
+            };
+            let cap = div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .rounded_full()
+                .bg(rgba(elevation.cap_bg))
+                .shadow(cap_shadow(palette))
+                .with_spring(sub_id(&id, "cap-width"), spring(part), move |cap, width| {
+                    cap.w(pct(width.max(0.0)))
+                });
+            row = row.child(cap.with_spring(
+                sub_id(&id, "cap-position"),
+                spring(active as f32 * part),
+                move |cap, offset| cap.map_element(|cap| cap.left(pct(offset))),
+            ));
+        }
         for (index, label) in self.labels.iter().enumerate() {
             let select = select.clone();
             let focus = focus.clone();
-            row = row.child(
-                div()
-                    .id(sub_id(&self.id, &format!("tab:{index}")))
-                    .role(Role::Tab)
-                    .aria_label(label.clone())
-                    .aria_selected(index == active)
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(metrics.control_radius))
-                    .text_size(px(metrics.body_size))
-                    .text_color(rgb(if index == active {
-                        palette.text
+            let mut tab = div()
+                .id(sub_id(&self.id, &format!("tab:{index}")))
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(5.0))
+                .role(Role::Tab)
+                .aria_label(label.clone())
+                .aria_selected(index == active)
+                .px(px(if segmented { 5.0 } else { 10.0 }))
+                .py(px(6.0))
+                .rounded(px(if segmented {
+                    999.0
+                } else {
+                    metrics.control_radius
+                }))
+                .text_size(px(metrics.body_size))
+                .text_color(rgb(if index == active {
+                    palette.text
+                } else if segmented {
+                    palette.glass_text_muted()
+                } else {
+                    palette.text_muted
+                }))
+                .hover(move |style| {
+                    style.bg(if segmented {
+                        rgba(elevation.well_hover)
                     } else {
-                        palette.text_muted
-                    }))
-                    .hover(move |style| style.bg(rgb(palette.card_hover)))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(
-                            move |view: &mut V,
-                                  _: &MouseDownEvent,
-                                  window: &mut Window,
-                                  cx: &mut Context<V>| {
-                                focus.focus(window, cx);
-                                select(view, index, window, cx);
-                            },
-                        ),
-                    )
-                    .child(label.clone()),
-            );
+                        rgb(palette.card_hover)
+                    })
+                })
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(
+                        move |view: &mut V,
+                              _: &MouseDownEvent,
+                              window: &mut Window,
+                              cx: &mut Context<V>| {
+                            focus.focus(window, cx);
+                            select(view, index, window, cx);
+                        },
+                    ),
+                );
+            if segmented {
+                tab = tab.flex_1().min_w_0();
+            }
+            let lead_color = palette.glass_text_muted();
+            tab = match self.leading.get(index).and_then(Option::as_ref) {
+                Some(TabLeading::Dot(color)) => {
+                    tab.child(div().size(px(6.0)).rounded_full().bg(rgb(*color)))
+                }
+                Some(TabLeading::Icon(icon)) => {
+                    tab.child(Icon::new(icon.clone(), 13.0, lead_color).into_element())
+                }
+                None => tab,
+            };
+            row = row.child(tab.child(div().min_w_0().truncate().child(label.clone())));
         }
 
-        div()
+        let root = div()
             .id(id.clone())
             .role(Role::TabList)
             .aria_label("选项卡")
@@ -115,12 +213,16 @@ impl<V: 'static> Tabs<V> {
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .pb(px(6.0))
-            .rounded(px(metrics.control_radius))
+            .rounded(px(if segmented {
+                999.0
+            } else {
+                metrics.control_radius
+            }))
             .border_1()
             .border_color(rgba(0x00000000))
             .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
             .track_focus(&self.focus)
+            .tab_index(0)
             .on_key_down(cx.listener(
                 move |view: &mut V,
                       event: &KeyDownEvent,
@@ -139,25 +241,31 @@ impl<V: 'static> Tabs<V> {
                     }
                 },
             ))
-            .child(row)
-            .child(
-                div()
-                    .absolute()
-                    .bottom(px(0.0))
-                    .w(px(indicator_width))
-                    .h(px(2.0))
-                    .rounded_full()
-                    .bg(rgb(palette.accent))
-                    .with_spring(
-                        sub_id(&id, "indicator"),
-                        SpringAnimation::new(SpringConfig::new(520.0, 38.0, 1.0))
-                            .to(indicator_offset)
-                            .with_epsilon(0.3),
-                        |indicator, left| indicator.left(px(left)),
-                    ),
-            )
+            .child(row);
+        if segmented {
+            return root.p(px(3.0)).bg(rgba(elevation.well_bg));
+        }
+        root.pb(px(6.0)).child(
+            div()
+                .absolute()
+                .bottom(px(0.0))
+                .w(px(indicator_width))
+                .h(px(2.0))
+                .rounded_full()
+                .bg(rgb(palette.accent))
+                .with_spring(
+                    sub_id(&id, "indicator"),
+                    SpringAnimation::new(SpringConfig::new(520.0, 38.0, 1.0))
+                        .to(indicator_offset)
+                        .playback(playback)
+                        .with_epsilon(0.3),
+                    |indicator, left| indicator.left(px(left)),
+                ),
+        )
     }
 }
+
+pub type SegmentedControl<V> = Tabs<V>;
 
 #[cfg(test)]
 mod tests {

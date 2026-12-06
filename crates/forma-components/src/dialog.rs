@@ -12,8 +12,9 @@ use gpui::{
     AnyElement, Animation, AnimationExt, Context, Div, ElementId, FocusHandle, IntoElement,
     KeyDownEvent, MouseButton, Role, Stateful, Window, div, ease_out_quint, prelude::*, px, rgb, rgba,
 };
-use forma_theme::{ControlMetrics, ControlPalette};
+use forma_theme::{ControlMetrics, ControlPalette, RadiusScale};
 
+use crate::GlassSheet;
 use crate::material_state::{MaterialState, MaterialSurfaceState};
 use crate::support::sub_id;
 
@@ -21,9 +22,11 @@ pub struct Dialog<V> {
     id: ElementId,
     title: String,
     body: Option<String>,
+    extra: Option<AnyElement>,
     width: f32,
     actions: Vec<AnyElement>,
     material: Option<AnyElement>,
+    glass: Option<GlassSheet>,
     material_state: Option<MaterialState>,
     material_opacity: f32,
     focus: FocusHandle,
@@ -37,9 +40,11 @@ impl<V: 'static> Dialog<V> {
             id,
             title: title.into(),
             body: None,
+            extra: None,
             width: 380.0,
             actions: Vec::new(),
             material: None,
+            glass: None,
             material_state: None,
             material_opacity: 0.55,
             focus: focus.clone(),
@@ -50,6 +55,11 @@ impl<V: 'static> Dialog<V> {
 
     pub fn body(mut self, body: impl Into<String>) -> Self {
         self.body = Some(body.into());
+        self
+    }
+
+    pub fn content(mut self, element: impl IntoElement) -> Self {
+        self.extra = Some(element.into_any_element());
         self
     }
 
@@ -68,6 +78,11 @@ impl<V: 'static> Dialog<V> {
     /// a `MaterialSurface` entity wrapped in a sized div).
     pub fn material(mut self, material: impl IntoElement) -> Self {
         self.material = Some(material.into_any_element());
+        self
+    }
+
+    pub fn glass(mut self, glass: GlassSheet) -> Self {
+        self.glass = Some(glass);
         self
     }
 
@@ -104,9 +119,11 @@ impl<V: 'static> Dialog<V> {
             id,
             title,
             body,
+            extra,
             width,
             actions,
             material,
+            glass,
             material_state,
             material_opacity,
             focus,
@@ -159,6 +176,9 @@ impl<V: 'static> Dialog<V> {
                     .child(body),
             );
         }
+        if let Some(extra) = extra {
+            content = content.child(extra);
+        }
         if !actions.is_empty() {
             let mut row = div()
                 .flex()
@@ -172,6 +192,8 @@ impl<V: 'static> Dialog<V> {
             content = content.child(row);
         }
 
+        let nonopaque = material_state.is_some() || glass.is_some();
+        let radius = if glass.is_some() { RadiusScale::SHEET } else { metrics.card_radius };
         let mut panel = div()
             .id(panel_id)
             .role(Role::Dialog)
@@ -181,18 +203,22 @@ impl<V: 'static> Dialog<V> {
             .flex_col()
             .w(px(width))
             .p(px(metrics.card_padding))
-            .rounded(px(metrics.card_radius))
-            .bg(if material_state.is_some() {
+            .rounded(px(radius))
+            .bg(if nonopaque {
                 rgba(0x00000000)
             } else {
                 rgb(palette.card)
             })
             .border_1()
-            .border_color(if material_state.is_some() {
+            .border_color(if nonopaque {
                 rgba(0x00000000)
             } else {
                 rgb(palette.border)
             });
+
+        if let Some(glass) = glass {
+            panel = panel.child(glass.background(palette));
+        }
 
         if let Some(state) = material_state {
             let hovered = Rc::new(Cell::new(false));

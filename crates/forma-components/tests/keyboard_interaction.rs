@@ -1,6 +1,6 @@
 use std::{cell::Cell, rc::Rc};
 
-use forma_components::{Button, Checkbox, Toggle};
+use forma_components::{Button, ButtonVariant, Checkbox, Toggle};
 use forma_theme::{ControlMetrics, ControlPalette};
 use gpui::{
     AnyWindowHandle, Context, ElementId, FocusHandle, InputEvent, KeyUpEvent, Keystroke, Modifiers,
@@ -43,6 +43,8 @@ impl Render for Host {
         .into_element(palette, metrics, cx);
         let activations = self.activations.clone();
         let button = Button::new(ElementId::Name("kb:button".into()), "执行")
+            .variant(ButtonVariant::Elevated)
+            .pill()
             .focus(&self.focus_button)
             .on_click(move |_, _, _| activations.set(activations.get() + 1))
             .into_element(palette, metrics);

@@ -1,19 +1,20 @@
-use std::{
-    cell::Cell,
-    marker::PhantomData,
-    rc::Rc,
-};
+use std::{cell::Cell, marker::PhantomData, rc::Rc, time::Instant};
 
+use forma_motion::{MotionPreset, MotionValue};
 use forma_theme::{ControlMetrics, ControlPalette};
 use gpui::{
-    Context, DefiniteLength, Div, ElementId, FocusHandle, KeyDownEvent, Length, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, Stateful, Window, canvas,
-    div, prelude::*, px, rgb, rgba,
+    Bounds, BoxShadow, Context, Corners, DefiniteLength, Div, ElementId, FocusHandle, KeyDownEvent,
+    Length, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role,
+    Stateful, Window, canvas, div, fill, point, prelude::*, px, rgb, rgba, size,
+};
+
+use crate::{
+    Icon, IconSource,
+    support::{cap_shadow, sub_id},
 };
 
 const THUMB: f32 = 18.0;
 const THUMB_RADIUS: f32 = THUMB * 0.5;
-const LANE: f32 = 6.0;
 const CHIP_W: f32 = 46.0;
 const CHIP_H: f32 = 22.0;
 /// Extra room above a vertical track so the value chip never covers the lane.
@@ -63,6 +64,10 @@ pub struct Slider<V> {
     disabled: bool,
     error: bool,
     show_value: bool,
+    reduced_motion: bool,
+    label: Option<String>,
+    leading_icon: Option<IconSource>,
+    trailing_value: Option<String>,
     on_change: Rc<dyn Fn(&mut V, f32, &mut Window, &mut Context<V>)>,
     _view: PhantomData<fn(&mut V)>,
 }
@@ -92,6 +97,10 @@ impl<V: 'static> Slider<V> {
             disabled: false,
             error: false,
             show_value: false,
+            reduced_motion: false,
+            label: None,
+            leading_icon: None,
+            trailing_value: None,
             on_change: Rc::new(on_change),
             _view: PhantomData,
         }
@@ -143,13 +152,89 @@ impl<V: 'static> Slider<V> {
         self
     }
 
+    pub fn tactile(self) -> Self {
+        self
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn leading_icon(mut self, icon: IconSource) -> Self {
+        self.leading_icon = Some(icon);
+        self
+    }
+
+    pub fn trailing_value(mut self, text: impl Into<String>) -> Self {
+        self.trailing_value = Some(text.into());
+        self
+    }
+
+    pub fn trailing_text(self, text: impl Into<String>) -> Self {
+        self.trailing_value(text)
+    }
+
     pub fn into_element(
+        mut self,
+        palette: ControlPalette,
+        metrics: ControlMetrics,
+        cx: &mut Context<V>,
+    ) -> Stateful<Div> {
+        let leading = self.leading_icon.take();
+        let trailing = self.trailing_value.take();
+        if leading.is_none() && trailing.is_none() {
+            return self.track(palette, metrics, cx);
+        }
+        let mut group = div()
+            .id(sub_id(&self.id, "value-row"))
+            .flex()
+            .items_center()
+            .gap(px(8.0));
+        if self.fill && !self.vertical {
+            group = group.w_full();
+        }
+        if let Some(icon) = leading {
+            group = group.child(
+                div()
+                    .flex_none()
+                    .child(Icon::new(icon, 15.0, palette.text).into_element()),
+            );
+        }
+        group = group.child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .child(self.track(palette, metrics, cx)),
+        );
+        if let Some(text) = trailing {
+            group = group.child(
+                div()
+                    .flex_none()
+                    .min_w(px(34.0))
+                    .text_right()
+                    .font_family("Consolas")
+                    .text_size(px(metrics.meta_size))
+                    .text_color(rgb(palette.glass_text_muted()))
+                    .child(text),
+            );
+        }
+        group
+    }
+
+    fn track(
         self,
         palette: ControlPalette,
         metrics: ControlMetrics,
         cx: &mut Context<V>,
     ) -> Stateful<Div> {
-        let id = self.id;
+        let id = self.id.clone();
+        let visual_id = sub_id(&id, "tactile");
         let vertical = self.vertical;
         let norm = ((self.value - self.min) / (self.max - self.min).max(1e-6)).clamp(0.0, 1.0);
         let min = self.min;
@@ -171,8 +256,16 @@ impl<V: 'static> Slider<V> {
         let paint_origin = origin.clone();
         let paint_extent = extent.clone();
 
-        let band = if vertical && self.show_value { CHIP_BAND } else { 0.0 };
-        let cross = if vertical && self.show_value { 48.0 } else { CROSS };
+        let band = if vertical && self.show_value {
+            CHIP_BAND
+        } else {
+            0.0
+        };
+        let cross = if vertical && self.show_value {
+            48.0
+        } else {
+            CROSS
+        };
 
         let (root_w, root_h) = if vertical {
             (cross, self.length + band)
@@ -188,10 +281,17 @@ impl<V: 'static> Slider<V> {
             .h(px(root_h))
             .rounded(px(metrics.control_radius))
             .role(Role::Slider)
-            .aria_label(if vertical { "竖向滑块" } else { "滑块" })
+            .aria_label(self.label.unwrap_or_else(|| {
+                if vertical {
+                    "竖向滑块".into()
+                } else {
+                    "滑块".into()
+                }
+            }))
             .aria_numeric_value(f64::from(self.value))
             .aria_min_numeric_value(f64::from(self.min))
             .aria_max_numeric_value(f64::from(self.max))
+            .aria_numeric_value_step(f64::from(step))
             .aria_description(if self.error { "数值有误" } else { "" })
             .border_2()
             .border_color(if self.error {
@@ -200,7 +300,6 @@ impl<V: 'static> Slider<V> {
                 rgba(0x00000000)
             })
             .focus_visible(move |style| style.border_color(rgb(ring)))
-            .track_focus(&self.focus)
             .cursor_pointer();
 
         root = if vertical || !self.fill {
@@ -209,129 +308,55 @@ impl<V: 'static> Slider<V> {
             root.w_full()
         };
 
+        let paint_drag = drag.clone();
+        let reduced = self.reduced_motion;
+        let center = if vertical {
+            cross * 0.5
+        } else if self.show_value {
+            34.0
+        } else {
+            CROSS * 0.5
+        };
+        let shadow = cap_shadow(palette);
         root = root.child(
             canvas(
-                move |bounds, _, _| bounds,
-                move |_outer, bounds, _window, _| {
-                    paint_origin.set((
-                        f32::from(bounds.origin.x),
-                        f32::from(bounds.origin.y),
-                    ));
+                move |_, window, cx| {
+                    window.use_keyed_state(visual_id.clone(), cx, |_, _| {
+                        (MotionValue::new(4.0, MotionPreset::Focus), Instant::now())
+                    })
+                },
+                move |bounds, visual, window, cx| {
+                    paint_origin.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
                     paint_extent.set(if vertical {
                         f32::from(bounds.size.height)
                     } else {
                         f32::from(bounds.size.width)
                     });
+                    let active = !disabled
+                        && (paint_drag.get() || bounds.contains(&window.mouse_position()));
+                    let thickness = visual.update(cx, |(motion, last), _| {
+                        let now = Instant::now();
+                        motion.set_reduced(reduced);
+                        motion.retarget(if active { 7.0 } else { 4.0 });
+                        motion.step(
+                            now.duration_since(*last)
+                                .as_secs_f32()
+                                .clamp(1.0 / 240.0, 0.05),
+                        );
+                        *last = now;
+                        if !motion.is_settled() {
+                            window.request_animation_frame();
+                        }
+                        motion.value()
+                    });
+                    paint_track(
+                        window, bounds, palette, &shadow, vertical, center, band, norm, thickness,
+                    );
                 },
             )
             .absolute()
             .size_full(),
         );
-
-        // Lane box: inset by the thumb radius on both ends, so its extent is
-        // exactly the thumb travel. `.absolute()` alone is the containing block
-        // for the children; adding `.relative()` would put this box back in flow.
-        let mut lane_box = div().absolute();
-        lane_box = if vertical {
-            lane_box
-                .top(px(THUMB_RADIUS + band))
-                .bottom(px(THUMB_RADIUS))
-                .left(px(0.0))
-                .w(px(cross))
-        } else {
-            lane_box
-                .left(px(THUMB_RADIUS))
-                .right(px(THUMB_RADIUS))
-                .top(px(0.0))
-                .h(px(root_h))
-        };
-
-        let lane_offset = if vertical {
-            (cross - LANE) * 0.5
-        } else if self.show_value {
-            34.0 - LANE * 0.5
-        } else {
-            (CROSS - LANE) * 0.5
-        };
-
-        let mut lane = div()
-            .absolute()
-            .rounded_full()
-            .bg(rgb(palette.surface_pressed));
-        let mut fill = div().absolute().rounded_full().bg(rgb(palette.text));
-        lane = if vertical {
-            lane.top(px(0.0))
-                .bottom(px(0.0))
-                .left(px(lane_offset))
-                .w(px(LANE))
-        } else {
-            lane.left(px(0.0))
-                .right(px(0.0))
-                .top(px(lane_offset))
-                .h(px(LANE))
-        };
-        fill = if vertical {
-            fill.bottom(px(0.0))
-                .left(px(lane_offset))
-                .w(px(LANE))
-                .h(fraction(norm))
-        } else {
-            fill.left(px(0.0))
-                .top(px(lane_offset))
-                .h(px(LANE))
-                .w(fraction(norm))
-        };
-        lane_box = lane_box.child(lane).child(fill);
-        root = root.child(lane_box);
-
-        // Thumb rail: inset by a full thumb on the far end only, so a fraction
-        // of it lands the thumb's leading edge exactly on the lane position.
-        let mut rail = div().absolute();
-        rail = if vertical {
-            rail.top(px(THUMB + band))
-                .bottom(px(0.0))
-                .left(px(0.0))
-                .w(px(cross))
-        } else {
-            rail.left(px(0.0))
-                .right(px(THUMB))
-                .top(px(0.0))
-                .h(px(root_h))
-        };
-
-        let thumb_center = if vertical {
-            (cross - THUMB) * 0.5
-        } else if self.show_value {
-            34.0 - THUMB_RADIUS
-        } else {
-            (CROSS - THUMB) * 0.5
-        };
-
-        let mut thumb = div()
-            .absolute()
-            .w(px(THUMB))
-            .h(px(THUMB))
-            .rounded_full()
-            .bg(rgb(palette.text))
-            .border_2()
-            .border_color(rgb(palette.card))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(6.0))
-                    .top(px(6.0))
-                    .w(px(6.0))
-                    .h(px(6.0))
-                    .rounded_full()
-                    .bg(rgb(palette.on_accent)),
-            );
-        thumb = if vertical {
-            thumb.bottom(fraction(norm)).left(px(thumb_center))
-        } else {
-            thumb.left(fraction(norm)).top(px(thumb_center))
-        };
-        rail = rail.child(thumb);
-        root = root.child(rail);
 
         if self.show_value {
             let chip = div()
@@ -400,6 +425,9 @@ impl<V: 'static> Slider<V> {
         };
 
         root = root
+            .track_focus(&self.focus)
+            .tab_index(0)
+            .on_hover(cx.listener(|_, _: &bool, _, cx| cx.notify()))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener({
@@ -410,12 +438,9 @@ impl<V: 'static> Slider<V> {
                           window: &mut Window,
                           cx: &mut Context<V>| {
                         focus.focus(window, cx);
+                        cx.stop_propagation();
                         drag_down.set(true);
-                        let value = resolve(
-                            event.position,
-                            origin_down.get(),
-                            extent_down.get(),
-                        );
+                        let value = resolve(event.position, origin_down.get(), extent_down.get());
                         change(view, value, window, cx);
                     }
                 }),
@@ -438,8 +463,9 @@ impl<V: 'static> Slider<V> {
                 MouseButton::Left,
                 cx.listener({
                     let drag_up = drag_up.clone();
-                    move |_: &mut V, _: &MouseUpEvent, _: &mut Window, _: &mut Context<V>| {
+                    move |_: &mut V, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<V>| {
                         drag_up.set(false);
+                        cx.notify();
                     }
                 }),
             )
@@ -447,8 +473,9 @@ impl<V: 'static> Slider<V> {
                 MouseButton::Left,
                 cx.listener({
                     let drag_up = drag_up.clone();
-                    move |_: &mut V, _: &MouseUpEvent, _: &mut Window, _: &mut Context<V>| {
+                    move |_: &mut V, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<V>| {
                         drag_up.set(false);
+                        cx.notify();
                     }
                 }),
             )
@@ -457,9 +484,14 @@ impl<V: 'static> Slider<V> {
                       event: &KeyDownEvent,
                       window: &mut Window,
                       cx: &mut Context<V>| {
+                    let increment = if step > 0.0 {
+                        step
+                    } else {
+                        (max - min) / 100.0
+                    };
                     let next = match event.keystroke.key.as_str() {
-                        "left" | "down" => self.value - step,
-                        "right" | "up" => self.value + step,
+                        "left" | "down" => self.value - increment,
+                        "right" | "up" => self.value + increment,
                         "home" => min,
                         "end" => max,
                         _ => return,
@@ -472,6 +504,79 @@ impl<V: 'static> Slider<V> {
         root
     }
 }
+
+fn paint_track(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    palette: ControlPalette,
+    shadow: &[BoxShadow],
+    vertical: bool,
+    center: f32,
+    band: f32,
+    value: f32,
+    thickness: f32,
+) {
+    let travel = if vertical {
+        f32::from(bounds.size.height) - band
+    } else {
+        f32::from(bounds.size.width)
+    };
+    let travel = (travel - THUMB).max(0.0);
+    let start = THUMB_RADIUS + if vertical { band } else { 0.0 };
+    let lane = |offset: f32, length: f32| {
+        let cross = center - thickness * 0.5;
+        let (origin, size) = if vertical {
+            (
+                point(px(cross), px(start + offset)),
+                size(px(thickness), px(length)),
+            )
+        } else {
+            (
+                point(px(start + offset), px(cross)),
+                size(px(length), px(thickness)),
+            )
+        };
+        Bounds {
+            origin: bounds.origin + origin,
+            size,
+        }
+    };
+    let corners = Corners::all(px(thickness / 2.0));
+    window.paint_quad(
+        fill(lane(0.0, travel), rgba(palette.elevation().well_bg)).corner_radii(corners),
+    );
+    if value > 0.0 {
+        let offset = if vertical {
+            travel * (1.0 - value)
+        } else {
+            0.0
+        };
+        window.paint_quad(
+            fill(lane(offset, travel * value), rgb(palette.accent)).corner_radii(corners),
+        );
+    }
+    let diameter = (16.0 + (thickness - 4.0) * 2.0 / 3.0).clamp(16.0, 19.0);
+    let radius = px(diameter / 2.0);
+    let position = if vertical {
+        point(px(center), px(start + travel * (1.0 - value)))
+    } else {
+        point(px(start + travel * value), px(center))
+    };
+    let thumb = Bounds {
+        origin: bounds.origin + position - point(radius, radius),
+        size: size(px(diameter), px(diameter)),
+    };
+    let corners = Corners::all(radius);
+    window.paint_drop_shadows(thumb, corners, shadow);
+    window.paint_quad(
+        fill(thumb, rgb(0xffffff))
+            .corner_radii(corners)
+            .border_widths(px(1.0))
+            .border_color(rgba(palette.elevation().cap_border)),
+    );
+}
+
+pub type TactileSlider<V> = Slider<V>;
 
 #[cfg(test)]
 mod tests {

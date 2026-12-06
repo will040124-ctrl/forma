@@ -2,14 +2,24 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod desktop_lyrics;
 mod hub;
+mod immersive;
+mod local_artwork;
 mod lyric_backdrop;
+mod lyric_sources;
 mod lyrics_page;
+#[cfg(target_os = "windows")]
+mod media_controls;
 mod netease;
+mod online_audio;
 mod state;
+mod timing;
 #[cfg(target_os = "windows")]
 mod video_backdrop;
 mod visual;
+#[cfg(target_os = "windows")]
+mod window_chrome;
 
 use std::path::PathBuf;
 
@@ -19,12 +29,22 @@ use gpui::{
 use state::AppState;
 
 fn main() {
+    let started = std::time::Instant::now();
     let mut dir = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("forma-hifi")
         .join("music");
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(debug_assertions)]
+    let capture_dir = args
+        .windows(2)
+        .find(|pair| pair[0] == "--capture-desktop-lyrics")
+        .map(|pair| PathBuf::from(&pair[1]));
+    let open_desktop_lyrics = args.iter().any(|a| a == "--desktop-lyrics");
+    let timing_path = args.windows(2)
+        .find(|pair| pair[0] == "--timing")
+        .map(|pair| PathBuf::from(&pair[1]));
     if let Some(i) = args.iter().position(|a| a == "--library") {
         if let Some(v) = args.get(i + 1) {
             dir = PathBuf::from(v);
@@ -41,6 +61,11 @@ fn main() {
             .unwrap_or(dir)
     };
     gpui_platform::application().run(move |cx| {
+        #[cfg(debug_assertions)]
+        if let Some(dir) = capture_dir {
+            desktop_lyrics::run_capture_mode(dir, cx);
+            return;
+        }
         let restore = Bounds {
             origin: point(px(24.0), px(8.0)),
             size: size(px(1200.0), px(760.0)),
@@ -51,15 +76,71 @@ fn main() {
                 window_min_size: Some(size(px(640.0), px(420.0))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("forma".into()),
+                    appears_transparent: cfg!(target_os = "windows"),
                     ..Default::default()
                 }),
                 ..Default::default()
             },
-            |_, cx| cx.new(|cx| AppState::new(cx, dir.clone())),
+            |_, cx| cx.new(|cx| {
+                let mut state = AppState::new(cx, dir.clone());
+                if let Some(path) = timing_path {
+                    state.enable_timing(timing::Timing::open(path, started));
+                }
+                state
+            }),
         )
         .expect("open forma window");
-        entity.update(cx, |s, window, cx| {
+        cx.on_window_closed(move |cx, closed| {
+            if closed == entity.window_id() {
+                for handle in cx.windows() {
+                    if let Some(lyrics) = handle.downcast::<desktop_lyrics::DesktopLyrics>() {
+                        let _ = lyrics.update(cx, |_, window, cx| desktop_lyrics::remember_position(window, cx));
+                    }
+                }
+                cx.quit();
+            } else {
+                let _ = entity.update(cx, |state, _, cx| {
+                    if state.desktop_lyrics.is_some_and(|handle| handle.window_id() == closed) {
+                        state.desktop_lyrics = None;
+                        cx.notify();
+                    }
+                });
+            }
+        }).detach();
+        let _ = entity.update(cx, |s, window, cx| {
+            s.timing_event("window_open");
             s.hub_focus.focus(window, cx);
+            if open_desktop_lyrics {
+                s.toggle_desktop_lyrics(window, cx);
+            }
+            #[cfg(target_os = "windows")]
+            {
+                s.media_controls = media_controls::attach(window, cx);
+            }
+            let owner = cx.weak_entity();
+            window.observe_window_visibility(move |visibility, window, cx| {
+                let _ = owner.update(cx, |state, cx| {
+                    state.reset_visual_clock();
+                    #[cfg(target_os = "windows")]
+                    state.update_video_backdrop(window, cx);
+                    #[cfg(not(target_os = "windows"))]
+                    let _ = cx;
+                });
+                if visibility.is_visible() {
+                    window.refresh();
+                }
+            }).detach();
+            let owner = cx.weak_entity();
+            window.on_window_should_close(cx, move |window, cx| {
+                if let Some(owner) = owner.upgrade() {
+                    owner.update(cx, |state, _| {
+                        state.stage_backdrop.clear(window);
+                        state.flush_last_session();
+                        state.flush_settings();
+                    });
+                }
+                true
+            });
             let app = cx.entity();
             s.search_input.update(cx, |input, _| {
                 input.bind_change(app, |this, text, _window, cx| {

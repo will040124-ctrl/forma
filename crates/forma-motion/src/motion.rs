@@ -108,6 +108,16 @@ impl Spring {
     }
 }
 
+/// Hyperbolic rubber-band resistance for overscroll and pre-threshold gesture feedback.
+pub fn rubber_band(offset: f32, dimension: f32, coeff: f32) -> f32 {
+    if dimension <= 0.0 || coeff <= 0.0 || !offset.is_finite() {
+        return 0.0;
+    }
+    let abs = offset.abs();
+    let resisted = (1.0 - 1.0 / (abs * coeff / dimension + 1.0)) * dimension;
+    resisted.copysign(offset)
+}
+
 /// Named motion voices. Values are quality starting points, not physics claims.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MotionPreset {
@@ -121,6 +131,12 @@ pub enum MotionPreset {
     Focus,
     /// Gradually restores balance.
     Release,
+    /// Crisp button/chip press and release.
+    Tactile,
+    /// Tab slide, accordion reveal, and fluid EQ morph.
+    Snappy,
+    /// Cover breathing, crossfade, and OKLCH palette flow.
+    Gentle,
 }
 
 impl MotionPreset {
@@ -132,6 +148,9 @@ impl MotionPreset {
             MotionPreset::Orbital => (120.0, 19.0, 1.35),
             MotionPreset::Focus => (300.0, 30.0, 0.9),
             MotionPreset::Release => (90.0, 15.0, 1.2),
+            MotionPreset::Tactile => (580.0, 34.0, 0.85),
+            MotionPreset::Snappy => (420.0, 34.0, 1.0),
+            MotionPreset::Gentle => (160.0, 24.0, 1.0),
         }
     }
 
@@ -139,6 +158,29 @@ impl MotionPreset {
         let (k, c, m) = self.spring();
         Spring::new(position, k, c, m)
     }
+}
+
+/// Computes a smooth staggered entrance progress (`0.0..=1.0`) for item `index`
+/// out of `count` driven by a single reversible `master` progress (`0.0..=1.0`).
+pub fn stagger_progress(
+    master: f32,
+    index: usize,
+    count: usize,
+    max_delay: f32,
+    item_span: f32,
+) -> f32 {
+    if !master.is_finite() {
+        return 0.0;
+    }
+    let m = master.clamp(0.0, 1.0);
+    let delay = if count <= 1 {
+        0.0
+    } else {
+        (index.min(count - 1) as f32 / (count - 1) as f32) * max_delay.clamp(0.0, 0.85)
+    };
+    let span = item_span.max(0.05);
+    let t = ((m - delay) / span).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]
@@ -238,5 +280,31 @@ mod tests {
             b.step(1.0 / 120.0);
         }
         assert!((a.position - b.position).abs() < 0.05);
+    }
+
+    #[test]
+    fn rubber_band_is_symmetric_monotone_and_bounded() {
+        assert_eq!(rubber_band(0.0, 100.0, 0.55), 0.0);
+        let a = rubber_band(20.0, 100.0, 0.55);
+        let b = rubber_band(200.0, 100.0, 0.55);
+        assert!(a > 0.0 && a < b && b < 100.0);
+        assert!((rubber_band(-20.0, 100.0, 0.55) + a).abs() < 1e-6);
+    }
+
+    #[test]
+    fn new_presets_settle_cleanly_and_stagger_is_monotonic() {
+        for preset in [MotionPreset::Tactile, MotionPreset::Snappy, MotionPreset::Gentle] {
+            let mut s = preset.spring_from(0.0).with_critical_damping();
+            s.retarget(1.0);
+            for _ in 0..180 {
+                s.step(1.0 / 60.0);
+            }
+            assert!(s.is_settled(0.001, 0.01), "preset {preset:?} did not settle");
+        }
+        assert_eq!(stagger_progress(0.0, 3, 6, 0.35, 0.65), 0.0);
+        assert_eq!(stagger_progress(1.0, 5, 6, 0.35, 0.65), 1.0);
+        let early = stagger_progress(0.35, 0, 6, 0.35, 0.65);
+        let late = stagger_progress(0.35, 5, 6, 0.35, 0.65);
+        assert!(early > late && early <= 1.0 && late >= 0.0);
     }
 }
