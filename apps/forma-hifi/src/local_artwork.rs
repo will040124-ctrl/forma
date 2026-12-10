@@ -11,11 +11,81 @@ use crate::state::{AppState, NEUTRAL_ART_LIGHT};
 use crate::visual::{cover_image, palette_from_rgba};
 
 const COVER_EDGE: u32 = 256;
-const IMAGE_LIMIT: usize = 48;
-const IMAGE_BYTE_LIMIT: usize = 16 * 1024 * 1024;
-const MISSING_LIMIT: usize = 1024;
-const SOURCE_LIMIT: usize = 2048;
-const CONCURRENT_LOADS: usize = 2;
+const IMAGE_LIMIT: usize = 256;
+const IMAGE_BYTE_LIMIT: usize = 32 * 1024 * 1024;
+const MISSING_LIMIT: usize = 2048;
+const SOURCE_LIMIT: usize = 4096;
+const CONCURRENT_LOADS: usize = 4;
+const THUMB_MAGIC: [u8; 4] = *b"FMTH";
+
+fn thumb_cache_path(kind: u8, path: &std::path::Path) -> Option<PathBuf> {
+    let meta = std::fs::metadata(path).ok()?;
+    let len = meta.len();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    for b in [kind]
+        .into_iter()
+        .chain(len.to_le_bytes())
+        .chain(mtime.to_le_bytes())
+        .chain(path.to_string_lossy().as_bytes().iter().copied())
+    {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)?
+        .join("forma-hifi")
+        .join("thumb-cache");
+    Some(dir.join(format!("{h:016x}.raw")))
+}
+
+fn load_thumb_cache(cache_path: &std::path::Path) -> Option<Artwork> {
+    let data = std::fs::read(cache_path).ok()?;
+    if data.len() < 32 || data[0..4] != THUMB_MAGIC {
+        return None;
+    }
+    let w = u32::from_le_bytes(data[4..8].try_into().ok()?);
+    let h = u32::from_le_bytes(data[8..12].try_into().ok()?);
+    let pal = [
+        u32::from_le_bytes(data[12..16].try_into().ok()?),
+        u32::from_le_bytes(data[16..20].try_into().ok()?),
+        u32::from_le_bytes(data[20..24].try_into().ok()?),
+    ];
+    let fingerprint = u64::from_le_bytes(data[24..32].try_into().ok()?);
+    let expected = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    if w == 0 || h == 0 || data.len() != 32 + expected {
+        return None;
+    }
+    let bgra = data[32..].to_vec();
+    let buf = image::RgbaImage::from_raw(w, h, bgra)?;
+    let frame = image::Frame::new(buf);
+    Some(Artwork {
+        image: Arc::new(RenderImage::new(smallvec::smallvec![frame])),
+        palette: pal,
+        fingerprint,
+    })
+}
+
+fn save_thumb_cache(cache_path: &std::path::Path, w: u32, h: u32, art: &Artwork) {
+    let Some(bgra) = art.image.as_bytes(0) else { return };
+    if let Some(parent) = cache_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut buf = Vec::with_capacity(32 + bgra.len());
+    buf.extend_from_slice(&THUMB_MAGIC);
+    buf.extend_from_slice(&w.to_le_bytes());
+    buf.extend_from_slice(&h.to_le_bytes());
+    for c in art.palette {
+        buf.extend_from_slice(&c.to_le_bytes());
+    }
+    buf.extend_from_slice(&art.fingerprint.to_le_bytes());
+    buf.extend_from_slice(bgra);
+    let _ = std::fs::write(cache_path, buf);
+}
 
 #[derive(Clone, Eq, PartialEq, Hash)]
 enum CoverSource {
@@ -25,6 +95,16 @@ enum CoverSource {
 
 impl CoverSource {
     fn load(self) -> Option<Artwork> {
+        let (kind, path_ref) = match &self {
+            Self::Embedded(p) => (1u8, p.as_path()),
+            Self::AlbumFile(p) => (2u8, p.as_path()),
+        };
+        let cache_path = thumb_cache_path(kind, path_ref);
+        if let Some(ref cp) = cache_path
+            && let Some(hit) = load_thumb_cache(cp)
+        {
+            return Some(hit);
+        }
         let cover = match self {
             Self::Embedded(path) => forma_library::cover_rgba(&path, COVER_EDGE),
             Self::AlbumFile(path) => forma_library::file_cover_rgba(&path, COVER_EDGE),
@@ -32,7 +112,15 @@ impl CoverSource {
         let palette = palette_from_rgba(&cover.rgba, cover.width, cover.height);
         let mut hasher = DefaultHasher::new();
         (cover.width, cover.height, cover.rgba.as_ref()).hash(&mut hasher);
-        Some(Artwork { image: cover_image(&cover), palette, fingerprint: hasher.finish() })
+        let art = Artwork {
+            image: cover_image(&cover),
+            palette,
+            fingerprint: hasher.finish(),
+        };
+        if let Some(ref cp) = cache_path {
+            save_thumb_cache(cp, cover.width, cover.height, &art);
+        }
+        Some(art)
     }
 }
 

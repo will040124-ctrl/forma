@@ -102,13 +102,13 @@ impl StepperPreviewRow {
         if let Some(preview) = self.preview {
             row = row.child(
                 div()
-                    .w(px(38.0))
-                    .h(px(30.0))
+                    .w(px(34.0))
+                    .h(px(34.0))
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(10.0))
+                    .rounded(px(9.0))
                     .border_1()
                     .border_color(rgba(elevation.hairline))
                     .overflow_hidden()
@@ -120,6 +120,8 @@ impl StepperPreviewRow {
             .id(sub_id(&self.id, "picker"))
             .min_w_0()
             .flex_1()
+            .px(px(4.0))
+            .py(px(2.0))
             .flex()
             .flex_col()
             .gap(px(1.5))
@@ -152,6 +154,7 @@ impl StepperPreviewRow {
                 .aria_expanded(self.expanded)
                 .tab_index(0)
                 .cursor_pointer()
+                .hover(move |style| style.bg(rgba(elevation.well_hover)))
                 .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
                 .on_click(move |event, window, cx| action(event, window, cx));
         }
@@ -167,6 +170,8 @@ impl StepperPreviewRow {
             .id(self.id)
             .role(Role::Group)
             .aria_label(self.title)
+            .w_full()
+            .flex_none()
             .px(px(10.0))
             .py(px(9.0))
             .rounded(px(RadiusScale::TILE))
@@ -175,19 +180,18 @@ impl StepperPreviewRow {
             .bg(rgba(elevation.well_bg))
             .flex()
             .flex_col()
-            .gap(px(7.0))
+            .gap(px(8.0))
             .child(row);
         if let Some(chips) = self.chips {
             let playback = spring_playback(self.reduced_motion);
             root = root.child(
                 div()
-                    .pt(px(6.0))
+                    .w_full()
+                    .pt(px(8.0))
                     .border_t_1()
                     .border_color(rgba(elevation.hairline))
-                    .flex()
-                    .justify_end()
                     .child(
-                        div().relative().child(chips).with_spring(
+                        div().relative().w_full().child(chips).with_spring(
                             chips_id,
                             SpringAnimation::new(SpringConfig::new(420.0, 34.0, 1.0))
                                 .to(1.0)

@@ -1,35 +1,16 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use crate::{paint_squircle_image, squircle_fill_path, squircle_inner_stroke_path};
+use crate::{paint_squircle_fill, paint_squircle_image, paint_squircle_shadow};
 use forma_geometry::CONTINUOUS_RECT_SMOOTHNESS;
 use forma_gpu::BlurredBackdrop;
 use forma_material::GlassTier;
 use forma_theme::ControlPalette;
 use gpui::{
-    Bounds, BoxShadow, Corners, Pixels, Point, RenderImage, Window, linear_color_stop,
-    linear_gradient, px, rgba,
+    Bounds, BoxShadow, Pixels, Point, RenderImage, Rgba, Window, linear_color_stop,
+    linear_gradient, px, rgb, rgba,
 };
 
-fn frost_grain() -> Arc<RenderImage> {
-    static GRAIN: OnceLock<Arc<RenderImage>> = OnceLock::new();
-    GRAIN
-        .get_or_init(|| {
-            let mut seed = 0x2c4f_b9a1u32;
-            let pixels = image::RgbaImage::from_fn(128, 128, |_, _| {
-                seed ^= seed << 13;
-                seed ^= seed >> 17;
-                seed ^= seed << 5;
-                let luminance = if seed & 1 == 0 { 0 } else { 255 };
-                image::Rgba([luminance, luminance, luminance, ((seed >> 8) % 9) as u8])
-            });
-            Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
-                pixels
-            )]))
-        })
-        .clone()
-}
-
-/// One stage-sized blur shared by all live glass plates in a window.
+/// One stage-sized Dual-Kawase blur shared by all live Optical Liquid Glass plates in a window.
 #[derive(Clone)]
 pub struct GlassBackdropFrame {
     pub image: Arc<RenderImage>,
@@ -109,7 +90,25 @@ pub fn paint_glass_plate(
         origin: Point::default(),
         size: window.viewport_size(),
     };
-    paint_glass_region(window, bounds, viewport, radius, tier, palette, backdrop);
+    paint_glass_region_tinted(window, bounds, viewport, radius, tier, palette, backdrop, None);
+}
+
+/// Paint an Optical Liquid Glass plate with an optional subtle chromatic aura
+/// wash (e.g. album palette light inside the center playback card).
+pub fn paint_tinted_glass_plate(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    radius: f32,
+    tier: GlassTier,
+    palette: ControlPalette,
+    backdrop: Option<&GlassBackdropFrame>,
+    aura: Option<([u32; 3], f32)>,
+) {
+    let viewport = Bounds {
+        origin: Point::default(),
+        size: window.viewport_size(),
+    };
+    paint_glass_region_tinted(window, bounds, viewport, radius, tier, palette, backdrop, aura);
 }
 
 /// Align a live plate with a stage that occupies a specific window-space rectangle.
@@ -122,29 +121,108 @@ pub fn paint_glass_region(
     palette: ControlPalette,
     backdrop: Option<&GlassBackdropFrame>,
 ) {
-    let smoothness = CONTINUOUS_RECT_SMOOTHNESS;
-    let Some(surface) = squircle_fill_path(bounds, radius, smoothness) else {
+    paint_glass_region_tinted(window, bounds, stage, radius, tier, palette, backdrop, None);
+}
+
+fn paint_glass_region_tinted(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    stage: Bounds<Pixels>,
+    radius: f32,
+    tier: GlassTier,
+    palette: ControlPalette,
+    backdrop: Option<&GlassBackdropFrame>,
+    aura: Option<([u32; 3], f32)>,
+) {
+    let bw = f32::from(bounds.size.width);
+    let bh = f32::from(bounds.size.height);
+    if bw <= 1.0 || bh <= 1.0 {
         return;
-    };
+    }
+    let smoothness = CONTINUOUS_RECT_SMOOTHNESS;
     let glass = palette.glass();
     let profile = tier.params();
-    let corners = Corners::all(px(radius.max(0.0)));
+    let is_dark = palette.is_dark();
+
+    // 1. Two-tier physical drop shadows: crisp contact shadow + soft floating ambient shadow.
     if profile.samples_backdrop {
         let dock = tier == GlassTier::Dock;
-        let shadow = rgba(palette.elevation().shadow).opacity(if dock { 0.68 } else { 1.0 });
-        let shadow = BoxShadow::new(px(0.0), px(if dock { 4.0 } else { 6.0 }), shadow.into())
-            .blur_radius(px(if dock { 16.0 } else { 20.0 }));
-        window.paint_drop_shadows(bounds, corners, &[shadow]);
+        let base_shadow = rgba(palette.elevation().shadow);
+        let contact = BoxShadow::new(
+            px(0.0),
+            px(if dock { 2.0 } else { 3.0 }),
+            base_shadow.opacity(if dock { 0.48 } else { 0.54 }).into(),
+        )
+        .blur_radius(px(if dock { 6.0 } else { 10.0 }));
+        let ambient = BoxShadow::new(
+            px(0.0),
+            px(if dock { 10.0 } else { 16.0 }),
+            base_shadow.opacity(if dock { 0.68 } else { 0.78 }).into(),
+        )
+        .blur_radius(px(if dock { 28.0 } else { 38.0 }));
+        paint_squircle_shadow(window, bounds, radius, smoothness, &[contact, ambient]);
     }
 
-    // GPUI computes the atlas sub-rectangle from bounds relative to stage, so
-    // every plate uses the same image and stays aligned as it moves.
+    // 2. Live Dual-Kawase blurred backdrop + curved-rim optical lens refraction band.
     let sampled = profile.samples_backdrop
         && backdrop.is_some_and(|frame| {
             let overlap = bounds.intersect(&stage);
-            overlap.size.width > px(0.0)
-                && overlap.size.height > px(0.0)
-                && paint_squircle_image(
+            if overlap.size.width <= px(0.0) || overlap.size.height <= px(0.0) {
+                return false;
+            }
+            let lip = match tier {
+                GlassTier::Dock => 6.5,
+                GlassTier::Card => 5.5,
+                _ => 4.5,
+            };
+            if bw > lip * 4.0 && bh > lip * 4.0 {
+                // Outer curved glass bezel: magnified & displaced sample creates
+                // authentic Liquid Glass rim refraction where wallpaper lines bend.
+                let cx = f32::from(bounds.origin.x) + bw * 0.5;
+                let cy = f32::from(bounds.origin.y) + bh * 0.5;
+                let refract_scale = match tier {
+                    GlassTier::Dock => 1.085,
+                    GlassTier::Card => 1.060,
+                    _ => 1.048,
+                };
+                let sx = f32::from(stage.origin.x);
+                let sy = f32::from(stage.origin.y);
+                let sw = f32::from(stage.size.width);
+                let sh = f32::from(stage.size.height);
+                let refracted_stage = Bounds {
+                    origin: Point {
+                        x: px(cx + (sx - cx) * refract_scale),
+                        y: px(cy + (sy - cy) * refract_scale - 3.0),
+                    },
+                    size: gpui::size(px(sw * refract_scale), px(sh * refract_scale)),
+                };
+                let _ = paint_squircle_image(
+                    window,
+                    bounds,
+                    refracted_stage,
+                    radius,
+                    smoothness,
+                    frame.image.clone(),
+                );
+                let inner_bounds = Bounds {
+                    origin: Point {
+                        x: bounds.origin.x + px(lip),
+                        y: bounds.origin.y + px(lip),
+                    },
+                    size: gpui::size(px(bw - lip * 2.0), px(bh - lip * 2.0)),
+                };
+                let inner_radius = (radius - lip).max(2.0);
+                paint_squircle_image(
+                    window,
+                    inner_bounds,
+                    stage,
+                    inner_radius,
+                    smoothness,
+                    frame.image.clone(),
+                )
+                .is_ok()
+            } else {
+                paint_squircle_image(
                     window,
                     bounds,
                     stage,
@@ -153,75 +231,100 @@ pub fn paint_glass_region(
                     frame.image.clone(),
                 )
                 .is_ok()
+            }
         });
 
+    // 3. Crystalline optical body fill: sheer & airy glass (never opaque brushed metal!).
     let mut tint = rgba(glass.plate_tint);
-    tint.a = tint.a.max(profile.min_tint_alpha);
     if sampled {
-        window.paint_path(surface.clone(), tint);
-    }
-    let mut rim = rgba(glass.plate_rim);
-    rim.a = (rim.a * profile.rim_gain).min(1.0);
-    let (top, bottom) = if sampled {
-        (rim.opacity(0.15), rim.opacity(0.0))
-    } else {
-        let fog = rgba((glass.plate_tint & 0xffffff00) | 0xff);
-        let bright = (0.07 * profile.rim_gain).min(1.0);
-        let top = gpui::Rgba {
-            r: fog.r + (1.0 - fog.r) * bright,
-            g: fog.g + (1.0 - fog.g) * bright,
-            b: fog.b + (1.0 - fog.b) * bright,
-            a: (tint.a + 0.13).min(1.0),
+        let crystal_alpha = match (tier, is_dark) {
+            (GlassTier::UltraThin, false) => 0.16,
+            (GlassTier::UltraThin, true) => 0.22,
+            (GlassTier::Dock, false) => 0.24,
+            (GlassTier::Dock, true) => 0.30,
+            (GlassTier::Card, false) => 0.34,
+            (GlassTier::Card, true) => 0.38,
+            (GlassTier::Sheet, false) => 0.44,
+            (GlassTier::Sheet, true) => 0.48,
+            (GlassTier::Popover, false) => 0.56,
+            (GlassTier::Popover, true) => 0.60,
         };
-        (top, fog.opacity((tint.a + 0.06).min(1.0)))
-    };
-    let sheen = linear_gradient(
-        180.0,
-        linear_color_stop(top, 0.0),
-        linear_color_stop(bottom, 1.0),
-    );
-    window.paint_path(surface, sheen);
-    if !sampled && profile.samples_backdrop && tier != GlassTier::Dock {
-        let _ = paint_squircle_image(window, bounds, bounds, radius, smoothness, frost_grain());
-    }
-    if let Some(edge) = squircle_inner_stroke_path(bounds, radius, smoothness, 1.0) {
-        window.paint_path(edge, rim);
+        tint.a = crystal_alpha;
+        paint_squircle_fill(window, bounds, radius, smoothness, tint);
+    } else {
+        // Direct desktop-transparent Liquid Glass: let Windows live desktop /
+        // Wallpaper Engine shine cleanly through sheer crystal glass instead of
+        // painting a heavy opaque grey gradient.
+        let sheer_a: f32 = match (tier, is_dark) {
+            (GlassTier::UltraThin, false) => 0.22,
+            (GlassTier::UltraThin, true) => 0.26,
+            (GlassTier::Dock, false) => 0.30,
+            (GlassTier::Dock, true) => 0.36,
+            (GlassTier::Card, false) => 0.40,
+            (GlassTier::Card, true) => 0.44,
+            (GlassTier::Sheet, false) => 0.58,
+            (GlassTier::Sheet, true) => 0.62,
+            (GlassTier::Popover, false) => 0.72,
+            (GlassTier::Popover, true) => 0.76,
+        };
+        let body = if is_dark {
+            Rgba { r: 0.08, g: 0.10, b: 0.13, a: sheer_a }
+        } else {
+            Rgba { r: 0.99, g: 0.99, b: 1.00, a: sheer_a }
+        };
+        paint_squircle_fill(window, bounds, radius, smoothness, body);
     }
 
-    let mouse = window.mouse_position();
-    let mx = f32::from(mouse.x);
-    let my = f32::from(mouse.y);
-    let bw = f32::from(bounds.size.width).max(1.0);
-    let bh = f32::from(bounds.size.height).max(1.0);
-    if mx.is_finite() && my.is_finite() && mx > -200.0 && my > -200.0 {
-        let cx = f32::from(bounds.origin.x) + bw * 0.5;
-        let cy = f32::from(bounds.origin.y) + bh * 0.5;
-        let dx = mx - cx;
-        let dy = my - cy;
-        let dist_norm = dx.hypot(dy) / (bw.max(bh) * 0.85).max(1.0);
-        if dist_norm < 1.65
-            && let Some(spec_edge) = squircle_inner_stroke_path(bounds, radius, smoothness, 1.25)
-        {
-            let prox = (1.0 - dist_norm / 1.65).powi(2).clamp(0.0, 1.0);
-            let angle_deg = dy.atan2(dx).to_degrees() + 90.0;
-            let spec_hi = gpui::Rgba {
-                r: 1.0,
-                g: 1.0,
-                b: 1.0,
-                a: (0.42 * prox * profile.rim_gain).min(0.65),
-            };
-            let spec_lo = gpui::Rgba {
-                r: 1.0,
-                g: 1.0,
-                b: 1.0,
-                a: 0.0,
-            };
-            let spec = linear_gradient(
-                angle_deg,
-                linear_color_stop(spec_hi, 0.0),
-                linear_color_stop(spec_lo, 0.62),
-            );
-            window.paint_path(spec_edge, spec);
-        }
+    // Optional whisper-soft album palette aura inside the glass body (for Play card).
+    if let Some(([c0, c1, c2], strength)) = aura
+        && strength > 0.005
+    {
+        let a_hi = if is_dark { 0.18 } else { 0.14 } * strength;
+        let a_lo = if is_dark { 0.10 } else { 0.08 } * strength;
+        let aura_grad = linear_gradient(
+            142.0,
+            linear_color_stop(rgb(c2).opacity(a_hi), 0.0),
+            linear_color_stop(rgb(c0).opacity(a_lo), 1.0),
+        );
+        paint_squircle_fill(window, bounds, radius, smoothness, aura_grad);
+        let accent_sweep = linear_gradient(
+            235.0,
+            linear_color_stop(rgb(c1).opacity(a_lo * 0.75), 0.0),
+            linear_color_stop(rgb(c1).opacity(0.0), 0.72),
+        );
+        paint_squircle_fill(window, bounds, radius, smoothness, accent_sweep);
     }
+
+    // 4. Delicate top glass sheen (kept whisper-thin so it reads as clear crystal,
+    //    NEVER as a bright-top/dark-middle metallic cylinder!).
+    let clear_white = Rgba {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: 0.0,
+    };
+    let crown_hi = Rgba {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: if is_dark {
+            (0.08 * profile.rim_gain).min(0.12)
+        } else {
+            (0.20 * profile.rim_gain).min(0.26)
+        },
+    };
+    paint_squircle_fill(
+        window,
+        bounds,
+        radius,
+        smoothness,
+        linear_gradient(
+            180.0,
+            linear_color_stop(crown_hi, 0.0),
+            linear_color_stop(clear_white, 0.16),
+        ),
+    );
+
+    // Clean borderless superellipse edge (no harsh white rim stroke).
+    let _ = (bw, bh);
 }

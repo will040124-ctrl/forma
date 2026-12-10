@@ -1,12 +1,12 @@
 //! Track-specific lighting and GPU/baked backdrop engine for the lyric stage.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use forma_gpu::{
     CinemaBokehUniforms, FlutedGlassUniforms, GpuBackdrop, LatentUniforms, LiquidChromeUniforms,
-    NebbiaCover, NebbiaMode, NebbiaSettings,
+    NebbiaCover, NebbiaMode, NebbiaSettings, NebbiaWipe,
 };
 use forma_ui::{
     CONTINUOUS_RECT_SMOOTHNESS, GlassBackdropFeed, GlassBackdropFrame, MotionPreset, MotionValue,
@@ -26,20 +26,18 @@ pub enum StageBackdropMode {
     LiquidChrome,
     NebbiaCover,
     NebbiaNight,
-    MonetPoster,
     FlutedGlass,
     Gradient,
 }
 
 impl StageBackdropMode {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 8] = [
         Self::Latent,
         Self::LatentDither,
         Self::CinemaBokeh,
         Self::LiquidChrome,
         Self::NebbiaCover,
         Self::NebbiaNight,
-        Self::MonetPoster,
         Self::FlutedGlass,
         Self::Gradient,
     ];
@@ -52,7 +50,6 @@ impl StageBackdropMode {
             Self::LiquidChrome => "liquid-chrome",
             Self::NebbiaCover => "nebbia-cover",
             Self::NebbiaNight => "nebbia-night",
-            Self::MonetPoster => "monet",
             Self::FlutedGlass => "fluted-glass",
             Self::Gradient => "gradient",
         }
@@ -62,11 +59,10 @@ impl StageBackdropMode {
         match self {
             Self::Latent => "隐现流体",
             Self::LatentDither => "隐现抖动",
-            Self::CinemaBokeh => "胶片暗房",
+            Self::CinemaBokeh => "透视光廊",
             Self::LiquidChrome => "液态铬光",
             Self::NebbiaCover => "雾笺·封面",
             Self::NebbiaNight => "雾笺·雨夜",
-            Self::MonetPoster => "莫奈水彩",
             Self::FlutedGlass => "长虹玻璃",
             Self::Gradient => "经典渐变",
         }
@@ -77,6 +73,20 @@ impl StageBackdropMode {
             .into_iter()
             .find(|mode| mode.id() == id)
             .unwrap_or_default()
+    }
+
+    pub fn is_static(self) -> bool {
+        matches!(
+            self.for_renderer(cfg!(windows)),
+            Self::FlutedGlass | Self::Gradient
+        )
+    }
+
+    fn for_renderer(self, cinematic_shaders: bool) -> Self {
+        match self {
+            Self::CinemaBokeh | Self::LiquidChrome if !cinematic_shaders => Self::Gradient,
+            _ => self,
+        }
     }
 }
 
@@ -164,6 +174,374 @@ impl AudioEnvelope {
     }
 }
 
+enum BackdropJobKind {
+    Gradient {
+        composition: Composition,
+        art_colors: [u32; 3],
+        light: bool,
+    },
+    Latent {
+        uniforms: LatentUniforms,
+    },
+    CinemaBokeh {
+        uniforms: CinemaBokehUniforms,
+    },
+    LiquidChrome {
+        uniforms: LiquidChromeUniforms,
+    },
+    Nebbia {
+        settings: NebbiaSettings,
+        cover: Option<(u32, u32, Arc<[u8]>, u64)>,
+        wipe: Option<(Arc<crate::lyrics_page::LoadedLyrics>, f64, f32)>,
+    },
+    FlutedGlass {
+        cover: Option<(u32, u32, Vec<u8>)>,
+        uniforms: Option<FlutedGlassUniforms>,
+        fallback: (Composition, [u32; 3], bool),
+    },
+
+}
+
+struct BackdropJob {
+    generation: u64,
+    width: u32,
+    height: u32,
+    want_blur: bool,
+    kind: BackdropJobKind,
+}
+
+struct BackdropResult {
+    generation: u64,
+    image: Arc<RenderImage>,
+    blur: Option<Arc<forma_gpu::BlurredBackdrop>>,
+}
+
+#[derive(Default)]
+struct BackdropInbox {
+    frame: Option<BackdropJob>,
+    release_nebbia: bool,
+    release_stage: bool,
+}
+
+impl BackdropInbox {
+    fn has_work(&self) -> bool {
+        self.frame.is_some() || self.release_nebbia || self.release_stage
+    }
+
+    fn release(&mut self, nebbia: bool, stage: bool) {
+        self.frame = None;
+        self.release_nebbia |= nebbia;
+        self.release_stage |= stage;
+    }
+}
+
+struct BackdropWorker {
+    pending: Arc<(Mutex<BackdropInbox>, Condvar)>,
+    ready: Arc<Mutex<Option<BackdropResult>>>,
+    busy: Arc<AtomicBool>,
+    shutdown: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for BackdropWorker {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Relaxed);
+        let (lock, cvar) = &*self.pending;
+        if let Ok(mut g) = lock.lock() {
+            *g = BackdropInbox::default();
+            cvar.notify_all();
+        }
+        let _ = self.handle.take();
+    }
+}
+
+impl BackdropWorker {
+    fn spawn() -> Self {
+        let pending = Arc::new((Mutex::new(BackdropInbox::default()), Condvar::new()));
+        let ready = Arc::new(Mutex::new(None::<BackdropResult>));
+        let busy = Arc::new(AtomicBool::new(false));
+        let shutdown = Arc::new(AtomicBool::new(false));
+
+        let p = pending.clone();
+        let r = ready.clone();
+        let b = busy.clone();
+        let s = shutdown.clone();
+        let handle = std::thread::Builder::new()
+            .name("forma-gpu-worker".into())
+            .spawn(move || {
+                static BLUR_STAMP: AtomicU64 = AtomicU64::new(1);
+                let mut nebbia_painter = crate::nebbia_ink::NebbiaPainter::default();
+                let (lock, cvar) = &*p;
+                loop {
+                    let work = {
+                        let Ok(mut guard) = lock.lock() else { break };
+                        while !guard.has_work() && !s.load(Ordering::Relaxed) {
+                            let Ok(next) = cvar.wait(guard) else { return };
+                            guard = next;
+                        }
+                        if s.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        b.store(true, Ordering::Release);
+                        std::mem::take(&mut *guard)
+                    };
+                    if work.release_nebbia {
+                        nebbia_painter.clear();
+                        if let Some(gpu) = GpuBackdrop::try_get() {
+                            gpu.release_nebbia();
+                        }
+                    }
+                    if work.release_stage && let Some(gpu) = GpuBackdrop::try_get() {
+                        gpu.release_stage_target();
+                    }
+                    let Some(job) = work.frame else {
+                        b.store(false, Ordering::Release);
+                        continue;
+                    };
+
+                    let rgba_opt = match job.kind {
+                        BackdropJobKind::Gradient {
+                            composition,
+                            art_colors,
+                            light,
+                        } => Some(bake_gradient(
+                            composition,
+                            art_colors,
+                            light,
+                            job.width,
+                            job.height,
+                        )),
+                        BackdropJobKind::Latent { uniforms } => GpuBackdrop::shared()
+                            .and_then(|gpu| gpu.render_latent(job.width, job.height, &uniforms)),
+                        #[cfg(windows)]
+                        BackdropJobKind::CinemaBokeh { uniforms } => GpuBackdrop::shared()
+                            .and_then(|gpu| gpu.render_cinema_bokeh(job.width, job.height, &uniforms)),
+                        #[cfg(windows)]
+                        BackdropJobKind::LiquidChrome { uniforms } => GpuBackdrop::shared()
+                            .and_then(|gpu| gpu.render_liquid_chrome(job.width, job.height, &uniforms)),
+                        #[cfg(not(windows))]
+                        BackdropJobKind::CinemaBokeh { .. } | BackdropJobKind::LiquidChrome { .. } => {
+                            None
+                        }
+                        BackdropJobKind::Nebbia {
+                            settings,
+                            cover,
+                            wipe,
+                        } => GpuBackdrop::shared().and_then(|gpu| {
+                            let cov = cover.as_ref().map(|(w, h, bytes, stamp)| NebbiaCover {
+                                width: *w,
+                                height: *h,
+                                rgba: bytes,
+                                stamp: *stamp,
+                            });
+                            // Half-resolution wipe mask (4x fewer CPU pixels); shader 5-tap prefilter keeps edges silky.
+                            let mask_w = (job.width / 2).max(160);
+                            let mask_h = (job.height / 2).max(90);
+                            let wipe_ref = wipe.as_ref().map(|(lyrics, t, rec)| {
+                                let (mask, extra_drops, spotlight) =
+                                    nebbia_painter.render_frame(lyrics, *t, *rec, mask_w, mask_h);
+                                NebbiaWipe {
+                                    width: mask_w,
+                                    height: mask_h,
+                                    mask,
+                                    extra_drops,
+                                    spotlight,
+                                }
+                            });
+                            gpu.render_nebbia_wiped(job.width, job.height, settings, cov, wipe_ref)
+                        }),
+                        BackdropJobKind::FlutedGlass {
+                            cover,
+                            uniforms,
+                            fallback,
+                        } => {
+                            let baked = cover.zip(uniforms).and_then(|((cw, ch, rgba), u)| {
+                                let gpu = GpuBackdrop::shared()?;
+                                let out = gpu.render_fluted_glass(
+                                    &rgba,
+                                    cw,
+                                    ch,
+                                    job.width,
+                                    job.height,
+                                    &u,
+                                );
+                                gpu.release_stage_target();
+                                out
+                            });
+                            baked.or_else(|| {
+                                Some(bake_gradient(
+                                    fallback.0,
+                                    fallback.1,
+                                    fallback.2,
+                                    job.width,
+                                    job.height,
+                                ))
+                            })
+                        }
+                    };
+
+                    if let Some(rgba) = rgba_opt {
+                        let blur = if job.want_blur {
+                            let stamp = BLUR_STAMP.fetch_add(1, Ordering::Relaxed);
+                            GpuBackdrop::shared().and_then(|gpu| {
+                                if job.width > BLUR_FEED_MAX_W {
+                                    let (bw, bh, small) = downsample_rgba_for_blur(
+                                        &rgba,
+                                        job.width,
+                                        job.height,
+                                        BLUR_FEED_MAX_W,
+                                    );
+                                    gpu.blur_rgba(&small, bw, bh, stamp)
+                                } else {
+                                    gpu.blur_rgba(&rgba, job.width, job.height, stamp)
+                                }
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some(image) =
+                            crate::visual::rgba_vec_to_render_image(rgba, job.width, job.height)
+                            && let Ok(mut out) = r.lock()
+                        {
+                            *out = Some(BackdropResult {
+                                generation: job.generation,
+                                image,
+                                blur,
+                            });
+                        }
+                    }
+                    b.store(false, Ordering::Release);
+                }
+            })
+            .ok();
+
+        Self {
+            pending,
+            ready,
+            busy,
+            shutdown,
+            handle,
+        }
+    }
+
+    fn submit(&self, job: BackdropJob) {
+        let (lock, cvar) = &*self.pending;
+        if let Ok(mut g) = lock.lock() {
+            g.frame = Some(job);
+            cvar.notify_one();
+        }
+    }
+
+    fn release(&self, nebbia: bool, stage: bool) {
+        let (lock, cvar) = &*self.pending;
+        if let Ok(mut pending) = lock.lock() {
+            pending.release(nebbia, stage);
+            cvar.notify_one();
+        }
+    }
+
+    fn take_ready(&self) -> Option<BackdropResult> {
+        self.ready.try_lock().ok()?.take()
+    }
+
+    fn has_work(&self) -> bool {
+        if self.busy.load(Ordering::Acquire) {
+            return true;
+        }
+        if self.ready.try_lock().ok().is_some_and(|g| g.is_some()) {
+            return true;
+        }
+        self.pending
+            .0
+            .try_lock()
+            .ok()
+            .is_some_and(|g| g.has_work())
+    }
+}
+
+/// Caches the wallpaper sample separately so the stage can fade over it.
+#[derive(Default)]
+pub(crate) struct WallpaperBackdrop {
+    feed: GlassBackdropFeed,
+    custom_blur_key: (usize, u32, u32),
+    last_custom_blur: Option<Instant>,
+}
+
+impl WallpaperBackdrop {
+    pub(crate) fn frame(&self) -> Option<&GlassBackdropFrame> {
+        self.feed.frame()
+    }
+
+    pub(crate) fn clear(&mut self, window: &mut Window) {
+        self.feed.clear(window);
+        self.custom_blur_key = (0, 0, 0);
+        self.last_custom_blur = None;
+    }
+
+    /// Generates a viewport-aligned Dual-Kawase blurred glass feed from a user's
+    /// custom wallpaper image (or video frame) so Liquid Glass surfaces always
+    /// refract and frost real background colors instead of falling back to flat fill.
+    pub(crate) fn sync(&mut self, img: &Arc<RenderImage>, window: &mut Window) {
+        static NEXT_STAMP: AtomicU64 = AtomicU64::new(0x1000_0000);
+        let vs = window.viewport_size();
+        let vw = f32::from(vs.width).max(1.0);
+        let vh = f32::from(vs.height).max(1.0);
+        let aspect = (vw / vh).clamp(0.4, 3.2);
+        let out_w: u32 = 360;
+        let out_h: u32 = ((out_w as f32 / aspect).round() as u32).clamp(144, 360);
+        let key = (Arc::as_ptr(img) as usize, out_w, out_h);
+        if self.custom_blur_key == key && self.feed.frame().is_some() {
+            return;
+        }
+        let now = Instant::now();
+        // Throttle animated video-wallpaper blur updates to ~5 Hz (200ms) while dimensions match.
+        if self.custom_blur_key.1 == out_w
+            && self.custom_blur_key.2 == out_h
+            && self.feed.frame().is_some()
+            && self
+                .last_custom_blur
+                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(CUSTOM_BLUR_INTERVAL_MS))
+        {
+            return;
+        }
+        let Some(bytes) = img.as_bytes(0) else {
+            return;
+        };
+        let sz = img.size(0);
+        let sw = u32::from(sz.width);
+        let sh = u32::from(sz.height);
+        let Some(expected) = (sw as usize).checked_mul(sh as usize).and_then(|n| n.checked_mul(4))
+        else {
+            return;
+        };
+        if sw == 0 || sh == 0 || bytes.len() < expected {
+            return;
+        }
+        // Single-pass center-cropped BGRA -> RGBA downsample (< 300 KB vs 33 MB full-res copy).
+        let small_rgba = crop_downsample_bgra_to_rgba(&bytes[..expected], sw, sh, out_w, out_h, aspect);
+        let stamp = NEXT_STAMP.fetch_add(1, Ordering::Relaxed);
+        if let Some(frame) =
+            GpuBackdrop::shared().and_then(|gpu| gpu.blur_rgba(&small_rgba, out_w, out_h, stamp))
+        {
+            self.feed.update(frame, window);
+            self.custom_blur_key = key;
+            self.last_custom_blur = Some(now);
+        } else if let Some(small_img) = image::RgbaImage::from_raw(out_w, out_h, small_rgba) {
+            let soft = image::imageops::fast_blur(&small_img, 10.0);
+            let frame = Arc::new(forma_gpu::BlurredBackdrop {
+                width: out_w,
+                height: out_h,
+                stamp,
+                rgba: soft.into_raw(),
+            });
+            self.feed.update(frame, window);
+            self.custom_blur_key = key;
+            self.last_custom_blur = Some(now);
+        }
+    }
+
+}
+
 /// Manages offscreen GPU/baked `RenderImage` caching, smooth crossfades, and cleanup for `AppState`.
 pub struct StageBackdropCache {
     image: Option<Arc<RenderImage>>,
@@ -179,11 +557,17 @@ pub struct StageBackdropCache {
     palette_from: [u32; 6],
     palette_started: Option<Instant>,
     last_gpu_frame: Option<Instant>,
-    cover_rgba: Option<(u32, u32, Vec<u8>)>,
+    last_blur_update: Option<Instant>,
+    cover_rgba: Option<(u32, u32, Arc<[u8]>)>,
     rain_time: f32,
     recovery: f32,
     mesh_time: f32,
     dither_time: f32,
+    last_nebbia_time: f64,
+    last_render_size: (u32, u32),
+    pending_resize: Option<((u32, u32), Instant)>,
+    generation: u64,
+    worker: Option<BackdropWorker>,
 }
 
 impl Default for StageBackdropCache {
@@ -202,23 +586,123 @@ impl Default for StageBackdropCache {
             palette_from: [0; 6],
             palette_started: None,
             last_gpu_frame: None,
+            last_blur_update: None,
             cover_rgba: None,
             rain_time: 0.0,
             recovery: 8.0,
             mesh_time: 0.0,
             dither_time: 0.0,
+            last_nebbia_time: -1.0,
+            last_render_size: (0, 0),
+            pending_resize: None,
+            generation: 1,
+            worker: None,
         }
     }
 }
 
-const DYNAMIC_BACKDROP_W: u32 = 960;
-const DYNAMIC_BACKDROP_H: u32 = 540;
-const FLUTED_BACKDROP_W: u32 = 1280;
-const FLUTED_BACKDROP_H: u32 = 720;
-const MONET_BACKDROP_W: u32 = 1024;
-const MONET_BACKDROP_H: u32 = 576;
-const GRADIENT_BACKDROP_W: u32 = 960;
-const GRADIENT_BACKDROP_H: u32 = 540;
+const BLUR_FEED_MAX_W: u32 = 480;
+const BLUR_UPDATE_INTERVAL_MS: u64 = 140;
+const CUSTOM_BLUR_INTERVAL_MS: u64 = 200;
+
+/// Single-pass center-cropped BGRA → RGBA downsampler for custom wallpapers/video frames
+/// (`ObjectFit::Cover` alignment without allocating a full-res RGBA copy or cropped clone).
+fn crop_downsample_bgra_to_rgba(
+    bgra: &[u8],
+    sw: u32,
+    sh: u32,
+    out_w: u32,
+    out_h: u32,
+    aspect: f32,
+) -> Vec<u8> {
+    let src_aspect = sw as f32 / sh.max(1) as f32;
+    let (crop_x, crop_y, crop_w, crop_h) = if src_aspect > aspect {
+        let cw = ((sh as f32 * aspect).round() as u32).clamp(1, sw);
+        ((sw - cw) / 2, 0, cw, sh)
+    } else {
+        let ch = ((sw as f32 / aspect).round() as u32).clamp(1, sh);
+        (0, (sh - ch) / 2, sw, ch)
+    };
+    let mut out = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
+    let sx = crop_w as f32 / out_w.max(1) as f32;
+    let sy = crop_h as f32 / out_h.max(1) as f32;
+    let max_x = sw.saturating_sub(1);
+    let max_y = sh.saturating_sub(1);
+    let sw_u = sw as usize;
+    for y in 0..out_h {
+        let fy = crop_y as f32 + (y as f32 + 0.5) * sy - 0.5;
+        let y0 = (fy.floor().max(0.0) as u32).min(max_y) as usize;
+        let y1 = (y0 + 1).min(max_y as usize);
+        let row0 = y0 * sw_u;
+        let row1 = y1 * sw_u;
+        for x in 0..out_w {
+            let fx = crop_x as f32 + (x as f32 + 0.5) * sx - 0.5;
+            let x0 = (fx.floor().max(0.0) as u32).min(max_x) as usize;
+            let x1 = (x0 + 1).min(max_x as usize);
+            let i00 = (row0 + x0) * 4;
+            let i10 = (row0 + x1) * 4;
+            let i01 = (row1 + x0) * 4;
+            let i11 = (row1 + x1) * 4;
+            let dst = ((y * out_w + x) * 4) as usize;
+            // Source is BGRA8; swap R(2) and B(0) while 2x2 averaging into RGBA8.
+            out[dst] = ((u16::from(bgra[i00 + 2])
+                + u16::from(bgra[i10 + 2])
+                + u16::from(bgra[i01 + 2])
+                + u16::from(bgra[i11 + 2])
+                + 2)
+                >> 2) as u8;
+            out[dst + 1] = ((u16::from(bgra[i00 + 1])
+                + u16::from(bgra[i10 + 1])
+                + u16::from(bgra[i01 + 1])
+                + u16::from(bgra[i11 + 1])
+                + 2)
+                >> 2) as u8;
+            out[dst + 2] = ((u16::from(bgra[i00])
+                + u16::from(bgra[i10])
+                + u16::from(bgra[i01])
+                + u16::from(bgra[i11])
+                + 2)
+                >> 2) as u8;
+            out[dst + 3] = 255;
+        }
+    }
+    out
+}
+
+/// Fast 2x2-box / bilinear-like downsampler for feeding `KawaseBlur` at <= 480px wide,
+/// keeping the Kawase D3D11 pyramid under ~1 MB VRAM regardless of stage resolution.
+fn downsample_rgba_for_blur(rgba: &[u8], width: u32, height: u32, max_w: u32) -> (u32, u32, Vec<u8>) {
+    let bw = max_w.min(width).max(16);
+    let bh = ((height as f32 * (bw as f32 / width.max(1) as f32)).round() as u32).max(16);
+    let mut out = vec![0u8; (bw as usize) * (bh as usize) * 4];
+    let sx = width as f32 / bw as f32;
+    let sy = height as f32 / bh as f32;
+    let max_x = width.saturating_sub(1);
+    let max_y = height.saturating_sub(1);
+    let w_usize = width as usize;
+    for y in 0..bh {
+        let fy = (y as f32 + 0.5) * sy - 0.5;
+        let y0 = (fy.floor().max(0.0) as u32).min(max_y) as usize;
+        let y1 = (y0 + 1).min(max_y as usize);
+        let row0 = y0 * w_usize;
+        let row1 = y1 * w_usize;
+        for x in 0..bw {
+            let fx = (x as f32 + 0.5) * sx - 0.5;
+            let x0 = (fx.floor().max(0.0) as u32).min(max_x) as usize;
+            let x1 = (x0 + 1).min(max_x as usize);
+            let i00 = (row0 + x0) * 4;
+            let i10 = (row0 + x1) * 4;
+            let i01 = (row1 + x0) * 4;
+            let i11 = (row1 + x1) * 4;
+            let dst = ((y * bw + x) * 4) as usize;
+            out[dst] = ((u16::from(rgba[i00]) + u16::from(rgba[i10]) + u16::from(rgba[i01]) + u16::from(rgba[i11]) + 2) >> 2) as u8;
+            out[dst + 1] = ((u16::from(rgba[i00 + 1]) + u16::from(rgba[i10 + 1]) + u16::from(rgba[i01 + 1]) + u16::from(rgba[i11 + 1]) + 2) >> 2) as u8;
+            out[dst + 2] = ((u16::from(rgba[i00 + 2]) + u16::from(rgba[i10 + 2]) + u16::from(rgba[i01 + 2]) + u16::from(rgba[i11 + 2]) + 2) >> 2) as u8;
+            out[dst + 3] = 255;
+        }
+    }
+    (bw, bh, out)
+}
 
 #[inline]
 fn ign_noise(x: f32, y: f32) -> f32 {
@@ -266,123 +750,20 @@ fn cover_key(cover: Option<&Arc<RenderImage>>) -> usize {
     cover.map_or(0, |img| Arc::as_ptr(img) as usize)
 }
 
-/// CPU Monet watercolor poster baker (`out_w × out_h` RGBA8).
-pub fn bake_monet_poster(
-    cover_rgba: Option<(&[u8], u32, u32)>,
-    art3: [u32; 3],
-    pal6: [u32; 6],
-    light: bool,
-    out_w: u32,
-    out_h: u32,
-) -> Vec<u8> {
-    let bg_hex = if light { 0xf5f3ec } else { 0x0e1218 };
-    let wash_hex = pal6[0];
-    let accent_hex = pal6[2];
-    let counter_hex = pal6[4];
-    let base_img = if let Some((rgba, cw, ch)) = cover_rgba
-        && let Some(src) =
-            image::RgbaImage::from_raw(cw, ch, rgba[..(cw * ch * 4) as usize].to_vec())
-    {
-        let resized =
-            image::imageops::resize(&src, out_w, out_h, image::imageops::FilterType::CatmullRom);
-        let sigma = (out_w as f32 / 64.0).clamp(6.0, 18.0);
-        image::imageops::fast_blur(&resized, sigma)
-    } else {
-        let mut fallback = image::RgbaImage::new(out_w, out_h);
-        let c0 = hex_to_raw_vec4(art3[0], 1.0);
-        let c1 = hex_to_raw_vec4(art3[1], 1.0);
-        let c2 = hex_to_raw_vec4(art3[2], 1.0);
-        for y in 0..out_h {
-            let fy = y as f32 / out_h.max(1) as f32;
-            for x in 0..out_w {
-                let fx = x as f32 / out_w.max(1) as f32;
-                let t = (fx * 0.55 + fy * 0.45).clamp(0.0, 1.0);
-                let mid = (1.0 - ((fx - 0.5).powi(2) + (fy - 0.45).powi(2)).sqrt() * 1.4).clamp(0.0, 1.0);
-                let p = fallback.get_pixel_mut(x, y);
-                let mix = |a: f32, b: f32, c: f32| {
-                    let base = a * (1.0 - t) + c * t;
-                    ((base * (1.0 - mid * 0.35) + b * (mid * 0.35)) * 255.0).clamp(0.0, 255.0) as u8
-                };
-                p.0 = [mix(c0[0], c1[0], c2[0]), mix(c0[1], c1[1], c2[1]), mix(c0[2], c1[2], c2[2]), 255];
-            }
-        }
-        fallback
-    };
-
-    let bg = hex_to_raw_vec4(bg_hex, 1.0);
-    let wash = hex_to_vec4(wash_hex, light, 1.0);
-    let accent = hex_to_vec4(accent_hex, light, 1.0);
-    let counter = hex_to_vec4(counter_hex, light, 1.0);
-    let mut out = base_img.into_raw();
-
-    for y in 0..out_h {
-        let fy = (y as f32 + 0.5) / out_h.max(1) as f32;
-        for x in 0..out_w {
-            let fx = (x as f32 + 0.5) / out_w.max(1) as f32;
-            let idx = ((y * out_w + x) * 4) as usize;
-            let mut r = f32::from(out[idx]) / 255.0;
-            let mut g = f32::from(out[idx + 1]) / 255.0;
-            let mut b = f32::from(out[idx + 2]) / 255.0;
-
-            // Gentle saturation boost + watercolor luminance tint.
-            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            r = (lum + (r - lum) * 1.18).clamp(0.0, 1.0);
-            g = (lum + (g - lum) * 1.18).clamp(0.0, 1.0);
-            b = (lum + (b - lum) * 1.18).clamp(0.0, 1.0);
-
-            let wash_mix = if light { 0.30 } else { 0.25 };
-            r = r * (1.0 - wash_mix) + wash[0] * wash_mix;
-            g = g * (1.0 - wash_mix) + wash[1] * wash_mix;
-            b = b * (1.0 - wash_mix) + wash[2] * wash_mix;
-
-            // Dual atmospheric watercolor blooms for balanced organic depth.
-            let d1 = (((fx - 0.22) * 1.25).powi(2) + (fy - 0.32).powi(2)).sqrt();
-            let glow1 = (1.0 - d1 / 0.62).clamp(0.0, 1.0).powi(2) * 0.24;
-            let d2 = (((fx - 0.80) * 1.25).powi(2) + (fy - 0.72).powi(2)).sqrt();
-            let glow2 = (1.0 - d2 / 0.68).clamp(0.0, 1.0).powi(2) * 0.18;
-            r = r * (1.0 - glow1) + accent[0] * glow1;
-            g = g * (1.0 - glow1) + accent[1] * glow1;
-            b = b * (1.0 - glow1) + accent[2] * glow1;
-            r = r * (1.0 - glow2) + counter[0] * glow2;
-            g = g * (1.0 - glow2) + counter[1] * glow2;
-            b = b * (1.0 - glow2) + counter[2] * glow2;
-
-            // Fine watercolor paper fiber tooth + readability veil + TPDF anti-banding.
-            let tooth = (ign_noise(x as f32 * 0.5, y as f32 * 0.5) - 0.5) * 0.016
-                + (ign_noise(x as f32 * 0.18 + 11.0, y as f32 * 0.75) - 0.5) * 0.010;
-            let read_veil = if light {
-                0.50 + fx * 0.14
-            } else {
-                0.42 + fx * 0.16
-            };
-            let dither = tpdf_dither(x, y);
-            r = (r * (1.0 - read_veil) + bg[0] * read_veil + tooth + dither).clamp(0.0, 1.0);
-            g = (g * (1.0 - read_veil) + bg[1] * read_veil + tooth + dither).clamp(0.0, 1.0);
-            b = (b * (1.0 - read_veil) + bg[2] * read_veil + tooth + dither).clamp(0.0, 1.0);
-
-            out[idx] = (r * 255.0).round() as u8;
-            out[idx + 1] = (g * 255.0).round() as u8;
-            out[idx + 2] = (b * 255.0).round() as u8;
-            out[idx + 3] = 255;
-        }
-    }
-    out
-}
-
 impl StageBackdropCache {
     pub fn step_time(&mut self, env: AudioEnvelope, playing: bool, reduced: bool, dt: f32) {
         if reduced {
             return;
         }
-        let dt = dt.clamp(0.0, 0.05);
+        let dt = dt.clamp(0.0, 0.10);
         self.rain_time += dt;
         let speed_mul = if playing {
             1.0 + env.power * 0.85 + env.onset * 0.65
         } else {
-            0.16 + env.power * 0.45
+            0.52 + env.power * 0.45
         };
-        self.mesh_time = (self.mesh_time + dt * 0.36 * speed_mul) % 10000.0;
-        self.dither_time = (self.dither_time + dt * (0.28 + env.bass * 0.55)) % 10000.0;
+        self.mesh_time = (self.mesh_time + dt * 0.42 * speed_mul) % 10000.0;
+        self.dither_time = (self.dither_time + dt * (0.38 + env.bass * 0.55)) % 10000.0;
     }
 
     pub fn step_transition(&mut self, dt: f32, reduced: bool, window: &mut Window) -> bool {
@@ -422,20 +803,34 @@ impl StageBackdropCache {
         self.image = new_image;
     }
 
-    fn replace_rgba(&mut self, rgba: &[u8], width: u32, height: u32, window: &mut Window) {
-        static NEXT_STAMP: AtomicU64 = AtomicU64::new(1);
-        let Some(image) = crate::visual::rgba_to_render_image(rgba, width, height) else {
+    fn ensure_worker(&mut self) -> &BackdropWorker {
+        self.worker.get_or_insert_with(BackdropWorker::spawn)
+    }
+
+    pub fn has_inflight_work(&self) -> bool {
+        self.worker.as_ref().is_some_and(BackdropWorker::has_work)
+    }
+
+    pub(crate) fn poll_worker(&mut self, now: Instant, window: &mut Window) {
+        let Some(res) = self.worker.as_ref().and_then(BackdropWorker::take_ready) else {
             return;
         };
-        self.replace_image(Some(image), window);
-        let stamp = NEXT_STAMP.fetch_add(1, Ordering::Relaxed);
-        if let Some(frame) =
-            GpuBackdrop::shared().and_then(|gpu| gpu.blur_rgba(rgba, width, height, stamp))
-        {
-            self.feed.update(frame, window);
-        } else {
-            self.feed.clear(window);
+        if res.generation != self.generation {
+            return;
         }
+        self.replace_image(Some(res.image), window);
+        if let Some(frame) = res.blur {
+            self.feed.update(frame, window);
+            self.last_blur_update = Some(now);
+        }
+    }
+
+    fn want_blur_now(&self, force_blur: bool, now: Instant) -> bool {
+        force_blur
+            || self.feed.frame().is_none()
+            || self
+                .last_blur_update
+                .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(BLUR_UPDATE_INTERVAL_MS))
     }
 
     pub fn frame(&self) -> Option<&GlassBackdropFrame> {
@@ -443,6 +838,7 @@ impl StageBackdropCache {
     }
 
     pub fn clear(&mut self, window: &mut Window) {
+        self.generation = self.generation.wrapping_add(1);
         self.replace_image(None, window);
         if let Some(old) = self.prev_image.take() {
             let _ = window.drop_image(old);
@@ -451,6 +847,14 @@ impl StageBackdropCache {
         self.feed.clear(window);
         self.last_mode = None;
         self.last_gpu_frame = None;
+        self.last_blur_update = None;
+        self.cover_rgba = None;
+        if let Some(w) = &self.worker {
+            w.release(true, true);
+        } else if let Some(gpu) = GpuBackdrop::try_get() {
+            gpu.release_nebbia();
+            gpu.release_stage_target();
+        }
     }
 
     /// Read-only preview of the already-rendered stage backdrop (plus active
@@ -523,6 +927,55 @@ impl StageBackdropCache {
         })
     }
 
+    fn resolve_render_size(
+        &mut self,
+        window: &Window,
+        max_long_edge: u32,
+        immediate: bool,
+        now: Instant,
+    ) -> ((u32, u32), bool) {
+        let vs = window.viewport_size();
+        let dpi = window.scale_factor().clamp(1.0, 2.5);
+        let mut w = (f32::from(vs.width) * dpi).round().max(160.0);
+        let mut h = (f32::from(vs.height) * dpi).round().max(120.0);
+        let long = w.max(h);
+        if long > max_long_edge as f32 {
+            let s = max_long_edge as f32 / long;
+            w *= s;
+            h *= s;
+        }
+        let target = (
+            ((w as u32 + 7) & !7).clamp(160, max_long_edge),
+            ((h as u32 + 7) & !7).clamp(120, max_long_edge),
+        );
+        if self.last_render_size == (0, 0) || immediate {
+            let changed = self.last_render_size != target;
+            self.last_render_size = target;
+            self.pending_resize = None;
+            return (target, changed);
+        }
+        if target == self.last_render_size {
+            self.pending_resize = None;
+            return (target, false);
+        }
+        // Debounce live window-border drags by 100ms so GPU textures don't reallocate every frame.
+        match self.pending_resize {
+            Some((pending, since)) if pending == target => {
+                if now.duration_since(since) >= Duration::from_millis(100) {
+                    self.last_render_size = target;
+                    self.pending_resize = None;
+                    (target, true)
+                } else {
+                    (self.last_render_size, false)
+                }
+            }
+            _ => {
+                self.pending_resize = Some((target, now));
+                (self.last_render_size, false)
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn render_stage_element(
         &mut self,
@@ -537,8 +990,11 @@ impl StageBackdropCache {
         reduced: bool,
         immersive_mix: f32,
         radius: Pixels,
+        nebbia_lyrics: Option<(Arc<crate::lyrics_page::LoadedLyrics>, f64)>,
         window: &mut Window,
     ) -> AnyElement {
+        let now = Instant::now();
+        let mode = mode.for_renderer(cfg!(windows));
         let immersive_mix = immersive_mix.clamp(0.0, 1.0);
         let ckey = cover_key(cover);
         let theme_changed = self.last_mode.is_some() && self.last_light != light;
@@ -546,11 +1002,12 @@ impl StageBackdropCache {
             self.last_song != song_id || self.last_light != light || self.last_cover_key != ckey;
         let mode_changed = self.last_mode != Some(mode);
         let mix_moved = (immersive_mix - self.last_immersive_mix).abs() > 0.002;
-        let now = Instant::now();
 
+        let needs_cover_rgba = mode == StageBackdropMode::NebbiaCover;
+        let mut raw_cover: Option<(u32, u32, Vec<u8>)> = None;
         if song_or_theme_changed {
-            let raw = cover.and_then(|img| crate::visual::render_image_to_rgba(img));
-            let extracted = raw
+            raw_cover = cover.and_then(|img| crate::visual::render_image_to_rgba(img));
+            let extracted = raw_cover
                 .as_ref()
                 .map(|(w, h, rgba)| crate::visual::palette6_from_rgba(rgba, *w, *h));
             let target = extracted.unwrap_or([
@@ -566,23 +1023,55 @@ impl StageBackdropCache {
                 self.palette_started = (self.last_mode.is_some() && !reduced).then_some(now);
                 self.palette6 = target;
             }
-            self.cover_rgba = raw.and_then(|(w, h, rgba)| {
-                let scale = (512.0 / w.max(h) as f32).min(1.0);
-                let image = image::RgbaImage::from_raw(w, h, rgba)?;
-                let w = (w as f32 * scale).round().max(1.0) as u32;
-                let h = (h as f32 * scale).round().max(1.0) as u32;
-                let resized =
-                    image::imageops::resize(&image, w, h, image::imageops::FilterType::CatmullRom);
-                Some((w, h, resized.into_raw()))
-            });
+            self.cover_rgba = None;
             self.last_song = song_id;
             self.last_light = light;
             self.last_cover_key = ckey;
         }
-        let static_mode = matches!(
-            mode,
-            StageBackdropMode::FlutedGlass | StageBackdropMode::MonetPoster | StageBackdropMode::Gradient
+        if needs_cover_rgba {
+            if self.cover_rgba.is_none() {
+                let raw = raw_cover
+                    .take()
+                    .or_else(|| cover.and_then(|img| crate::visual::render_image_to_rgba(img)));
+                self.cover_rgba = raw.and_then(|(w, h, rgba)| {
+                    if w.max(h) <= 384 {
+                        Some((w, h, Arc::from(rgba)))
+                    } else {
+                        let scale = 384.0 / w.max(h) as f32;
+                        let image = image::RgbaImage::from_raw(w, h, rgba)?;
+                        let nw = (w as f32 * scale).round().max(1.0) as u32;
+                        let nh = (h as f32 * scale).round().max(1.0) as u32;
+                        let resized = image::imageops::resize(
+                            &image,
+                            nw,
+                            nh,
+                            image::imageops::FilterType::Triangle,
+                        );
+                        Some((nw, nh, Arc::from(resized.into_raw())))
+                    }
+                });
+            }
+        } else {
+            self.cover_rgba = None;
+        }
+        let was_nebbia = matches!(
+            self.last_mode,
+            Some(StageBackdropMode::NebbiaCover | StageBackdropMode::NebbiaNight)
         );
+        let is_nebbia = matches!(
+            mode,
+            StageBackdropMode::NebbiaCover | StageBackdropMode::NebbiaNight
+        );
+        if mode_changed && self.last_mode.is_some() {
+            let rel_nebbia = was_nebbia && !is_nebbia;
+            let rel_stage = is_nebbia || mode == StageBackdropMode::Gradient;
+            if (rel_nebbia || rel_stage)
+                && let Some(w) = &self.worker
+            {
+                w.release(rel_nebbia, rel_stage);
+            }
+        }
+        let static_mode = mode.is_static();
         if (mode_changed && self.last_mode.is_some())
             || theme_changed
             || (static_mode && song_or_theme_changed && self.last_mode.is_some())
@@ -592,106 +1081,129 @@ impl StageBackdropCache {
         self.last_mode = Some(mode);
         self.last_immersive_mix = immersive_mix;
 
+        let max_edge = match mode {
+            StageBackdropMode::NebbiaCover | StageBackdropMode::NebbiaNight
+                if nebbia_lyrics.is_some() =>
+            {
+                1280
+            }
+            StageBackdropMode::FlutedGlass
+            | StageBackdropMode::Gradient => 1280,
+            _ => 960,
+        };
+        let ((render_w, render_h), size_changed) =
+            self.resolve_render_size(window, max_edge, self.image.is_none() || mode_changed, now);
+        let force_blur = mode_changed || song_or_theme_changed || size_changed;
+        if force_blur {
+            self.generation = self.generation.wrapping_add(1);
+        }
+        let want_blur = self.want_blur_now(force_blur, now);
+        let generation = self.generation;
+
         match mode {
             StageBackdropMode::Gradient => {
-                if self.image.is_none() || mode_changed || song_or_theme_changed {
-                    let frame = bake_gradient(
-                        composition,
-                        art_colors,
-                        light,
-                        GRADIENT_BACKDROP_W,
-                        GRADIENT_BACKDROP_H,
-                    );
-                    self.replace_rgba(&frame, GRADIENT_BACKDROP_W, GRADIENT_BACKDROP_H, window);
+                if self.last_gpu_frame.is_none() || mode_changed || song_or_theme_changed || size_changed {
+                    self.ensure_worker().submit(BackdropJob {
+                        generation,
+                        width: render_w,
+                        height: render_h,
+                        want_blur: true,
+                        kind: BackdropJobKind::Gradient {
+                            composition,
+                            art_colors,
+                            light,
+                        },
+                    });
+                    self.last_gpu_frame = Some(now);
                 }
             }
             StageBackdropMode::Latent | StageBackdropMode::LatentDither => {
                 let show_dither = mode == StageBackdropMode::LatentDither;
                 let interval_ms = if mix_moved { 22 } else { 33 };
-                let should_update = self.image.is_none()
+                let should_update = self.last_gpu_frame.is_none()
                     || mode_changed
                     || song_or_theme_changed
+                    || size_changed
                     || (!reduced
                         && self
                             .last_gpu_frame
                             .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(interval_ms)));
                 if should_update {
-                    if let Some(gpu) = GpuBackdrop::shared() {
-                        let bg_hex = if light { 0xfaf9f5 } else { 0x0b0d12 };
-                        let overlay_color = hex_to_raw_vec4(bg_hex, 1.0);
-                        let colors = self.stage_palette(now, reduced);
-                        let accent_hex =
-                            crate::visual::oklch_contrast_accent(colors[2], bg_hex, light);
-                        let normal_mesh = [
-                            colors[0], colors[1], colors[2], colors[3], bg_hex, accent_hex,
-                        ]
-                        .map(|color| hex_to_vec4(color, light, 1.0));
-                        let immersive_mesh = colors.map(|color| hex_to_vec4(color, light, 1.0));
-                        let mesh = std::array::from_fn(|i| {
-                            mix_vec4(normal_mesh[i], immersive_mesh[i], immersive_mix)
-                        });
-                        let dynamics = mix_value(1.0, 1.6, immersive_mix);
-                        let normal_overlay = if light { 0.30 } else { 0.22 };
-                        let immersive_overlay = if light { 0.14 } else { 0.10 };
-                        let uniforms = LatentUniforms {
-                            resolution: [DYNAMIC_BACKDROP_W as f32, DYNAMIC_BACKDROP_H as f32],
-                            mesh_time: self.mesh_time,
-                            dither_time: self.dither_time,
-                            distortion: (0.48 + (env.power * 0.56 + env.onset * 0.12) * dynamics)
-                                .clamp(0.25, 1.65),
-                            swirl: (0.34 + (env.mid * 0.36 + env.bass * 0.12) * dynamics)
-                                .clamp(0.1, 1.3),
-                            dither_size: (4.2 - env.bass * 1.4).clamp(2.2, 5.0),
-                            dither_opacity: if show_dither {
-                                (0.20 + env.bass * 0.14).clamp(0.15, 0.40)
-                            } else {
-                                0.0
-                            },
-                            show_dither: if show_dither { 1.0 } else { 0.0 },
-                            overlay: mix_value(normal_overlay, immersive_overlay, immersive_mix),
-                            mesh_scale: 1.02 + env.power * 0.018,
-                            dither_scale: 1.015 + env.bass * 0.02,
-                            saturate: (1.08 + env.mid * 0.26).clamp(0.92, 1.45),
-                            brightness: if light {
-                                1.02 + env.power * 0.04
-                            } else {
-                                0.94 + env.power * 0.14
-                            },
-                            vignette: if light { 0.16 } else { 0.28 },
-                            _pad0: 0.0,
-                            dither_back: overlay_color,
-                            dither_front: hex_to_vec4(accent_hex, light, 1.0),
-                            overlay_color,
-                            mesh,
-                        };
-                        if let Some(rgba) =
-                            gpu.render_latent(DYNAMIC_BACKDROP_W, DYNAMIC_BACKDROP_H, &uniforms)
-                        {
-                            self.replace_rgba(&rgba, DYNAMIC_BACKDROP_W, DYNAMIC_BACKDROP_H, window);
-                            self.last_gpu_frame = Some(now);
-                        }
-                    }
+                    let bg_hex = if light { 0xfaf9f5 } else { 0x0b0d12 };
+                    let overlay_color = hex_to_raw_vec4(bg_hex, 1.0);
+                    let colors = self.stage_palette(now, reduced);
+                    let accent_hex =
+                        crate::visual::oklch_contrast_accent(colors[2], bg_hex, light);
+                    let normal_mesh = [
+                        colors[0], colors[1], colors[2], colors[3], bg_hex, accent_hex,
+                    ]
+                    .map(|color| hex_to_vec4(color, light, 1.0));
+                    let immersive_mesh = colors.map(|color| hex_to_vec4(color, light, 1.0));
+                    let mesh = std::array::from_fn(|i| {
+                        mix_vec4(normal_mesh[i], immersive_mesh[i], immersive_mix)
+                    });
+                    let dynamics = mix_value(1.0, 1.6, immersive_mix);
+                    let normal_overlay = if light { 0.30 } else { 0.22 };
+                    let immersive_overlay = if light { 0.14 } else { 0.10 };
+                    let uniforms = LatentUniforms {
+                        resolution: [render_w as f32, render_h as f32],
+                        mesh_time: self.mesh_time,
+                        dither_time: self.dither_time,
+                        distortion: (0.48 + (env.power * 0.56 + env.onset * 0.12) * dynamics)
+                            .clamp(0.25, 1.65),
+                        swirl: (0.34 + (env.mid * 0.36 + env.bass * 0.12) * dynamics)
+                            .clamp(0.1, 1.3),
+                        dither_size: (4.2 - env.bass * 1.4).clamp(2.2, 5.0),
+                        dither_opacity: if show_dither {
+                            (0.20 + env.bass * 0.14).clamp(0.15, 0.40)
+                        } else {
+                            0.0
+                        },
+                        show_dither: if show_dither { 1.0 } else { 0.0 },
+                        overlay: mix_value(normal_overlay, immersive_overlay, immersive_mix),
+                        mesh_scale: 1.02 + env.power * 0.018,
+                        dither_scale: 1.015 + env.bass * 0.02,
+                        saturate: (1.08 + env.mid * 0.26).clamp(0.92, 1.45),
+                        brightness: if light {
+                            1.02 + env.power * 0.04
+                        } else {
+                            0.94 + env.power * 0.14
+                        },
+                        vignette: if light { 0.16 } else { 0.28 },
+                        _pad0: 0.0,
+                        dither_back: overlay_color,
+                        dither_front: hex_to_vec4(accent_hex, light, 1.0),
+                        overlay_color,
+                        mesh,
+                    };
+                    self.ensure_worker().submit(BackdropJob {
+                        generation,
+                        width: render_w,
+                        height: render_h,
+                        want_blur,
+                        kind: BackdropJobKind::Latent { uniforms },
+                    });
+                    self.last_gpu_frame = Some(now);
                 }
             }
             StageBackdropMode::CinemaBokeh => {
                 let interval_ms = if mix_moved { 22 } else { 33 };
-                let should_update = self.image.is_none()
+                let should_update = self.last_gpu_frame.is_none()
                     || mode_changed
                     || song_or_theme_changed
+                    || size_changed
                     || (!reduced
                         && self
                             .last_gpu_frame
                             .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(interval_ms)));
-                if should_update
-                    && let Some(gpu) = GpuBackdrop::shared()
-                {
+                if should_update {
                     let bg_hex = if light { 0xf7f4ec } else { 0x0a0c10 };
                     let colors = self.stage_palette(now, reduced);
                     let palette = colors.map(|color| hex_to_vec4(color, light, 1.0));
                     let normal_overlay = if light { 0.28 } else { 0.22 };
                     let immersive_overlay = if light { 0.14 } else { 0.10 };
                     let uniforms = CinemaBokehUniforms {
-                        resolution: [DYNAMIC_BACKDROP_W as f32, DYNAMIC_BACKDROP_H as f32],
+                        resolution: [render_w as f32, render_h as f32],
                         time: self.rain_time,
                         bass: env.bass,
                         onset: env.onset,
@@ -701,33 +1213,34 @@ impl StageBackdropCache {
                         overlay_color: hex_to_raw_vec4(bg_hex, 1.0),
                         palette,
                     };
-                    if let Some(rgba) =
-                        gpu.render_cinema_bokeh(DYNAMIC_BACKDROP_W, DYNAMIC_BACKDROP_H, &uniforms)
-                    {
-                        self.replace_rgba(&rgba, DYNAMIC_BACKDROP_W, DYNAMIC_BACKDROP_H, window);
-                        self.last_gpu_frame = Some(now);
-                    }
+                    self.ensure_worker().submit(BackdropJob {
+                        generation,
+                        width: render_w,
+                        height: render_h,
+                        want_blur,
+                        kind: BackdropJobKind::CinemaBokeh { uniforms },
+                    });
+                    self.last_gpu_frame = Some(now);
                 }
             }
             StageBackdropMode::LiquidChrome => {
                 let interval_ms = if mix_moved { 22 } else { 33 };
-                let should_update = self.image.is_none()
+                let should_update = self.last_gpu_frame.is_none()
                     || mode_changed
                     || song_or_theme_changed
+                    || size_changed
                     || (!reduced
                         && self
                             .last_gpu_frame
                             .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(interval_ms)));
-                if should_update
-                    && let Some(gpu) = GpuBackdrop::shared()
-                {
+                if should_update {
                     let bg_hex = if light { 0xf6f6f3 } else { 0x090b10 };
                     let colors = self.stage_palette(now, reduced);
                     let palette = colors.map(|color| hex_to_vec4(color, light, 1.0));
                     let normal_overlay = if light { 0.30 } else { 0.22 };
                     let immersive_overlay = if light { 0.14 } else { 0.10 };
                     let uniforms = LiquidChromeUniforms {
-                        resolution: [DYNAMIC_BACKDROP_W as f32, DYNAMIC_BACKDROP_H as f32],
+                        resolution: [render_w as f32, render_h as f32],
                         time: self.mesh_time * 1.45,
                         bass: env.bass,
                         mid: env.mid,
@@ -737,34 +1250,39 @@ impl StageBackdropCache {
                         overlay_color: hex_to_raw_vec4(bg_hex, 1.0),
                         palette,
                     };
-                    if let Some(rgba) =
-                        gpu.render_liquid_chrome(DYNAMIC_BACKDROP_W, DYNAMIC_BACKDROP_H, &uniforms)
-                    {
-                        self.replace_rgba(&rgba, DYNAMIC_BACKDROP_W, DYNAMIC_BACKDROP_H, window);
-                        self.last_gpu_frame = Some(now);
-                    }
+                    self.ensure_worker().submit(BackdropJob {
+                        generation,
+                        width: render_w,
+                        height: render_h,
+                        want_blur,
+                        kind: BackdropJobKind::LiquidChrome { uniforms },
+                    });
+                    self.last_gpu_frame = Some(now);
                 }
             }
             StageBackdropMode::NebbiaCover | StageBackdropMode::NebbiaNight => {
+                let writing = nebbia_lyrics;
+                let interval_ms = if writing.is_some() { 28 } else { 33 };
+                let time_jumped =
+                    writing.as_ref().is_some_and(|(_, t)| (t - self.last_nebbia_time).abs() > 0.25);
                 let elapsed = self
                     .last_gpu_frame
-                    .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(33));
-                if (self.image.is_none()
+                    .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(interval_ms));
+                if self.last_gpu_frame.is_none()
                     || mode_changed
                     || song_or_theme_changed
-                    || self.last_gpu_frame.is_none()
-                    || (!reduced && elapsed))
-                    && let Some(gpu) = GpuBackdrop::shared()
+                    || size_changed
+                    || time_jumped
+                    || (!reduced && elapsed)
                 {
-                    let cover = self
-                        .cover_rgba
-                        .as_ref()
-                        .map(|(width, height, rgba)| NebbiaCover {
-                            width: *width,
-                            height: *height,
-                            rgba,
-                            stamp: song_id ^ (ckey as u64).rotate_left(23),
-                        });
+                    let cover_payload = self.cover_rgba.as_ref().map(|(width, height, rgba)| {
+                        (
+                            *width,
+                            *height,
+                            Arc::clone(rgba),
+                            song_id ^ (ckey as u64).rotate_left(23),
+                        )
+                    });
                     let settings = NebbiaSettings {
                         mode: if mode == StageBackdropMode::NebbiaCover {
                             NebbiaMode::CoverBokeh
@@ -776,70 +1294,57 @@ impl StageBackdropCache {
                         onset: env.onset,
                         fog_recovery: self.recovery,
                     };
-                    if let Some(rgba) =
-                        gpu.render_nebbia(DYNAMIC_BACKDROP_W, DYNAMIC_BACKDROP_H, settings, cover)
-                    {
-                        self.replace_rgba(&rgba, DYNAMIC_BACKDROP_W, DYNAMIC_BACKDROP_H, window);
-                        self.last_gpu_frame = Some(now);
-                    }
+                    let wipe_payload = writing.map(|(lyrics, lyric_time)| {
+                        self.last_nebbia_time = lyric_time;
+                        (lyrics, lyric_time, self.recovery)
+                    });
+                    self.ensure_worker().submit(BackdropJob {
+                        generation,
+                        width: render_w,
+                        height: render_h,
+                        want_blur,
+                        kind: BackdropJobKind::Nebbia {
+                            settings,
+                            cover: cover_payload,
+                            wipe: wipe_payload,
+                        },
+                    });
+                    self.last_gpu_frame = Some(now);
                 }
             }
             StageBackdropMode::FlutedGlass => {
-                if self.image.is_none() || mode_changed || song_or_theme_changed {
-                    let baked = cover
-                        .and_then(|img| crate::visual::render_image_to_rgba(img))
-                        .and_then(|(cw, ch, rgba)| {
-                            let gpu = GpuBackdrop::shared()?;
-                            let bg_hex = if light { 0xfaf9f5 } else { 0x0b0e14 };
-                            let u = FlutedGlassUniforms {
-                                out_size: [FLUTED_BACKDROP_W as f32, FLUTED_BACKDROP_H as f32],
-                                cover_size: [cw as f32, ch as f32],
-                                ridges: 36.0,
-                                distortion: 0.48,
-                                blur_radius: 0.022,
-                                overlay: if light { 0.50 } else { 0.42 },
-                                grain: 0.026,
-                                light_mode: if light { 1.0 } else { 0.0 },
-                                _pad0: 0.0,
-                                _pad1: 0.0,
-                                overlay_color: hex_to_raw_vec4(bg_hex, 1.0),
-                            };
-                            gpu.render_fluted_glass(
-                                &rgba,
-                                cw,
-                                ch,
-                                FLUTED_BACKDROP_W,
-                                FLUTED_BACKDROP_H,
-                                &u,
-                            )
-                        });
-                    if let Some(rgba) = baked {
-                        self.replace_rgba(&rgba, FLUTED_BACKDROP_W, FLUTED_BACKDROP_H, window);
-                    } else if self.image.is_none() {
-                        // Graceful high-res gradient fallback when no cover is available yet.
-                        let frame = bake_gradient(
-                            composition,
-                            art_colors,
-                            light,
-                            GRADIENT_BACKDROP_W,
-                            GRADIENT_BACKDROP_H,
-                        );
-                        self.replace_rgba(&frame, GRADIENT_BACKDROP_W, GRADIENT_BACKDROP_H, window);
-                    }
-                }
-            }
-            StageBackdropMode::MonetPoster => {
-                if self.image.is_none() || mode_changed || song_or_theme_changed {
-                    let raw = cover.and_then(|img| crate::visual::render_image_to_rgba(img));
-                    let rgba = bake_monet_poster(
-                        raw.as_ref().map(|(w, h, buf)| (buf.as_slice(), *w, *h)),
-                        art_colors,
-                        self.palette6,
-                        light,
-                        MONET_BACKDROP_W,
-                        MONET_BACKDROP_H,
-                    );
-                    self.replace_rgba(&rgba, MONET_BACKDROP_W, MONET_BACKDROP_H, window);
+                if self.last_gpu_frame.is_none() || mode_changed || song_or_theme_changed || size_changed {
+                    let cover_raw = raw_cover
+                        .take()
+                        .or_else(|| cover.and_then(|img| crate::visual::render_image_to_rgba(img)));
+                    let uniforms = cover_raw.as_ref().map(|(cw, ch, _)| {
+                        let bg_hex = if light { 0xfaf9f5 } else { 0x0b0e14 };
+                        FlutedGlassUniforms {
+                            out_size: [render_w as f32, render_h as f32],
+                            cover_size: [*cw as f32, *ch as f32],
+                            ridges: 36.0,
+                            distortion: 0.48,
+                            blur_radius: 0.022,
+                            overlay: if light { 0.50 } else { 0.42 },
+                            grain: 0.026,
+                            light_mode: if light { 1.0 } else { 0.0 },
+                            _pad0: 0.0,
+                            _pad1: 0.0,
+                            overlay_color: hex_to_raw_vec4(bg_hex, 1.0),
+                        }
+                    });
+                    self.ensure_worker().submit(BackdropJob {
+                        generation,
+                        width: render_w,
+                        height: render_h,
+                        want_blur: true,
+                        kind: BackdropJobKind::FlutedGlass {
+                            cover: cover_raw,
+                            uniforms,
+                            fallback: (composition, art_colors, light),
+                        },
+                    });
+                    self.last_gpu_frame = Some(now);
                 }
             }
         }
@@ -848,9 +1353,8 @@ impl StageBackdropCache {
             return layers;
         }
 
-        // Graceful fallback when GPU adapter is unavailable or cover is still decoding.
-        stage(composition, art_colors, light, if static_mode { 0.0 } else { flow_t },
-            if static_mode { 0.0 } else { env.bass }, radius).into_any_element()
+        // Instant zero-cost analytical fallback with live ambient drift.
+        stage(composition, art_colors, light, flow_t, env.bass, radius).into_any_element()
     }
 }
 
@@ -1128,6 +1632,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resource_release_survives_coalescing_background_frames() {
+        let mut pending = BackdropInbox::default();
+        pending.release(true, false);
+        pending.release(false, true);
+        for generation in [1, 2] {
+            pending.frame = Some(BackdropJob {
+                generation,
+                width: 8,
+                height: 8,
+                want_blur: false,
+                kind: BackdropJobKind::Gradient {
+                    composition: Composition::from_seed(0),
+                    art_colors: [0; 3],
+                    light: false,
+                },
+            });
+        }
+        assert!(pending.release_nebbia && pending.release_stage);
+        assert_eq!(pending.frame.as_ref().map(|frame| frame.generation), Some(2));
+        pending.release(true, true);
+        assert!(pending.frame.is_none());
+    }
+
+    #[test]
     fn classic_gradient_is_opaque_and_uses_the_track_palette() {
         let composition = Composition::from_seed(21);
         let art = [0x224466, 0x885544, 0xd4a860];
@@ -1161,24 +1689,29 @@ mod tests {
     }
 
     #[test]
-    fn stage_backdrop_modes_roundtrip_and_bake_monet() {
-        assert_eq!(StageBackdropMode::ALL.len(), 9);
+    fn stage_backdrop_modes_roundtrip() {
+        assert_eq!(StageBackdropMode::ALL.len(), 8);
+        assert_eq!(StageBackdropMode::from_id("monet"), StageBackdropMode::Latent);
         assert_eq!(StageBackdropMode::CinemaBokeh.id(), "cinema-bokeh");
         assert_eq!(StageBackdropMode::LiquidChrome.id(), "liquid-chrome");
         for mode in StageBackdropMode::ALL {
             assert_eq!(StageBackdropMode::from_id(mode.id()), mode);
             assert!(!mode.name_zh().is_empty());
         }
-        let poster = bake_monet_poster(
-            None,
-            [0x224466, 0x885544, 0xd4a860],
-            [0x224466, 0x885544, 0xd4a860, 0x445577, 0x112233, 0xaabbcc],
-            false,
-            64,
-            36,
-        );
-        assert_eq!(poster.len(), 64 * 36 * 4);
-        assert!(poster.chunks_exact(4).all(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn portable_stage_uses_gradient_when_cinematic_shaders_are_unavailable() {
+        for mode in StageBackdropMode::ALL {
+            assert_eq!(mode.for_renderer(true), mode);
+            let portable = mode.for_renderer(false);
+            if matches!(mode, StageBackdropMode::CinemaBokeh | StageBackdropMode::LiquidChrome) {
+                assert_eq!(portable, StageBackdropMode::Gradient);
+            } else {
+                assert_eq!(portable, mode);
+            }
+            assert_eq!(portable.for_renderer(false), portable);
+        }
     }
 
     #[test]
@@ -1208,5 +1741,15 @@ mod tests {
         assert_eq!(mix_vec4(a, b, 1.0), b);
         let mid = mix_vec4(a, b, 0.5);
         assert!((mid[0] - 0.5).abs() < 1e-6 && (mid[1] - 0.5).abs() < 1e-6 && (mid[2] - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn downsample_rgba_for_blur_preserves_aspect_and_opacity() {
+        let src = vec![120u8; 1280 * 720 * 4];
+        let (bw, bh, out) = downsample_rgba_for_blur(&src, 1280, 720, BLUR_FEED_MAX_W);
+        assert_eq!(bw, BLUR_FEED_MAX_W);
+        assert_eq!(bh, 270);
+        assert_eq!(out.len(), (bw * bh * 4) as usize);
+        assert!(out.chunks_exact(4).all(|p| p == [120, 120, 120, 255]));
     }
 }

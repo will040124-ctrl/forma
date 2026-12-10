@@ -9,9 +9,10 @@ use forma_motion::{MotionPreset, MotionValue};
 use forma_theme::{ControlMetrics, ControlPalette};
 use gpui::{
     Bounds, Context, DispatchPhase, Div, ElementId, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Role, Stateful, Window, canvas, div, fill, point, prelude::*,
+    MouseMoveEvent, MouseUpEvent, Role, Stateful, Window, canvas, div, point, prelude::*,
     px, rgb, rgba, size,
 };
+use crate::support::{cap_finish, well_finish};
 
 pub fn timeline_value_at(x: f32, width: f32, duration: f32) -> f32 {
     if !x.is_finite() || !width.is_finite() || width <= 0.0 || duration <= 0.0 {
@@ -93,6 +94,8 @@ impl<V: 'static> MediaScrubber<V> {
             }
         });
         let focus = self.focus.clone();
+        let hovered = Rc::new(Cell::new(false));
+        let paint_hovered = hovered.clone();
         let scrub = div().id(self.id).w_full().min_w_0().h(px(24.0)).relative()
             .role(Role::Slider).aria_label("播放进度")
             .aria_value(format!("{playing_position:.0} / {duration:.0} 秒"))
@@ -101,10 +104,19 @@ impl<V: 'static> MediaScrubber<V> {
             .border_color(rgba(0x00000000))
             .focus_visible(move |s| s.border_color(rgb(palette.focus_ring)))
             .when(duration > 0.0, |s| s.cursor_pointer())
-            .when(motion.is_some(), |s| s.on_hover(cx.listener(|_, _: &bool, _, cx| cx.notify())))
+            .when(motion.is_some(), |s| {
+                s.on_hover(cx.listener(move |_, &is_hovered: &bool, _, cx| {
+                    hovered.set(is_hovered);
+                    cx.notify();
+                }))
+            })
             .child(canvas(move |_, window, cx| {
                 motion.map(|_| window.use_keyed_state(visual_id, cx, |_, _| {
-                    (MotionValue::new(4.0, MotionPreset::Focus), Instant::now())
+                    (
+                        MotionValue::new(0.0, MotionPreset::Natural).with_bounded_spring(),
+                        MotionValue::new(0.0, MotionPreset::Snappy).with_bounded_spring(),
+                        Option::<Instant>::None,
+                    )
                 }))
             }, move |bounds, visual, window, cx| {
                 if duration > 0.0 {
@@ -120,40 +132,107 @@ impl<V: 'static> MediaScrubber<V> {
                 let center = bounds.origin.y + bounds.size.height / 2.0;
                 paint_rail.set((f32::from(left), width));
                 if width == 0.0 { return; }
-                let thickness = if let Some(visual) = visual {
-                    let engaged = duration > 0.0 && (active || bounds.contains(&window.mouse_position()));
-                    visual.update(cx, |(spring, previous), _| {
+                let (engage, press) = if let Some(visual) = visual {
+                    let engaged = duration > 0.0
+                        && (active || paint_hovered.get() || bounds.contains(&window.mouse_position()));
+                    let reduced = motion.unwrap_or(false);
+                    visual.update(cx, |(eng_spring, press_spring, previous), _| {
                         let now = Instant::now();
-                        spring.set_reduced(motion.unwrap_or(false));
-                        spring.retarget(if engaged { 7.0 } else { 4.0 });
-                        spring.step(now.duration_since(*previous).as_secs_f32().clamp(1.0 / 240.0, 0.05));
-                        *previous = now;
-                        if !spring.is_settled() {
+                        eng_spring.set_reduced(reduced);
+                        press_spring.set_reduced(reduced);
+                        eng_spring.retarget(if engaged { 1.0 } else { 0.0 });
+                        press_spring.retarget(if active { 1.0 } else { 0.0 });
+                        let dt = match *previous {
+                            Some(prev) => {
+                                let raw = now.duration_since(prev).as_secs_f32();
+                                if raw > 0.032 { 1.0 / 120.0 } else { raw.clamp(1.0 / 240.0, 1.0 / 45.0) }
+                            }
+                            None => 1.0 / 120.0,
+                        };
+                        let moving = eng_spring.step(dt) | press_spring.step(dt);
+                        if moving {
+                            *previous = Some(now);
                             window.request_animation_frame();
+                        } else {
+                            *previous = None;
                         }
-                        spring.value()
+                        (eng_spring.value().clamp(0.0, 1.0), press_spring.value().clamp(0.0, 1.0))
                     })
-                } else { 4.0 };
-                let corners = px(thickness / 2.0);
-                let rail_bounds = Bounds { origin: point(left, center - corners), size: size(px(width), px(thickness)) };
-                let rail_color = if motion.is_some() { rgba(palette.elevation().well_bg) } else { rgba((palette.text_muted << 8) | 0x52) };
-                window.paint_quad(fill(rail_bounds, rail_color).corner_radii(corners));
+                } else {
+                    (0.0, if active { 1.0 } else { 0.0 })
+                };
+                let thickness = 4.0 + 3.5 * engage;
+                let half_t = px(thickness * 0.5);
+                let rail_bounds = Bounds {
+                    origin: point(left, center - half_t),
+                    size: size(px(width), px(thickness)),
+                };
+                let rail_color = if motion.is_some() {
+                    let well = rgba(palette.elevation().well_bg);
+                    let well_h = rgba(palette.elevation().well_hover);
+                    gpui::Rgba {
+                        r: well.r + (well_h.r - well.r) * engage,
+                        g: well.g + (well_h.g - well.g) * engage,
+                        b: well.b + (well_h.b - well.b) * engage,
+                        a: well.a + (well_h.a - well.a) * engage,
+                    }
+                } else {
+                    rgba((palette.text_muted << 8) | 0x52)
+                };
+                if let Some(rail) = crate::slider::smooth_capsule_path(rail_bounds) {
+                    window.paint_path(rail, well_finish(rail_color, false));
+                }
                 if duration <= 0.0 { return; }
                 let progress = width * ratio;
                 if progress > 0.0 {
-                    let fill_bounds = Bounds { size: size(px(progress), px(thickness)), ..rail_bounds };
-                    window.paint_quad(fill(fill_bounds, rgb(palette.accent)).corner_radii(corners));
+                    let fill_bounds = Bounds {
+                        size: size(px(progress.max(thickness).min(width)), px(thickness)),
+                        ..rail_bounds
+                    };
+                    if let Some(fill_path) = crate::slider::smooth_capsule_path(fill_bounds) {
+                        window.paint_path(fill_path, cap_finish(rgb(palette.accent), 0.0));
+                    }
                 }
                 let x = left + px(progress);
-                let radius = if motion.is_some() { 6.0 + (thickness - 4.0) / 2.0 } else if active { 6.5 } else { 4.5 };
-                let dot = Bounds { origin: point(x - px(radius), center - px(radius)), size: size(px(radius * 2.0), px(radius * 2.0)) };
+                let pos = point(x, center);
+                let radius = if motion.is_some() {
+                    5.75 + 2.25 * engage + 0.85 * press
+                } else if active {
+                    6.5
+                } else {
+                    4.5
+                };
+                if motion.is_some() && (engage > 0.01 || press > 0.01) {
+                    let halo_r = radius + 3.0 * engage + 1.6 * press;
+                    let halo_bounds = Bounds {
+                        origin: pos - point(px(halo_r), px(halo_r)),
+                        size: size(px(halo_r * 2.0), px(halo_r * 2.0)),
+                    };
+                    if let Some(halo) = crate::slider::smooth_capsule_path(halo_bounds) {
+                        window.paint_path(
+                            halo,
+                            rgb(palette.accent).opacity((0.075 * engage + 0.045 * press).clamp(0.0, 0.12)),
+                        );
+                    }
+                }
+                let dot = Bounds {
+                    origin: pos - point(px(radius), px(radius)),
+                    size: size(px(radius * 2.0), px(radius * 2.0)),
+                };
                 if motion.is_some() {
                     window.paint_drop_shadows(dot, gpui::Corners::all(px(radius)), &shadow);
                 }
-                let (thumb, border) = if motion.is_some() { (rgb(0xffffff), rgba(palette.elevation().cap_border)) }
-                    else { (rgb(palette.accent), rgb(palette.on_accent)) };
-                window.paint_quad(fill(dot, thumb).corner_radii(px(radius))
-                    .border_widths(px(1.0)).border_color(border));
+                let (thumb, border) = if motion.is_some() {
+                    (rgb(0xf2f4f7), rgba(palette.elevation().cap_border))
+                } else {
+                    (rgb(palette.accent), rgb(palette.on_accent))
+                };
+                if let Some(knob) = crate::slider::smooth_capsule_path(dot) {
+                    window.paint_path(knob, cap_finish(thumb, press));
+                }
+                if let Some(rim) = crate::slider::smooth_circle_ring_path(pos, (radius - 0.5).max(0.5), 1.0) {
+                    window.paint_path(rim, border);
+                }
             }).absolute().inset_0());
         if duration <= 0.0 { return scrub; }
 

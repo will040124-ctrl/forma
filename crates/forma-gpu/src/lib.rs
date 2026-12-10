@@ -21,7 +21,7 @@ pub use backdrop::{
     CinemaBokehUniforms, FlutedGlassUniforms, GpuBackdrop, LatentUniforms, LiquidChromeUniforms,
 };
 pub use kawase::BlurredBackdrop;
-pub use nebbia::{NebbiaCover, NebbiaMode, NebbiaSettings};
+pub use nebbia::{NebbiaCover, NebbiaDrop, NebbiaMode, NebbiaSettings, NebbiaWipe};
 
 #[cfg(windows)]
 pub use d3d11::GpuAether;

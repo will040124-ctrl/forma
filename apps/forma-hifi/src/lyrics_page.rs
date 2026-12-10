@@ -11,7 +11,6 @@ use gpui::{AnyElement, FontWeight, HighlightStyle, StyledText, TextRun, WrappedL
 pub enum LyricStyle {
     #[default]
     Scroll,
-    Monet,
     Classic,
     Partita,
     Tilt,
@@ -19,12 +18,14 @@ pub enum LyricStyle {
     Still,
     Editorial,
     NeonEcho,
+    Claddagh3D,
+    Depth3D,
+    Nebbia,
 }
 
 impl LyricStyle {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Scroll,
-        Self::Monet,
         Self::Classic,
         Self::Partita,
         Self::Tilt,
@@ -32,16 +33,76 @@ impl LyricStyle {
         Self::Still,
         Self::Editorial,
         Self::NeonEcho,
+        Self::Claddagh3D,
+        Self::Depth3D,
+        Self::Nebbia,
+    ];
+
+    /// Unified 1-to-1 curated stage scenes: each lyric engine is paired with
+    /// its signature atmospheric backdrop and lighting treatment.
+    pub const CURATED: [Self; 7] = [
+        Self::Scroll,
+        Self::Nebbia,
+        Self::Claddagh3D,
+        Self::Depth3D,
+        Self::Editorial,
+        Self::NeonEcho,
+        Self::Cadenza,
     ];
 
     pub fn is_scrolling(self) -> bool {
-        matches!(self, Self::Scroll | Self::Monet)
+        matches!(self, Self::Scroll)
+    }
+
+    /// True for full-canvas scenes where a floating side cover would intrude.
+    pub fn hides_side_cover(self) -> bool {
+        matches!(
+            self,
+            Self::Nebbia | Self::Claddagh3D | Self::Depth3D
+        )
+    }
+
+    /// Canonical 1-to-1 companion backdrop paired with this lyric scene.
+    pub fn paired_backdrop(self) -> crate::lyric_backdrop::StageBackdropMode {
+        use crate::lyric_backdrop::StageBackdropMode;
+        match self {
+            Self::Scroll | Self::Classic | Self::Partita => StageBackdropMode::Latent,
+            Self::Nebbia => StageBackdropMode::NebbiaNight,
+            Self::Claddagh3D => StageBackdropMode::LiquidChrome,
+            Self::Depth3D => StageBackdropMode::CinemaBokeh,
+            Self::Editorial => StageBackdropMode::FlutedGlass,
+            Self::NeonEcho | Self::Tilt => StageBackdropMode::LatentDither,
+            Self::Cadenza | Self::Still => StageBackdropMode::Gradient,
+        }
+    }
+
+    /// Unified scene label pairing the lyric engine with its signature backdrop.
+    pub fn scene_label_zh(self) -> &'static str {
+        match self {
+            Self::Scroll => "经典流光 · 隐现流体",
+            Self::Nebbia => "雾笺雨窗 · 逐笔手写",
+            Self::Claddagh3D => "3D 环幕星轨 · 液态铬光",
+            Self::Depth3D => "3D 空间纵深 · 光廊",
+            Self::Editorial => "黑胶典藏杂志 · 长虹玻璃",
+            Self::NeonEcho => "柔光重影 · 暗房抖动",
+            Self::Cadenza => "心象诗笺 · 极简渐变",
+            Self::Classic => "流光 · 隐现流体",
+            Self::Partita => "云阶 · 隐现流体",
+            Self::Tilt => "倾诉 · 暗房抖动",
+            Self::Still => "留白 · 极简渐变",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        if id == "monet" {
+            return Self::Scroll;
+        }
+        Self::ALL.into_iter().find(|style| style.id() == id).unwrap_or_default()
     }
 
     pub fn id(self) -> &'static str {
         match self {
             Self::Scroll => "scroll",
-            Self::Monet => "monet",
             Self::Classic => "classic",
             Self::Partita => "partita",
             Self::Tilt => "tilt",
@@ -49,20 +110,25 @@ impl LyricStyle {
             Self::Still => "still",
             Self::Editorial => "editorial",
             Self::NeonEcho => "neon-echo",
+            Self::Claddagh3D => "claddagh-3d",
+            Self::Depth3D => "depth-3d",
+            Self::Nebbia => "nebbia",
         }
     }
 
     pub fn name_zh(self) -> &'static str {
         match self {
             Self::Scroll => "经典滚动",
-            Self::Monet => "莫奈",
             Self::Classic => "流光",
             Self::Partita => "云阶",
             Self::Tilt => "倾诉",
             Self::Cadenza => "心象",
             Self::Still => "留白",
-            Self::Editorial => "杂志大字报",
+            Self::Editorial => "黑胶典藏杂志",
             Self::NeonEcho => "柔光重影",
+            Self::Claddagh3D => "3D 环幕星轨",
+            Self::Depth3D => "3D 空间纵深",
+            Self::Nebbia => "雾笺手写",
         }
     }
 }
@@ -332,7 +398,6 @@ impl LyricStage {
         if !display.style.is_scrolling() && !display.reduced {
             return self.render_folia(palette, width, height, time, active, display, seek);
         }
-        let is_monet = display.style == LyricStyle::Monet;
         let mut cache = self.active_motion.borrow_mut();
         let cached = &mut cache[0];
         if let Some(index) = active.filter(|_| display.word_reveal) {
@@ -351,14 +416,14 @@ impl LyricStage {
             })
             .clamp(0.0, lines.len().saturating_sub(1) as f32);
         let visible = (scroll.floor() as usize).min(lines.len().saturating_sub(1));
-        let font = (width * if is_monet { 0.078 } else { 0.072 })
-            .clamp(19.0, if is_monet { 44.0 } else { 40.0 });
-        let line_height = font * if is_monet { 1.18 } else { 1.13 };
+        let font = (width * 0.072)
+            .clamp(19.0, 40.0);
+        let line_height = font * 1.13;
         let subtitle_font = (font * 0.43).clamp(11.0, 17.0);
         let subtitle_height = subtitle_font * 1.2;
-        let row_gap = (font * if is_monet { 0.70 } else { 0.58 })
-            .clamp(11.0, if is_monet { 28.0 } else { 23.0 });
-        let origin = (height * if is_monet { 0.38 } else { 0.36 } - font * 0.45).max(10.0);
+        let row_gap = (font * 0.58)
+            .clamp(11.0, 23.0);
+        let origin = (height * 0.36 - font * 0.45).max(10.0);
         let mut stage = div().relative().size_full().overflow_hidden();
 
         let first = visible.saturating_sub(4);
@@ -407,7 +472,6 @@ impl LyricStage {
                 * ((height - row_top - row_height * 0.45) / fade_distance).clamp(0.0, 1.0);
             let opacity = depth_opacity
                 * if active.is_none() { 0.72 } else { 1.0 }
-                * if is_monet && distance > 0.55 { 0.76 } else { 1.0 }
                 * edge_opacity;
             if opacity <= 0.0 {
                 continue;
@@ -472,21 +536,11 @@ impl LyricStage {
                     .bg(rgb(palette.accent))
                     .opacity(focus_mix * (0.60 + 0.40 * display.audio_energy.1))
             });
-            let monet_halo = (is_monet && focus_mix > 0.15 && (line.is_chorus || display.audio_energy.1 > 0.08)).then(|| {
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(12.0))
-                    .bg(gpui::Hsla::from(rgb(palette.accent)).opacity(
-                        focus_mix * (if line.is_chorus { 0.08 } else { 0.03 } + display.audio_energy.1 * 0.06),
-                    ))
-            });
             stage = stage.child(
                 div().id(gpui::ElementId::named_usize("lyric", index))
                     .cursor_pointer()
-                    .rounded(px(if is_monet { 12.0 } else { 8.0 }))
-                    .px(px(if is_monet { 18.0 } else { 10.0 }))
-                    .py(px(if is_monet { 4.0 } else { 0.0 }))
+                    .rounded(px(8.0))
+                    .px(px(10.0))
                     .hover(move |s| s.bg(hover_tint))
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
@@ -501,7 +555,6 @@ impl LyricStage {
                     .flex_col()
                     .gap(px(6.0))
                     .min_w_0()
-                    .children(monet_halo)
                     .children(accent_bar)
                     .child(
                         div()
@@ -754,6 +807,92 @@ impl LyricStage {
             && let Some(harmony) = active_harmony(&self.lyrics.lines, active, time)
         {
             stage = stage.child(render_harmony_pill(harmony, time, palette));
+        }
+        if display.style == LyricStyle::Nebbia {
+            let active_line = active.and_then(|i| self.lyrics.lines.get(i));
+            let next_start = active.and_then(|i| self.lyrics.lines.get(i + 1).map(|l| l.start));
+            let caption_text = active_line.map(|l| l.text.clone());
+            let trans_text = active_line
+                .and_then(|l| l.translation.as_ref().filter(|_| display.translation).cloned());
+            let rom_text = active_line
+                .and_then(|l| l.romanization.as_ref().filter(|_| display.romanization).cloned());
+            let has_whisper = caption_text.is_some() || trans_text.is_some() || rom_text.is_some();
+            return stage
+                .when(has_whisper, |s| {
+                    let ink: gpui::Hsla = rgb(palette.text).into();
+                    s.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom(px((height * 0.04).clamp(6.0, 26.0)))
+                            .flex()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .max_w(px((width * 0.72).clamp(220.0, 520.0)))
+                                    .px(px(16.0))
+                                    .py(px(7.0))
+                                    .rounded(px(18.0))
+                                    .bg(gpui::rgba(0x16222844))
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .gap(px(2.0))
+                                    .when_some(caption_text, |col, txt| {
+                                        col.child(
+                                            div()
+                                                .text_center()
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(ink.opacity(0.68))
+                                                .child(txt),
+                                        )
+                                    })
+                                    .when_some(trans_text, |col, tr| {
+                                        col.child(
+                                            div()
+                                                .text_center()
+                                                .text_size(px(11.0))
+                                                .text_color(ink.opacity(0.56))
+                                                .child(tr),
+                                        )
+                                    })
+                                    .when_some(rom_text, |col, rom| {
+                                        col.child(
+                                            div()
+                                                .text_center()
+                                                .text_size(px(10.0))
+                                                .text_color(ink.opacity(0.46))
+                                                .child(rom),
+                                        )
+                                    }),
+                            ),
+                    )
+                })
+                .when_some(next_start, |s, ns| {
+                    let seek_next = seek.clone();
+                    s.child(
+                        div()
+                            .id("nebbia-next-hit")
+                            .absolute()
+                            .inset_0()
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                seek_next(ns, window, cx);
+                            }),
+                    )
+                })
+                .into_any_element();
+        }
+        if display.style == LyricStyle::Claddagh3D && !self.lyrics.lines.is_empty() {
+            let index = active.unwrap_or(0);
+            return self.render_claddagh_3d(stage, palette, width, height, time, index, display, seek);
+        }
+        if display.style == LyricStyle::Depth3D && !self.lyrics.lines.is_empty() {
+            let index = active.unwrap_or(0);
+            return self.render_depth_3d(stage, palette, width, height, time, index, display, seek);
         }
         let Some(index) = active else { return stage.into_any_element(); };
         let mut cache = self.active_motion.borrow_mut();
@@ -1014,134 +1153,269 @@ impl LyricStage {
                 continue;
             }
             if style == LyricStyle::Editorial {
-                let base_font = (width * 0.072 * chorus_scale).clamp(21.0, 48.0);
-                motion.ensure_rows((width / base_font * 0.72).max(4.0));
+                let base_font = (width * 0.068 * chorus_scale).clamp(21.0, 44.0);
+                motion.ensure_rows((width / base_font * 0.68).max(4.0));
                 let (layout, featured_row) = motion
                     .rows_cache
                     .as_ref()
                     .map(|(_, rows, featured)| (rows.as_slice(), *featured))
                     .unwrap();
                 let ed_font = base_font
-                    .min((height * 0.56 / layout.len().max(1) as f32 / 1.48).max(16.0));
+                    .min((height * 0.50 / layout.len().max(1) as f32 / 1.48).max(16.0));
                 let line_dur = (line.end - line.start).max(0.25);
                 let line_prog = ((word_time - line.start) / line_dur).clamp(0.0, 1.0) as f32;
                 let total_secs = line.start.max(0.0).floor() as u64;
-                let stamp = format!(
-                    "{:02} / {:02}  ·  {:02}:{:02}",
-                    key + 1,
-                    self.lyrics.lines.len().max(1),
-                    total_secs / 60,
-                    total_secs % 60
-                );
+                let folio_no = format!("{:02}", key + 1);
+                let total_no = format!("{:02}", self.lyrics.lines.len().max(1));
+                let clock_txt = format!("{:02}:{:02}", total_secs / 60, total_secs % 60);
+                let bass = if display.reduced { 0.0 } else { display.audio_energy.0 };
+                let vocal = if display.reduced { 0.0 } else { display.audio_energy.1 };
                 let accent_hsla: gpui::Hsla = rgb(palette.accent).into();
                 let ink_hsla: gpui::Hsla = rgb(palette.text).into();
                 let muted_hsla: gpui::Hsla = rgb(palette.text_muted).into();
+                let on_accent_hsla: gpui::Hsla = rgb(palette.on_accent).into();
 
-                let mut masthead = div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
+                let spread_w = (width * 0.90).clamp(260.0, 860.0);
+                let watermark_size = (height * 0.44).clamp(96.0, 210.0);
+                let watermark_scale = 1.0 + bass * 0.035;
+                let watermark = div()
+                    .absolute()
+                    .left(px(-14.0))
+                    .top(px(-watermark_size * 0.22))
+                    .w(px(watermark_size * 1.45))
+                    .h(px(watermark_size * 1.15))
                     .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(muted_hsla.opacity(0.85))
-                            .child(stamp),
-                    );
-                if line.is_chorus {
-                    masthead = masthead.child(
-                        div()
-                            .px(px(6.0))
-                            .py(px(1.5))
-                            .rounded(px(4.0))
-                            .bg(accent_hsla.opacity(0.18))
-                            .text_size(px(10.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(accent_hsla)
-                            .child("CHORUS"),
-                    );
-                }
-                let rule_w = (width * 0.84).clamp(160.0, 680.0);
-                let progress_rule = div()
-                    .w(px(rule_w))
-                    .h(px(2.0))
-                    .rounded(px(1.0))
-                    .bg(muted_hsla.opacity(0.22))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .h_full()
-                            .w(px((rule_w * line_prog).max(2.0)))
-                            .bg(accent_hsla.opacity(0.92)),
+                        floating_word(
+                            folio_no.clone().into(),
+                            watermark_size,
+                            accent_hsla.blend(ink_hsla.opacity(0.45)).opacity(0.075 + vocal * 0.025),
+                            watermark_scale,
+                            (-2.5f32).to_radians(),
+                            0.0,
+                            0.0,
+                            -0.16,
+                            &self.word_cache,
+                        )
+                        .size_full(),
                     );
 
-                let mut body = div()
+                // Double-ruled print masthead bar with live accent sweep needle.
+                let masthead = div()
                     .w_full()
                     .flex()
                     .flex_col()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .font_family("Consolas")
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(muted_hsla.opacity(0.92))
+                                    .child(format!("FORMA EDITION  ·  SIDE A  ·  NO.{folio_no}/{total_no}")),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .font_family("Consolas")
+                                            .text_size(px(10.5))
+                                            .text_color(muted_hsla.opacity(0.86))
+                                            .child(clock_txt),
+                                    )
+                                    .child(if line.is_chorus {
+                                        div()
+                                            .px(px(8.0))
+                                            .py(px(2.0))
+                                            .rounded(px(3.0))
+                                            .bg(accent_hsla)
+                                            .font_family("Consolas")
+                                            .text_size(px(9.5))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(on_accent_hsla)
+                                            .child("CHORUS")
+                                    } else {
+                                        div()
+                                            .px(px(7.0))
+                                            .py(px(1.5))
+                                            .rounded(px(3.0))
+                                            .border_1()
+                                            .border_color(ink_hsla.opacity(0.24))
+                                            .font_family("Consolas")
+                                            .text_size(px(9.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(muted_hsla.opacity(0.90))
+                                            .child("VERSE")
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.5))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(1.5))
+                                    .bg(ink_hsla.opacity(0.22))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(gpui::relative(line_prog.max(0.015)))
+                                            .bg(accent_hsla),
+                                    ),
+                            )
+                            .child(div().w_full().h(px(0.5)).bg(ink_hsla.opacity(0.12))),
+                    );
+
+                // Asymmetric hero body with left vertical timeline spine & opening quote mark.
+                let hero_row_idx = featured_row.unwrap_or(0);
+                let mut stanza = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
                     .items_start()
-                    .gap(px((ed_font * 0.18).clamp(4.0, 12.0)));
+                    .gap(px((ed_font * 0.24).clamp(6.0, 16.0)));
+
                 for (row, range) in layout.iter().enumerate() {
                     let words = &motion.words[range.clone()];
-                    let is_hero = featured_row == Some(row) || (layout.len() == 1 && line.is_chorus);
-                    let row_font = ed_font * if is_hero { 1.32 } else { 0.88 };
+                    let is_hero = row == hero_row_idx;
+                    let row_font = ed_font * if is_hero { 1.56 } else { 0.88 };
+                    let indent = if is_hero {
+                        0.0
+                    } else {
+                        ((row as f32) * 18.0).min(42.0)
+                    };
                     let mut band = div()
                         .w_full()
+                        .pl(px(indent))
                         .flex()
                         .flex_wrap()
                         .items_baseline()
-                        .gap_x(px((ed_font * 0.14).clamp(3.0, 10.0)))
-                        .gap_y(px(4.0))
-                        .line_height(px(row_font * 1.14))
-                        .font_weight(if is_hero || line.is_chorus {
-                            FontWeight::BOLD
+                        .gap_x(px((ed_font * 0.16).clamp(4.0, 11.0)))
+                        .gap_y(px(5.0))
+                        .line_height(px(row_font * 1.12))
+                        .font_weight(if is_hero {
+                            FontWeight::EXTRA_BOLD
                         } else {
-                            FontWeight::SEMIBOLD
+                            FontWeight::MEDIUM
                         });
                     for word in words {
                         let dur = (word.end - word.start).max(0.06);
                         let p = ((word_time - word.start) / dur).clamp(0.0, 1.0) as f32;
-                        let active_now = display.word_reveal && word_time >= word.start && word_time <= word.end;
+                        let active_now =
+                            display.word_reveal && word_time >= word.start && word_time <= word.end;
+                        let sung_past = !display.word_reveal || word_time > word.end;
                         let kick = if !display.reduced && active_now {
-                            -(std::f32::consts::PI * p).sin() * 3.5
+                            -(std::f32::consts::PI * p).sin() * if is_hero { 5.0 } else { 2.8 }
                         } else {
                             0.0
                         };
                         let col = if !display.word_reveal {
-                            if is_hero { ink_hsla } else { ink_hsla.opacity(0.90) }
+                            if is_hero { ink_hsla } else { ink_hsla.opacity(0.84) }
                         } else if word_time < word.start {
-                            ink_hsla.opacity(0.32)
+                            ink_hsla.opacity(if is_hero { 0.28 } else { 0.34 })
                         } else if word_time <= word.end {
-                            let mix = (0.35 + 0.65 * p).min(1.0);
-                            ink_hsla.blend(accent_hsla.opacity(if is_hero { 0.55 * mix } else { 0.35 * mix }))
+                            let mix = (0.38 + 0.62 * p).min(1.0);
+                            ink_hsla.blend(accent_hsla.opacity(if is_hero { 0.68 * mix } else { 0.36 * mix }))
                         } else {
-                            ink_hsla.opacity(if is_hero { 0.98 } else { 0.88 })
+                            ink_hsla.opacity(if is_hero { 0.98 } else { 0.84 })
                         };
-                        band = band.child(
-                            div()
-                                .relative()
-                                .top(px(kick))
-                                .text_size(px(row_font))
-                                .when(is_hero && line.is_chorus, |w| w.italic())
-                                .text_color(col)
-                                .child(word.text.clone()),
-                        );
+                        let underline_op = if is_hero && display.word_reveal {
+                            if active_now {
+                                0.85 * p
+                            } else if sung_past {
+                                0.36
+                            } else {
+                                0.0
+                            }
+                        } else {
+                            0.0
+                        };
+                        let mut word_el = div()
+                            .relative()
+                            .top(px(kick))
+                            .pb(px(if is_hero { 3.0 } else { 0.0 }))
+                            .text_size(px(row_font))
+                            .when(is_hero && line.is_chorus, |w| w.italic())
+                            .text_color(col)
+                            .child(word.text.clone());
+                        if underline_op > 0.02 {
+                            word_el = word_el.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .bottom_0()
+                                    .h(px(2.0))
+                                    .rounded(px(1.0))
+                                    .bg(accent_hsla.opacity(underline_op)),
+                            );
+                        }
+                        band = band.child(word_el);
                     }
-                    body = body.child(band);
+                    stanza = stanza.child(band);
                 }
 
-                let mut col_stack = div()
-                    .w_full()
-                    .max_w(px((width * 0.90).clamp(220.0, 760.0)))
+                let spine = div()
+                    .w(px(22.0))
+                    .flex_none()
+                    .self_stretch()
                     .flex()
                     .flex_col()
-                    .items_start()
-                    .gap(px(12.0))
-                    .child(masthead)
-                    .child(progress_rule)
-                    .child(body);
+                    .items_center()
+                    .pt(px(4.0))
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .font_family("Georgia")
+                            .text_size(px((ed_font * 1.1).clamp(24.0, 44.0)))
+                            .line_height(px((ed_font * 0.82).clamp(18.0, 32.0)))
+                            .text_color(accent_hsla.opacity(0.82))
+                            .child("“"),
+                    )
+                    .child(
+                        div()
+                            .w(px(2.0))
+                            .flex_1()
+                            .min_h(px(26.0))
+                            .rounded(px(1.0))
+                            .bg(ink_hsla.opacity(0.14))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(gpui::relative(line_prog.clamp(0.08, 1.0)))
+                                    .bg(accent_hsla.opacity(0.88)),
+                            ),
+                    );
 
+                let middle_spread = div()
+                    .w_full()
+                    .py(px(8.0))
+                    .flex()
+                    .items_stretch()
+                    .gap(px(14.0))
+                    .child(spine)
+                    .child(stanza);
+
+                // Bottom editorial colophon: left translation footnote + right upcoming line whisper.
                 let subs: Vec<String> = [
                     line.translation.as_ref().filter(|_| display.translation),
                     line.romanization.as_ref().filter(|_| display.romanization),
@@ -1150,40 +1424,136 @@ impl LyricStage {
                 .flatten()
                 .cloned()
                 .collect();
+                let next_preview = self
+                    .lyrics
+                    .lines
+                    .get(key + 1)
+                    .map(|l| l.text.trim().to_string())
+                    .filter(|s| !s.is_empty());
+
+                let mut colophon_row = div()
+                    .w_full()
+                    .pt(px(10.0))
+                    .border_t_1()
+                    .border_color(ink_hsla.opacity(0.14))
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(18.0));
+
                 if !subs.is_empty() {
                     let mut foot = div()
-                        .w_full()
-                        .pl(px(12.0))
-                        .border_l_2()
-                        .border_color(accent_hsla.opacity(0.48))
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(3.0));
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .font_family("Consolas")
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(accent_hsla.opacity(0.82))
+                                .child("TRANSLATION"),
+                        );
                     for sub in subs {
                         foot = foot.child(
                             div()
                                 .text_size(px(13.5))
-                                .text_color(muted_hsla.opacity(0.92))
+                                .line_height(px(19.0))
+                                .text_color(muted_hsla.opacity(0.94))
                                 .child(sub),
                         );
                     }
-                    col_stack = col_stack.child(foot);
-                }
-                if !self.background_text[key].is_empty() {
-                    col_stack = col_stack.child(
+                    colophon_row = colophon_row.child(foot);
+                } else {
+                    colophon_row = colophon_row.child(
                         div()
-                            .text_size(px(12.0))
-                            .text_color(muted_hsla.opacity(0.76))
-                            .child(self.background_text[key].clone()),
+                            .flex_1()
+                            .font_family("Consolas")
+                            .text_size(px(9.5))
+                            .text_color(muted_hsla.opacity(0.62))
+                            .child(if self.background_text[key].is_empty() {
+                                gpui::SharedString::from("HI-RES LINER NOTES")
+                            } else {
+                                self.background_text[key].clone()
+                            }),
                     );
                 }
+
+                if let Some(next_txt) = next_preview {
+                    colophon_row = colophon_row.child(
+                        div()
+                            .w(px((spread_w * 0.36).clamp(110.0, 270.0)))
+                            .flex_none()
+                            .pl(px(10.0))
+                            .border_l_1()
+                            .border_color(ink_hsla.opacity(0.14))
+                            .flex()
+                            .flex_col()
+                            .items_end()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .font_family("Consolas")
+                                    .text_size(px(9.0))
+                                    .text_color(muted_hsla.opacity(0.72))
+                                    .child("NEXT  ▸"),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_right()
+                                    .truncate()
+                                    .text_size(px(12.0))
+                                    .text_color(muted_hsla.opacity(0.74))
+                                    .child(next_txt),
+                            ),
+                    );
+                }
+
+                let spread = div()
+                    .relative()
+                    .w(px(spread_w))
+                    .max_w_full()
+                    .p(px(18.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(watermark)
+                    // Delicate print registration corner marks (top-left & bottom-right)
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .w(px(12.0))
+                            .h(px(12.0))
+                            .border_t_1()
+                            .border_l_1()
+                            .border_color(accent_hsla.opacity(0.42)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .right_0()
+                            .bottom_0()
+                            .w(px(12.0))
+                            .h(px(12.0))
+                            .border_b_1()
+                            .border_r_1()
+                            .border_color(accent_hsla.opacity(0.42)),
+                    )
+                    .child(masthead)
+                    .child(middle_spread)
+                    .child(colophon_row);
 
                 let start = line.start;
                 let seek_line = seek.clone();
                 let card = if leaving {
-                    col_stack.into_any_element()
+                    spread.into_any_element()
                 } else {
-                    col_stack
+                    spread
                         .id(gpui::ElementId::named_usize("lyric", key))
                         .cursor_pointer()
                         .on_click(move |_, window, cx| {
@@ -1192,22 +1562,30 @@ impl LyricStage {
                         })
                         .into_any_element()
                 };
-                let slide = if display.reduced {
+                let slide_y = if display.reduced {
                     0.0
                 } else if leaving {
-                    -transition * 20.0
+                    -transition * 18.0
                 } else {
-                    (1.0 - transition) * 22.0
+                    (1.0 - transition) * 20.0
+                };
+                let slide_x = if display.reduced {
+                    0.0
+                } else if leaving {
+                    -transition * 12.0
+                } else {
+                    (1.0 - transition) * 14.0
                 };
                 stage = stage.child(
                     div()
                         .absolute()
                         .size_full()
-                        .px(px(24.0))
+                        .px(px(20.0))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .top(px(slide))
+                        .left(px(slide_x))
+                        .top(px(slide_y))
                         .opacity(alpha * tail)
                         .child(card),
                 );
@@ -1379,11 +1757,13 @@ impl LyricStage {
                 LyricStyle::Partita => 0.49,
                 LyricStyle::Tilt => 0.66,
                 LyricStyle::Scroll
-                | LyricStyle::Monet
                 | LyricStyle::Cadenza
                 | LyricStyle::Still
                 | LyricStyle::Editorial
-                | LyricStyle::NeonEcho => unreachable!(),
+                | LyricStyle::NeonEcho
+                | LyricStyle::Claddagh3D
+                | LyricStyle::Depth3D
+                | LyricStyle::Nebbia => unreachable!(),
             };
             motion.ensure_rows(row_limit);
             let motion = &*motion;
@@ -1407,11 +1787,13 @@ impl LyricStage {
                         LyricStyle::Partita => ease((word_time - (from - 0.42).max(line.start + stagger).min(from)) / motion.enter),
                         LyricStyle::Tilt => ease((word_time - (from - 0.28).max(line.start)) / (motion.enter * 1.24)),
                         LyricStyle::Scroll
-                        | LyricStyle::Monet
                         | LyricStyle::Cadenza
                         | LyricStyle::Still
                         | LyricStyle::Editorial
-                        | LyricStyle::NeonEcho => unreachable!(),
+                        | LyricStyle::NeonEcho
+                        | LyricStyle::Claddagh3D
+                        | LyricStyle::Depth3D
+                        | LyricStyle::Nebbia => unreachable!(),
                     }
                 };
                 let featured = style == LyricStyle::Tilt && featured_row == Some(row);
@@ -1609,21 +1991,1105 @@ impl LyricStage {
                 LyricStyle::Partita => ((width * 0.045).clamp(10.0, 34.0), 5.0),
                 LyricStyle::Tilt => ((width * 0.025).clamp(5.0, 18.0), (height * 0.055).clamp(8.0, 22.0)),
                 LyricStyle::Scroll
-                | LyricStyle::Monet
                 | LyricStyle::Cadenza
                 | LyricStyle::Still
                 | LyricStyle::Editorial
-                | LyricStyle::NeonEcho => unreachable!(),
+                | LyricStyle::NeonEcho
+                | LyricStyle::Claddagh3D
+                | LyricStyle::Depth3D
+                | LyricStyle::Nebbia => unreachable!(),
             };
             let offset = if leaving { -transition } else { 1.0 - transition };
             let breath = if leaving { 0.0 } else { line_breathing(time, display.audio_energy.0) };
-            stage = stage.child(div().absolute().size_full().px(px(12.0)).flex().items_center()
-                .left(px(dx * offset)).top(px(dy * offset + breath))
-                .opacity(alpha * tail).child(rows));
+                stage = stage.child(div().absolute().size_full().px(px(12.0)).flex().items_center()
+                    .left(px(dx * offset)).top(px(dy * offset + breath))
+                    .opacity(alpha * tail).child(rows));
+            }
+            stage.into_any_element()
         }
-        stage.into_any_element()
+
+        /// Folia `Claddagh`-inspired 3D tilted orbital ellipse lyric engine.
+        fn render_claddagh_3d(
+            &self,
+            stage: gpui::Div,
+            palette: ControlPalette,
+            width: f32,
+            height: f32,
+            time: f64,
+            center: usize,
+            display: LyricDisplay,
+            seek: impl Fn(f64, &mut gpui::Window, &mut gpui::App) + Clone + 'static,
+        ) -> AnyElement {
+            let lines = &self.lyrics.lines;
+            let rx = (width * 0.41).clamp(130.0, 420.0);
+            // Quantize to 4px steps so live window resizes reuse cached 3D glyph atlas pages.
+            let font_px = ((width * 0.064).clamp(21.0, 46.0) / 4.0).round() * 4.0;
+            let bass = if display.reduced { 0.0 } else { display.audio_energy.0 };
+            let vocal = if display.reduced { 0.0 } else { display.audio_energy.1 };
+            let tilt_deg = -11.5 + if display.reduced { 0.0 } else { (time as f32 * 0.42).sin() * 1.6 };
+            let ring = claddagh_ring_angle(lines, center, time);
+
+            let first = center.saturating_sub(1);
+            let last = (center + 1).min(lines.len().saturating_sub(1));
+
+            let placed_lines: Vec<(usize, Vec<CladdaghGlyphItem>, f64, f64)> = (first..=last)
+                .map(|li| {
+                    let items = place_claddagh_line(&lines[li], font_px, rx);
+                    let end = lines
+                        .get(li + 1)
+                        .map(|n| (n.start - 0.34).max(lines[li].end))
+                        .unwrap_or(lines[li].end + 6.0);
+                    let sung = claddagh_sung_offset(&items, time, end);
+                    let prog = claddagh_line_progress(&items, time, end);
+                    (li, items, sung, prog)
+                })
+                .collect();
+
+            let (active_sung, active_prog) = placed_lines
+                .iter()
+                .find(|(li, _, _, _)| *li == center)
+                .map(|(_, _, s, p)| (*s, *p))
+                .unwrap_or((0.0, 0.0));
+
+            let mut draw_glyphs: Vec<CladdaghDrawGlyph> = Vec::new();
+            for (li, items, own_sung, _) in &placed_lines {
+                let li = *li;
+                let line = &lines[li];
+                let line_diff = (ring - li as f64 * std::f64::consts::PI).abs() / std::f64::consts::PI;
+                let follow = if li > center {
+                    1.0
+                } else {
+                    line_diff.clamp(0.0, 1.0)
+                };
+                let back_orbit =
+                    std::f64::consts::PI * 0.24 * (1.0 - (1.0 - active_prog).powf(1.35));
+                let word_offset = if li < center {
+                    *own_sung
+                } else {
+                    own_sung + (active_sung * 0.28 + back_orbit) * follow
+                };
+                let upcoming = if li > center {
+                    ((time - (line.start - 0.38)) / 0.38).clamp(0.0, 1.0) as f32
+                } else {
+                    1.0
+                };
+                for (gi, item) in items.iter().enumerate() {
+                    if item.text.trim().is_empty() {
+                        continue;
+                    }
+                    let pose = project_claddagh_glyph(
+                        item,
+                        gi,
+                        li,
+                        center,
+                        ring,
+                        word_offset,
+                        rx,
+                        tilt_deg,
+                        bass,
+                        line.is_chorus,
+                        upcoming,
+                        font_px,
+                    );
+                    if pose.opacity <= 0.015 || pose.scale <= 0.05 {
+                        continue;
+                    }
+                    let dur = (item.end - item.start).max(0.04);
+                    let p = ((time - item.start) / dur).clamp(0.0, 1.0) as f32;
+                    let sung = if !display.word_reveal {
+                        if li == center { 0.85 } else { 0.0 }
+                    } else if time < item.start {
+                        0.0
+                    } else {
+                        ease(f64::from(p))
+                    };
+                    let flash = if display.word_reveal && p > 0.0 && p < 0.42 {
+                        (1.0 - p / 0.42).powi(2) * (0.55 + vocal * 0.35)
+                    } else {
+                        0.0
+                    };
+                    draw_glyphs.push(CladdaghDrawGlyph {
+                        text: item.text.clone().into(),
+                        pose,
+                        sung,
+                        flash,
+                        is_chorus: line.is_chorus,
+                    });
+                }
+            }
+            // Painter's algorithm: paint far back-arc glyphs first, crisp front focus last.
+            draw_glyphs.sort_by(|a, b| a.pose.depth.total_cmp(&b.pose.depth));
+
+            let ink_base: gpui::Hsla = rgb(palette.text).into();
+            let accent_hsla: gpui::Hsla = rgb(palette.accent).into();
+            let cache = self.word_cache.clone();
+
+            let ring_canvas = gpui::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, cx| {
+                    use gpui::{PathBuilder, Radians, TextAlign, TransformationMatrix, point, size};
+                    let dpi = window.scale_factor();
+                    let cx0 = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+                    let cy0 = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.48;
+                    let tilt = -tilt_deg.to_radians();
+                    let (cos_t, sin_t) = (tilt.cos(), tilt.sin());
+
+                    // 1. Delicate 3D tilted orbital ellipse axis ring (back arc subtle, front arc luminous).
+                    let build_arc = |start_a: f32, end_a: f32, steps: usize, stroke_w: f32| {
+                        let mut b = PathBuilder::stroke(px(stroke_w));
+                        for s in 0..=steps {
+                            let a = start_a + (end_a - start_a) * (s as f32 / steps as f32);
+                            let raw_x = a.sin() * rx * 1.02;
+                            let raw_y = a.cos() * rx * 0.21;
+                            let px_x = cx0 + raw_x * cos_t - raw_y * sin_t;
+                            let px_y = cy0 + raw_x * sin_t + raw_y * cos_t;
+                            let pt = point(px(px_x), px(px_y));
+                            if s == 0 {
+                                b.move_to(pt);
+                            } else {
+                                b.line_to(pt);
+                            }
+                        }
+                        b.build().ok()
+                    };
+                    if let Some(back_arc) =
+                        build_arc(std::f32::consts::FRAC_PI_2, std::f32::consts::PI * 1.5, 40, 1.0)
+                    {
+                        window.paint_path(back_arc, ink_base.opacity(0.08));
+                    }
+                    let front_arc = build_arc(
+                        -std::f32::consts::FRAC_PI_2,
+                        std::f32::consts::FRAC_PI_2,
+                        40,
+                        1.35,
+                    );
+                    let mut front_arc_drawn = false;
+
+                    // 2. Paint depth-sorted 3D orbital graphemes with 1.5x supersampling,
+                    //    horizontal foreshortening, tangent rotation, and optical DOF.
+                    let mut style = window.text_style();
+                    style.font_weight = FontWeight::BOLD;
+                    let raster_px = (font_px * 1.5).min(72.0);
+                    let inv_ss = font_px / raster_px;
+                    let line_h = px(raster_px * 1.18);
+                    let wrap_px = raster_px * 4.0;
+                    for g in &draw_glyphs {
+                        if !front_arc_drawn && g.pose.depth >= 0.5 {
+                            front_arc_drawn = true;
+                            if let Some(arc) = front_arc.clone() {
+                                window.paint_path(arc, accent_hsla.opacity(0.24 + vocal * 0.14));
+                            }
+                        }
+                        let run = style.to_run(g.text.len());
+                        let key = WordShapeKey {
+                            text: g.text.clone(),
+                            face: run.font.clone(),
+                            font_bits: raster_px.to_bits(),
+                            width_bits: wrap_px.to_bits(),
+                        };
+                        let shaped = {
+                            let mut c = cache.borrow_mut();
+                            if let Some(hit) = c.get(&key) {
+                                hit.clone()
+                            } else {
+                                let s = Arc::new(
+                                    window
+                                        .text_system()
+                                        .shape_text(
+                                            g.text.clone(),
+                                            px(raster_px),
+                                            &[run],
+                                            Some(px(wrap_px)),
+                                            None,
+                                        )
+                                        .unwrap_or_default(),
+                                );
+                                if c.len() >= 512 {
+                                    c.clear();
+                                }
+                                c.insert(key, s.clone());
+                                s
+                            }
+                        };
+                        let Some(first_line) = shaped.first() else {
+                            continue;
+                        };
+                        let glyph_sz = first_line.size(line_h);
+                        let gx = cx0 + g.pose.x;
+                        let gy = cy0 + g.pose.y;
+                        let cos_mag = (2.0 * g.pose.depth - 1.0).abs().clamp(0.0, 1.0);
+                        let sx = g.pose.scale * (0.30 + 0.70 * cos_mag.powf(0.75)) * inv_ss;
+                        let sy = g.pose.scale * inv_ss;
+                        let shear = -g.pose.curve_sin * (1.0 - g.pose.depth) * 0.16;
+                        let mut mat = TransformationMatrix::unit()
+                            .translate(point(px(gx), px(gy)).scale(dpi))
+                            .rotate(Radians(g.pose.rotation.to_radians()))
+                            .scale(size(sx, sy));
+                        if shear.abs() > 1e-3 {
+                            mat = mat.compose(TransformationMatrix {
+                                rotation_scale: [[1.0, shear], [0.0, 1.0]],
+                                translation: [0.0, 0.0],
+                            });
+                        }
+                        mat = mat.translate(
+                            point(-glyph_sz.width * 0.5, -glyph_sz.height * 0.5).scale(dpi),
+                        );
+
+                        let col = ink_base
+                            .blend(accent_hsla.opacity((g.sung * 0.85 + g.flash * 0.5).min(1.0)))
+                            .opacity((g.pose.opacity * (0.68 + 0.32 * g.sung)).clamp(0.0, 1.0));
+
+                        window.with_sprite_transform(mat, |window| {
+                            // Subtle depth drop shadow on front arc for studio legibility
+                            if g.pose.depth > 0.55 {
+                                let sh_off = px(raster_px * 0.045);
+                                let sh_col = gpui::Hsla {
+                                    h: 0.0,
+                                    s: 0.0,
+                                    l: 0.0,
+                                    a: (0.28 * g.pose.depth * g.pose.opacity).clamp(0.0, 0.34),
+                                };
+                                let _ = first_line.paint_colored(
+                                    point(px(0.0), sh_off),
+                                    line_h,
+                                    TextAlign::Left,
+                                    None,
+                                    sh_col,
+                                    window,
+                                    cx,
+                                );
+                            }
+                            // Front attack bloom glow
+                            let glow = (g.pose.focus * (0.55 + g.flash + if g.is_chorus { 0.35 } else { 0.0 }))
+                                .clamp(0.0, 1.4);
+                            if glow > 0.25 && g.sung > 0.05 {
+                                let glow_col = accent_hsla.opacity((glow * 0.18 * g.pose.opacity).min(0.36));
+                                let r = px(raster_px * 0.055);
+                                for (ox, oy) in [(-r, px(0.0)), (r, px(0.0)), (px(0.0), -r), (px(0.0), r)] {
+                                    let _ = first_line.paint_colored(
+                                        point(ox, oy),
+                                        line_h,
+                                        TextAlign::Left,
+                                        None,
+                                        glow_col,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }
+                            // Back-arc shallow depth-of-field optical soften
+                            if g.pose.depth < 0.46 {
+                                let blur_r = px((1.0 - g.pose.depth) * raster_px * 0.05);
+                                let soft = col.opacity(0.42);
+                                for (ox, oy) in [(-blur_r, px(0.0)), (blur_r, px(0.0))] {
+                                    let _ = first_line.paint_colored(
+                                        point(ox, oy),
+                                        line_h,
+                                        TextAlign::Left,
+                                        None,
+                                        soft,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }
+                            let _ = first_line.paint_colored(
+                                point(px(0.0), px(0.0)),
+                                line_h,
+                                TextAlign::Left,
+                                None,
+                                col,
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                },
+            )
+            .absolute()
+            .inset_0();
+
+            let active_line = &lines[center];
+            let sub_stack = div()
+                .absolute()
+                .left(px(24.0))
+                .right(px(24.0))
+                .bottom(px((height * 0.14).clamp(18.0, 72.0)))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(4.0))
+                .when_some(
+                    active_line.translation.as_ref().filter(|_| display.translation),
+                    |col, tr| {
+                        col.child(
+                            div()
+                                .text_center()
+                                .text_size(px(14.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(palette.text_muted))
+                                .child(tr.clone()),
+                        )
+                    },
+                )
+                .when_some(
+                    active_line.romanization.as_ref().filter(|_| display.romanization),
+                    |col, rom| {
+                        col.child(
+                            div()
+                                .text_center()
+                                .text_size(px(12.0))
+                                .text_color(gpui::Hsla::from(rgb(palette.text_muted)).opacity(0.76))
+                                .child(rom.clone()),
+                        )
+                    },
+                );
+
+            let next_start = lines.get(center + 1).map(|l| l.start);
+            stage
+                .child(ring_canvas)
+                .child(sub_stack)
+                .when_some(next_start, |s, ns| {
+                    let seek_next = seek.clone();
+                    s.child(
+                        div()
+                            .id("claddagh-next-hit")
+                            .absolute()
+                            .inset_0()
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                seek_next(ns, window, cx);
+                            }),
+                    )
+                })
+                .into_any_element()
+        }
+
+        /// Folia `Lumière`-inspired 3D Z-axis perspective stage with depth-of-field
+        /// corridor and drifting 3D sheared echo fragments.
+        fn render_depth_3d(
+            &self,
+            stage: gpui::Div,
+            palette: ControlPalette,
+            width: f32,
+            height: f32,
+            time: f64,
+            center: usize,
+            display: LyricDisplay,
+            seek: impl Fn(f64, &mut gpui::Window, &mut gpui::App) + Clone + 'static,
+        ) -> AnyElement {
+            let lines = &self.lyrics.lines;
+            let cam_line = if display.reduced {
+                center as f32
+            } else {
+                line_scroll(lines, center, time)
+            };
+            let bass = if display.reduced { 0.0 } else { display.audio_energy.0 };
+            let vocal = if display.reduced { 0.0 } else { display.audio_energy.1 };
+            let base_font = ((width * 0.068).clamp(22.0, 48.0) / 4.0).round() * 4.0;
+            let ink_base: gpui::Hsla = rgb(palette.text).into();
+            let accent_hsla: gpui::Hsla = rgb(palette.accent).into();
+            let muted_hsla: gpui::Hsla = rgb(palette.text_muted).into();
+
+            // 1. Collect drifting 3D background echo fragments from recently sung words (Lumière-inspired).
+            let mut echoes: Vec<DepthEchoFragment> = Vec::new();
+            let echo_first = center.saturating_sub(2);
+            for li in echo_first..=center {
+                for (wi, (ws, _we, wtxt)) in lines[li].words.iter().enumerate() {
+                    let age = (time - *ws) as f32;
+                    if age < 0.0 || age > 4.6 || wtxt.trim().is_empty() {
+                        continue;
+                    }
+                    let seed = (li as f32 * 13.37 + wi as f32 * 5.71).sin();
+                    let seed2 = (li as f32 * 7.19 + wi as f32 * 11.43).cos();
+                    let life_t = age / 4.6;
+                    let fade = ease(f64::from((age / 0.55).min(1.0)))
+                        * (1.0 - ease(f64::from(((age - 2.2) / 2.4).clamp(0.0, 1.0))));
+                    let alpha = (fade * (0.11 + vocal * 0.06)).clamp(0.0, 0.18);
+                    if alpha <= 0.004 {
+                        continue;
+                    }
+                    echoes.push(DepthEchoFragment {
+                        text: wtxt.clone().into(),
+                        nx: 0.5 + seed * (0.18 + life_t * 0.34),
+                        ny: 0.46 + seed2 * (0.12 + life_t * 0.28) - life_t * 0.08,
+                        scale: 1.35 + life_t * 0.85 + bass * 0.08,
+                        rotation: (seed * 16.0 + life_t * seed2 * 12.0).to_radians(),
+                        shear: seed2 * 0.18,
+                        alpha,
+                    });
+                }
+            }
+
+            // 2. Collect visible 3D corridor lines sorted far-to-near (largest z first).
+            let first = center.saturating_sub(2);
+            let last = (center + 3).min(lines.len().saturating_sub(1));
+            let mut planes: Vec<DepthLinePlane> = Vec::new();
+            let sway_rad = if display.reduced { 0.0 } else { (time as f32 * 0.55).sin() * 0.032 };
+            let sway_x = if display.reduced { 0.0 } else { (time as f32 * 0.42).cos() * 14.0 };
+            for li in first..=last {
+                let delta = li as f32 - cam_line;
+                let proj = project_depth_plane(delta);
+                if proj.opacity <= 0.015 {
+                    continue;
+                }
+                let line = &lines[li];
+                let progress = if !display.word_reveal {
+                    if li <= center { 1.0 } else { 0.0 }
+                } else if time < line.start {
+                    0.0
+                } else {
+                    ((time - line.start) / (line.end - line.start).max(0.15)).clamp(0.0, 1.0) as f32
+                };
+                planes.push(DepthLinePlane {
+                    index: li,
+                    text: line.text.clone().into(),
+                    translation: line
+                        .translation
+                        .as_ref()
+                        .filter(|_| display.translation && li == center)
+                        .cloned()
+                        .map(Into::into),
+                    proj,
+                    progress,
+                    is_chorus: line.is_chorus,
+                });
+            }
+            planes.sort_by(|a, b| b.proj.z.total_cmp(&a.proj.z));
+
+            let cache = self.word_cache.clone();
+            let depth_canvas = gpui::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, cx| {
+                    use gpui::{Radians, TextAlign, TransformationMatrix, point, size};
+                    let dpi = window.scale_factor();
+                    let bx = f32::from(bounds.origin.x);
+                    let by = f32::from(bounds.origin.y);
+                    let bw = f32::from(bounds.size.width).max(1.0);
+                    let bh = f32::from(bounds.size.height).max(1.0);
+                    let cx0 = bx + bw * 0.5;
+                    let cy0 = by + bh * 0.47;
+
+                    // Subtle focal-plane optical reticle ticks on left & right stage margins.
+                    let tick_w = 18.0 + vocal * 10.0;
+                    let tick_col = accent_hsla.opacity(0.28 + vocal * 0.20);
+                    window.paint_quad(gpui::fill(
+                        gpui::Bounds::new(point(px(bx + 18.0), px(cy0 - 0.6)), size(px(tick_w), px(1.2))),
+                        tick_col,
+                    ));
+                    window.paint_quad(gpui::fill(
+                        gpui::Bounds::new(point(px(bx + bw - 18.0 - tick_w), px(cy0 - 0.6)), size(px(tick_w), px(1.2))),
+                        tick_col,
+                    ));
+
+                    let mut style = window.text_style();
+                    style.font_weight = FontWeight::BOLD;
+                    let wrap_w = (bw * 0.84).max(200.0);
+
+                    // Paint 1.5x-supersampled drifting 3D echo fragments behind the corridor.
+                    let echo_font = base_font * 0.90;
+                    let echo_raster = (echo_font * 1.5).min(68.0);
+                    let echo_inv_ss = echo_font / echo_raster;
+                    let echo_wrap = wrap_w / echo_inv_ss;
+                    let echo_lh = px(echo_raster * 1.15);
+                    for e in &echoes {
+                        let run = style.to_run(e.text.len());
+                        let key = WordShapeKey {
+                            text: e.text.clone(),
+                            face: run.font.clone(),
+                            font_bits: echo_raster.to_bits(),
+                            width_bits: echo_wrap.to_bits(),
+                        };
+                        let shaped = {
+                            let mut c = cache.borrow_mut();
+                            if let Some(hit) = c.get(&key) {
+                                hit.clone()
+                            } else {
+                                let s = Arc::new(
+                                    window
+                                        .text_system()
+                                        .shape_text(
+                                            e.text.clone(),
+                                            px(echo_raster),
+                                            &[run],
+                                            Some(px(echo_wrap)),
+                                            None,
+                                        )
+                                        .unwrap_or_default(),
+                                );
+                                if c.len() >= 512 { c.clear(); }
+                                c.insert(key, s.clone());
+                                s
+                            }
+                        };
+                        let Some(first_line) = shaped.first() else { continue; };
+                        let sz = first_line.size(echo_lh);
+                        let ex = bx + bw * e.nx;
+                        let ey = by + bh * e.ny;
+                        let es = e.scale * echo_inv_ss;
+                        let mat = TransformationMatrix::unit()
+                            .translate(point(px(ex), px(ey)).scale(dpi))
+                            .rotate(Radians(e.rotation))
+                            .scale(size(es, es))
+                            .compose(TransformationMatrix {
+                                rotation_scale: [[1.0, e.shear], [0.0, 1.0]],
+                                translation: [0.0, 0.0],
+                            })
+                            .translate(point(-sz.width * 0.5, -sz.height * 0.5).scale(dpi));
+                        let col = accent_hsla.blend(ink_base.opacity(0.35)).opacity(e.alpha);
+                        window.with_sprite_transform(mat, |window| {
+                            let _ = first_line.paint_colored(
+                                point(px(0.0), px(0.0)),
+                                echo_lh,
+                                TextAlign::Left,
+                                None,
+                                col,
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+
+                    // Paint 1.5x-supersampled Z-corridor lyric planes far -> near.
+                    let raster_font = (base_font * 1.5).min(72.0);
+                    let inv_ss = base_font / raster_font;
+                    let raster_wrap = wrap_w / inv_ss;
+                    let lh = px(raster_font * 1.22);
+                    for plane in &planes {
+                        let run = style.to_run(plane.text.len());
+                        let key = WordShapeKey {
+                            text: plane.text.clone(),
+                            face: run.font.clone(),
+                            font_bits: raster_font.to_bits(),
+                            width_bits: raster_wrap.to_bits(),
+                        };
+                        let shaped = {
+                            let mut c = cache.borrow_mut();
+                            if let Some(hit) = c.get(&key) {
+                                hit.clone()
+                            } else {
+                                let s = Arc::new(
+                                    window
+                                        .text_system()
+                                        .shape_text(
+                                            plane.text.clone(),
+                                            px(raster_font),
+                                            &[run],
+                                            Some(px(raster_wrap)),
+                                            None,
+                                        )
+                                        .unwrap_or_default(),
+                                );
+                                if c.len() >= 512 { c.clear(); }
+                                c.insert(key, s.clone());
+                                s
+                            }
+                        };
+                        let total_h: f32 = shaped
+                            .iter()
+                            .map(|l| f32::from(l.size(lh).height))
+                            .sum();
+                        let max_w: f32 = shaped
+                            .iter()
+                            .map(|l| f32::from(l.size(lh).width))
+                            .fold(0.0_f32, f32::max);
+                        let chorus_boost = if plane.is_chorus && plane.proj.focus > 0.4 {
+                            1.0 + 0.06 * plane.proj.focus + bass * 0.035
+                        } else {
+                            1.0
+                        };
+                        let px_x = cx0 + sway_x * (1.0 - plane.proj.focus) * plane.proj.persp;
+                        let px_y = cy0 + plane.proj.y_norm * bh;
+                        let sx = plane.proj.persp * chorus_boost * inv_ss;
+                        let sy = plane.proj.persp * plane.proj.pitch_squash * chorus_boost * inv_ss;
+                        let shear = plane.proj.shear + sway_rad * (1.0 - plane.proj.focus);
+                        let rot = sway_rad * 0.65 * plane.proj.z.clamp(-1.0, 1.5);
+                        let mat = TransformationMatrix::unit()
+                            .translate(point(px(px_x), px(px_y)).scale(dpi))
+                            .rotate(Radians(rot))
+                            .scale(size(sx, sy))
+                            .compose(TransformationMatrix {
+                                rotation_scale: [[1.0, shear], [0.0, 1.0]],
+                                translation: [0.0, 0.0],
+                            })
+                            .translate(point(px(-max_w * 0.5), px(-total_h * 0.5)).scale(dpi));
+
+                        let lit_mix = (plane.proj.focus * (0.28 + 0.62 * plane.progress + vocal * 0.25))
+                            .clamp(0.0, 0.92);
+                        let col = ink_base
+                            .blend(accent_hsla.opacity(lit_mix))
+                            .opacity(plane.proj.opacity);
+
+                        window.with_sprite_transform(mat, |window| {
+                            // Optical depth-of-field blur halo for non-focal planes
+                            if plane.proj.blur > 0.3 {
+                                let r = px(plane.proj.blur * 1.15 / inv_ss);
+                                let halo = col.opacity(0.34);
+                                for (ox, oy) in [(-r, px(0.0)), (r, px(0.0)), (px(0.0), -r), (px(0.0), r)] {
+                                    let mut y = oy;
+                                    for l in shaped.iter() {
+                                        let lw = f32::from(l.size(lh).width);
+                                        let _ = l.paint_colored(
+                                            point(px((max_w - lw) * 0.5) + ox, y),
+                                            lh,
+                                            TextAlign::Left,
+                                            None,
+                                            halo,
+                                            window,
+                                            cx,
+                                        );
+                                        y += l.size(lh).height;
+                                    }
+                                }
+                            } else if plane.proj.focus > 0.55 {
+                                // Subtle shadow + luminous cinema aura on active focal plane
+                                let sh_y = px(raster_font * 0.045);
+                                let sh_col = gpui::Hsla {
+                                    h: 0.0,
+                                    s: 0.0,
+                                    l: 0.0,
+                                    a: (0.30 * plane.proj.focus).clamp(0.0, 0.34),
+                                };
+                                let mut y = sh_y;
+                                for l in shaped.iter() {
+                                    let lw = f32::from(l.size(lh).width);
+                                    let _ = l.paint_colored(
+                                        point(px((max_w - lw) * 0.5), y),
+                                        lh,
+                                        TextAlign::Left,
+                                        None,
+                                        sh_col,
+                                        window,
+                                        cx,
+                                    );
+                                    y += l.size(lh).height;
+                                }
+                                let r = px(raster_font * 0.04);
+                                let glow = accent_hsla.opacity((0.16 + vocal * 0.14) * plane.proj.focus);
+                                for (ox, oy) in [(-r, px(0.0)), (r, px(0.0)), (px(0.0), -r), (px(0.0), r)] {
+                                    let mut y = oy;
+                                    for l in shaped.iter() {
+                                        let lw = f32::from(l.size(lh).width);
+                                        let _ = l.paint_colored(
+                                            point(px((max_w - lw) * 0.5) + ox, y),
+                                            lh,
+                                            TextAlign::Left,
+                                            None,
+                                            glow,
+                                            window,
+                                            cx,
+                                        );
+                                        y += l.size(lh).height;
+                                    }
+                                }
+                            }
+                            let mut y = px(0.0);
+                            for l in shaped.iter() {
+                                let lw = f32::from(l.size(lh).width);
+                                let _ = l.paint_colored(
+                                    point(px((max_w - lw) * 0.5), y),
+                                    lh,
+                                    TextAlign::Left,
+                                    None,
+                                    col,
+                                    window,
+                                    cx,
+                                );
+                                y += l.size(lh).height;
+                            }
+                        });
+
+                        if let Some(tr) = &plane.translation {
+                            let tr_font = 14.5_f32;
+                            let tr_lh = px(tr_font * 1.25);
+                            let mut tr_style = window.text_style();
+                            tr_style.font_weight = FontWeight::MEDIUM;
+                            let tr_run = tr_style.to_run(tr.len());
+                            let tr_key = WordShapeKey {
+                                text: tr.clone(),
+                                face: tr_run.font.clone(),
+                                font_bits: tr_font.to_bits(),
+                                width_bits: wrap_w.to_bits(),
+                            };
+                            let tr_shaped = {
+                                let mut c = cache.borrow_mut();
+                                if let Some(hit) = c.get(&tr_key) {
+                                    hit.clone()
+                                } else {
+                                    let s = Arc::new(
+                                        window
+                                            .text_system()
+                                            .shape_text(
+                                                tr.clone(),
+                                                px(tr_font),
+                                                &[tr_run],
+                                                Some(px(wrap_w)),
+                                                None,
+                                            )
+                                            .unwrap_or_default(),
+                                    );
+                                    if c.len() >= 512 {
+                                        c.clear();
+                                    }
+                                    c.insert(tr_key, s.clone());
+                                    s
+                                }
+                            };
+                            let tr_y = px_y + total_h * sy * 0.5 + 14.0;
+                            let mut cur_y = px(tr_y);
+                            let tr_col = muted_hsla.opacity(plane.proj.opacity * 0.92);
+                            for l in tr_shaped.iter() {
+                                let lw = f32::from(l.size(tr_lh).width);
+                                let _ = l.paint_colored(
+                                    point(px(cx0 - lw * 0.5), cur_y),
+                                    tr_lh,
+                                    TextAlign::Center,
+                                    None,
+                                    tr_col,
+                                    window,
+                                    cx,
+                                );
+                                cur_y += l.size(tr_lh).height;
+                            }
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0();
+
+            // Invisible click bands for quick prev/next line seeking inside 3D corridor.
+            let prev_start = center.checked_sub(1).and_then(|i| lines.get(i)).map(|l| l.start);
+            let next_start = lines.get(center + 1).map(|l| l.start);
+            stage
+                .child(depth_canvas)
+                .when_some(prev_start, |s, ps| {
+                    let seek_prev = seek.clone();
+                    s.child(
+                        div()
+                            .id("depth3d-prev-hit")
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top_0()
+                            .h(px((height * 0.28).max(40.0)))
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                seek_prev(ps, window, cx);
+                            }),
+                    )
+                })
+                .when_some(next_start, |s, ns| {
+                    let seek_next = seek.clone();
+                    s.child(
+                        div()
+                            .id("depth3d-next-hit")
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px((height * 0.28).max(40.0)))
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                seek_next(ns, window, cx);
+                            }),
+                    )
+                })
+                .into_any_element()
+        }
     }
-}
+
+    /* ─────────── 3D projection helpers (Folia Claddagh + Depth3D) ─────────── */
+
+    #[derive(Clone, Debug)]
+    struct CladdaghGlyphItem {
+        text: String,
+        start: f64,
+        end: f64,
+        nominal: f64,
+        arc_scale: f64,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct CladdaghPose {
+        x: f32,
+        y: f32,
+        depth: f32,
+        opacity: f32,
+        scale: f32,
+        rotation: f32,
+        focus: f32,
+        curve_sin: f32,
+    }
+
+    struct CladdaghDrawGlyph {
+        text: gpui::SharedString,
+        pose: CladdaghPose,
+        sung: f32,
+        flash: f32,
+        is_chorus: bool,
+    }
+
+    fn claddagh_spring(start: f64, target: f64, dt: f64) -> f64 {
+        if dt <= 0.0 || !dt.is_finite() {
+            return start;
+        }
+        const K: f64 = 55.0 / 0.9;
+        const C: f64 = 14.0 / 0.9;
+        let x0 = start - target;
+        let disc = C * C - 4.0 * K;
+        if disc < 0.0 {
+            let alpha = C * 0.5;
+            let omega = (-disc).sqrt() * 0.5;
+            let decay = (-alpha * dt).exp();
+            target + decay * (x0 * (omega * dt).cos() + (alpha * x0 / omega) * (omega * dt).sin())
+        } else {
+            let root = disc.sqrt();
+            let r1 = (-C + root) * 0.5;
+            let r2 = (-C - root) * 0.5;
+            let c1 = (-r2 * x0) / (r1 - r2).max(1e-6);
+            let c2 = x0 - c1;
+            target + c1 * (r1 * dt).exp() + c2 * (r2 * dt).exp()
+        }
+    }
+
+    fn claddagh_ring_angle(lines: &[LoadedLine], center: usize, time: f64) -> f64 {
+        let start_fold = center.saturating_sub(8).max(1);
+        let mut angle = (start_fold - 1) as f64 * std::f64::consts::PI;
+        for idx in start_fold..=center {
+            let target = idx as f64 * std::f64::consts::PI;
+            let boundary = lines[idx].start;
+            if lines[idx - 1].start >= boundary {
+                angle = target;
+                continue;
+            }
+            let until = if idx == center {
+                time
+            } else {
+                lines[idx + 1].start
+            };
+            angle = claddagh_spring(angle, target, (until - boundary).max(0.0));
+        }
+        angle
+    }
+
+    fn place_claddagh_line(line: &LoadedLine, font_px: f32, rx: f32) -> Vec<CladdaghGlyphItem> {
+        const MAX_ARC: f64 = 2.35;
+        let timed = folia_core::Line {
+            text: line.text.clone(),
+            start: line.start,
+            end: line.end,
+            words: line
+                .words
+                .iter()
+                .map(|(s, e, t)| folia_core::Word {
+                    start: *s,
+                    end: *e,
+                    text: t.clone(),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let ranges = folia_lyrics::graphemes(&timed.text);
+        let timings = folia_lyrics::grapheme_timeline(&timed);
+        if ranges.is_empty() {
+            return Vec::new();
+        }
+        let mut offsets = Vec::with_capacity(ranges.len() + 1);
+        offsets.push(0.0_f64);
+        for range in &ranges {
+            let g = &timed.text[range.clone()];
+            let adv = if g.chars().all(char::is_whitespace) {
+                f64::from(font_px) * 0.36
+            } else if g.is_ascii() {
+                f64::from(font_px) * 0.64
+            } else {
+                f64::from(font_px) * 1.04
+            };
+            let prev = *offsets.last().unwrap_or(&0.0);
+            offsets.push(prev + adv + f64::from(font_px) * 0.14);
+        }
+        let safe_r = f64::from(rx).max(f64::from(font_px) * 2.2);
+        let total = *offsets.last().unwrap_or(&0.0);
+        let span = total / safe_r;
+        let arc_scale = if span > MAX_ARC { MAX_ARC / span } else { 1.0 };
+        ranges
+            .into_iter()
+            .zip(timings)
+            .enumerate()
+            .map(|(i, (range, timing))| {
+                let mid = (offsets[i] + offsets[i + 1]) * 0.5;
+                let nominal = (mid / safe_r - span * 0.5) * arc_scale;
+                CladdaghGlyphItem {
+                    text: timed.text[range].to_string(),
+                    start: timing.start,
+                    end: timing.end,
+                    nominal,
+                    arc_scale,
+                }
+            })
+            .collect()
+    }
+
+    fn claddagh_sung_offset(items: &[CladdaghGlyphItem], time: f64, render_end: f64) -> f64 {
+        if items.is_empty() {
+            return 0.0;
+        }
+        if time <= items[0].start {
+            return items[0].nominal;
+        }
+        for (i, item) in items.iter().enumerate() {
+            let next_start = items.get(i + 1).map_or(render_end, |n| n.start);
+            let seg_end = item.end.max(next_start).max(item.start + 0.02);
+            if time <= seg_end {
+                let frac = ((time - item.start) / (seg_end - item.start)).clamp(0.0, 1.0);
+                let next_nom = items.get(i + 1).map_or(item.nominal, |n| n.nominal);
+                return item.nominal + (next_nom - item.nominal) * frac;
+            }
+        }
+        items.last().map_or(0.0, |i| i.nominal)
+    }
+
+    fn claddagh_line_progress(items: &[CladdaghGlyphItem], time: f64, render_end: f64) -> f64 {
+        let Some(first) = items.first() else {
+            return 0.0;
+        };
+        let end = render_end.max(first.start + 0.05);
+        ((time - first.start) / (end - first.start)).clamp(0.0, 1.0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn project_claddagh_glyph(
+        item: &CladdaghGlyphItem,
+        index: usize,
+        line_index: usize,
+        center: usize,
+        ring: f64,
+        word_offset: f64,
+        rx: f32,
+        tilt_deg: f32,
+        power: f32,
+        chorus: bool,
+        upcoming: f32,
+        font_px: f32,
+    ) -> CladdaghPose {
+        let line_diff = (ring - line_index as f64 * std::f64::consts::PI).abs() / std::f64::consts::PI;
+        let theta = line_index as f64 * std::f64::consts::PI + item.nominal;
+        let curve = theta - ring - word_offset;
+        let local_cos = curve.cos();
+        let local_sin = curve.sin();
+        let depth = (local_cos + 1.0) * 0.5;
+        let spacing = 0.36 + 0.64 * depth.powf(1.2);
+        let raw_x = local_sin * f64::from(rx) * spacing;
+        let mut raw_y = local_cos * f64::from(rx) * 0.21;
+        if chorus {
+            let stagger = f64::from(font_px) * (0.055 + f64::from(power) * 0.11);
+            raw_y += if index % 2 == 0 { stagger } else { -stagger };
+        }
+        let tilt = -f64::from(tilt_deg).to_radians();
+        let (cos_t, sin_t) = (tilt.cos(), tilt.sin());
+        let x = raw_x * cos_t - raw_y * sin_t;
+        let y = raw_x * sin_t + raw_y * cos_t;
+
+        let tx = local_cos * f64::from(rx);
+        let ty = -local_sin * f64::from(rx) * 0.21;
+        let rot_tx = tx * cos_t - ty * sin_t;
+        let rot_ty = tx * sin_t + ty * cos_t;
+        let mut tangent = rot_ty.atan2(rot_tx).to_degrees();
+        while tangent > 90.0 { tangent -= 180.0; }
+        while tangent < -90.0 { tangent += 180.0; }
+
+        let wrapped_curve = (curve + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+        let active = (1.0 - line_diff).max(0.0);
+        let dist = (wrapped_curve.abs() / 0.56).min(1.0);
+        let focus = active * (1.0 - dist).powf(1.8);
+        let back_attenuation = if depth < 0.48 { 0.28 + 0.72 * (depth / 0.48).powf(1.6) } else { 1.0 };
+        let dist_op = (0.58 + 0.42 * depth.powf(1.6)) * back_attenuation;
+        let mut opacity = (0.24 + 0.76 * depth.powf(1.5) * (0.35 + 0.65 * focus)) * dist_op;
+        opacity *= (1.42 - line_diff).clamp(0.0, 1.0);
+        if line_index < center {
+            opacity *= (1.0 - line_diff).max(0.0);
+        }
+        if line_index > center {
+            opacity *= 0.18 + 0.82 * f64::from(upcoming);
+        }
+        let scale = (0.26 + 0.96 * depth.powf(1.5)) * (1.0 + 0.28 * focus) * item.arc_scale;
+        let rotation = (tangent * (0.4 + 0.6 * depth)).clamp(-38.0, 38.0);
+        CladdaghPose {
+            x: x as f32,
+            y: y as f32,
+            depth: depth as f32,
+            opacity: opacity.clamp(0.0, 1.0) as f32,
+            scale: scale as f32,
+            rotation: rotation as f32,
+            focus: focus as f32,
+            curve_sin: local_sin as f32,
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct DepthPlaneProj {
+        z: f32,
+        persp: f32,
+        y_norm: f32,
+        pitch_squash: f32,
+        shear: f32,
+        opacity: f32,
+        focus: f32,
+        blur: f32,
+    }
+
+    struct DepthLinePlane {
+        index: usize,
+        text: gpui::SharedString,
+        translation: Option<gpui::SharedString>,
+        proj: DepthPlaneProj,
+        progress: f32,
+        is_chorus: bool,
+    }
+
+    struct DepthEchoFragment {
+        text: gpui::SharedString,
+        nx: f32,
+        ny: f32,
+        scale: f32,
+        rotation: f32,
+        shear: f32,
+        alpha: f32,
+    }
+
+    fn project_depth_plane(delta: f32) -> DepthPlaneProj {
+        const FOCAL: f32 = 2.55;
+        let z = if delta >= 0.0 {
+            delta * 0.96
+        } else {
+            delta * 0.72
+        };
+        let persp = (FOCAL / (FOCAL + z).max(0.55)).clamp(0.32, 1.46);
+        let focus = (1.0 - delta.abs().min(1.0)).powi(2);
+        let y_norm = delta * 0.22 * persp;
+        let pitch_squash = (1.0 - delta.abs().min(2.2) * 0.13).clamp(0.62, 1.0);
+        let shear = -delta * 0.038;
+        let opacity = if delta < 0.0 {
+            (1.0 - (-delta / 1.45).powf(1.5)).clamp(0.0, 1.0) * 0.78 + focus * 0.22
+        } else {
+            (1.0 / (1.0 + z * z * 0.65)).clamp(0.0, 1.0)
+        };
+        let blur = (delta.abs() - 0.18).max(0.0) * 2.1;
+        DepthPlaneProj {
+            z,
+            persp,
+            y_norm,
+            pitch_squash,
+            shear,
+            opacity: opacity.clamp(0.0, 1.0),
+            focus,
+            blur,
+        }
+    }
 
 fn semantic_rows(units: &[(Range<usize>, f32)], limit: f32) -> Vec<Range<usize>> {
     let mut rows: Vec<Range<usize>> = Vec::new();
@@ -1695,7 +3161,7 @@ fn floating_word(
             }
             transform = transform.translate(point(-center.x, -center.y).scale(dpi));
             let line_height = px(font * 1.16);
-            window.with_paint_transform(transform, |window| {
+            window.with_sprite_transform(transform, |window| {
                 if glow > 0.1 {
                     let glow_ink = ink.opacity((glow * 0.16).min(0.45));
                     let r = px(font * 0.05);
@@ -2071,27 +3537,80 @@ mod tests {
     }
 
     #[test]
-    fn styles_expose_all_nine_ids() {
-        assert_eq!(LyricStyle::ALL.len(), 9);
+    fn styles_expose_distinct_scenes_and_migrate_legacy_monet() {
+        assert_eq!(LyricStyle::ALL.len(), 11);
         assert_eq!(LyricStyle::Scroll.id(), "scroll");
-        assert_eq!(LyricStyle::Monet.id(), "monet");
         assert_eq!(LyricStyle::Cadenza.id(), "cadenza");
         assert_eq!(LyricStyle::Classic.name_zh(), "流光");
         assert_eq!(LyricStyle::Still.id(), "still");
         assert_eq!(LyricStyle::Still.name_zh(), "留白");
         assert_eq!(LyricStyle::Editorial.id(), "editorial");
-        assert_eq!(LyricStyle::Editorial.name_zh(), "杂志大字报");
+        assert_eq!(LyricStyle::Editorial.name_zh(), "黑胶典藏杂志");
         assert_eq!(LyricStyle::NeonEcho.id(), "neon-echo");
         assert_eq!(LyricStyle::NeonEcho.name_zh(), "柔光重影");
+        assert_eq!(LyricStyle::Claddagh3D.id(), "claddagh-3d");
+        assert_eq!(LyricStyle::Claddagh3D.name_zh(), "3D 环幕星轨");
+        assert_eq!(LyricStyle::Depth3D.id(), "depth-3d");
+        assert_eq!(LyricStyle::Depth3D.name_zh(), "3D 空间纵深");
+        assert_eq!(LyricStyle::Nebbia.id(), "nebbia");
+        assert_eq!(LyricStyle::Nebbia.name_zh(), "雾笺手写");
         assert!(LyricStyle::Scroll.is_scrolling());
-        assert!(LyricStyle::Monet.is_scrolling());
         assert!(!LyricStyle::Cadenza.is_scrolling());
         assert!(!LyricStyle::Editorial.is_scrolling());
         assert!(!LyricStyle::NeonEcho.is_scrolling());
+        assert!(!LyricStyle::Claddagh3D.is_scrolling());
+        assert!(!LyricStyle::Depth3D.is_scrolling());
+        assert!(!LyricStyle::Nebbia.is_scrolling());
         for style in LyricStyle::ALL {
             assert!(!style.id().is_empty());
             assert!(!style.name_zh().is_empty());
+            assert!(!style.scene_label_zh().is_empty());
         }
+        // Curated unified scenes map 1-to-1 to distinct companion backdrops.
+        assert_eq!(LyricStyle::CURATED.len(), 7);
+        assert_eq!(LyricStyle::from_id("monet"), LyricStyle::Scroll);
+        assert!(!LyricStyle::CURATED.iter().any(|style| style.id() == "monet"));
+        let mut paired = std::collections::HashSet::new();
+        for style in LyricStyle::CURATED {
+            assert!(
+                paired.insert(style.paired_backdrop().id()),
+                "curated scene {:?} must pair with a unique backdrop",
+                style
+            );
+        }
+    }
+
+    #[test]
+    fn three_d_lyric_projections_are_monotonic_and_finite() {
+        // Depth3D: deeper positive z lines shrink monotonically and dim cleanly
+        let near = project_depth_plane(0.0);
+        let mid = project_depth_plane(1.0);
+        let far = project_depth_plane(2.0);
+        assert!(near.persp > mid.persp && mid.persp > far.persp);
+        assert!(near.opacity > mid.opacity && mid.opacity > far.opacity);
+        assert!(near.blur < mid.blur && mid.blur < far.blur);
+
+        // Claddagh3D: front glyph has strictly greater depth and scale than back horizon glyph
+        let item_front = CladdaghGlyphItem {
+            text: "星".into(),
+            start: 0.0,
+            end: 1.0,
+            nominal: 0.0,
+            arc_scale: 1.0,
+        };
+        let item_back = CladdaghGlyphItem {
+            text: "轨".into(),
+            start: 0.0,
+            end: 1.0,
+            nominal: std::f64::consts::PI,
+            arc_scale: 1.0,
+        };
+        let p_front = project_claddagh_glyph(&item_front, 0, 0, 0, 0.0, 0.0, 280.0, -11.5, 0.2, false, 1.0, 32.0);
+        let p_back = project_claddagh_glyph(&item_back, 1, 0, 0, 0.0, 0.0, 280.0, -11.5, 0.2, false, 1.0, 32.0);
+        assert!(p_front.x.is_finite() && p_front.y.is_finite());
+        assert!(p_front.depth > p_back.depth);
+        assert!(p_front.scale > p_back.scale);
+        assert!(p_front.opacity > p_back.opacity);
     }
 
     #[test]

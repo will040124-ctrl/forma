@@ -47,12 +47,33 @@ pub struct NebbiaCover<'a> {
 }
 
 pub(crate) const DROP_COUNT: usize = 108;
+/// Maximum dynamic stroke-edge beads & gravity drips merged on top of ambient rain.
+pub const MAX_EXTRA_DROPS: usize = 160;
+pub(crate) const MAX_TOTAL_DROPS: usize = DROP_COUNT + MAX_EXTRA_DROPS;
 
+/// One raindrop, stroke-edge bead, or falling gravity drip on the Nebbia glass.
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-pub(crate) struct Drop {
-    shape: [f32; 4],
-    trail: [f32; 4],
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub struct NebbiaDrop {
+    /// `[x_uv, y_uv, radius_vh, stretch_y]`
+    pub shape: [f32; 4],
+    /// `[trail_start_y, trail_active_age, trail_fade_age, base_x_uv]`
+    pub trail: [f32; 4],
+}
+
+pub(crate) type Drop = NebbiaDrop;
+
+/// Per-frame finger-wiped fog mask & stroke droplets fed into `render_nebbia_wiped`.
+#[derive(Clone, Copy, Debug)]
+pub struct NebbiaWipe<'a> {
+    pub width: u32,
+    pub height: u32,
+    /// R8 mask (`width * height` bytes, 0 = untouched fog, 255 = finger-wiped clear glass).
+    pub mask: &'a [u8],
+    /// Dynamic stroke-edge beads & rolling vertical gravity drips.
+    pub extra_drops: &'a [NebbiaDrop],
+    /// Soft backlit spotlight `[tip_x_uv, tip_y_uv, radius_vh, intensity]`.
+    pub spotlight: [f32; 4],
 }
 
 fn random(index: u32, channel: u32) -> f32 {
@@ -70,13 +91,13 @@ pub(crate) fn droplets(seconds: f32, energy: f32) -> [Drop; DROP_COUNT] {
         let y = random(i, 2);
         let scale = random(i, 3);
         if i < 82 {
-            let jitter = (seconds * 18.4 + i as f32 * 2.1).sin() * energy * 0.0013;
+            let jitter = (seconds * 2.4 + i as f32 * 2.1).sin() * energy * 0.00022;
             return Drop {
                 shape: [
                     x + jitter,
                     y,
-                    0.0035 + 0.0105 * scale.powi(3),
-                    0.88 + scale * 0.20,
+                    0.0019 + 0.0094 * scale.powi(3),
+                    0.85 + random(i, 8) * 0.30,
                 ],
                 trail: [0.0; 4],
             };
@@ -87,10 +108,11 @@ pub(crate) fn droplets(seconds: f32, energy: f32) -> [Drop; DROP_COUNT] {
         let first = ((phase - 1.4) / 2.6).clamp(0.0, 1.0);
         let second = ((phase - 5.2) / 3.0).clamp(0.0, 1.0);
         let start = -0.06 + random(i, 4) * 0.38;
-        let bottom = start + 0.34 * first.powi(2) + 0.80 * second.powi(2);
+        let slide = |p: f32| p * p * (3.0 - 2.0 * p);
+        let bottom = start + 0.34 * slide(first) + 0.80 * slide(second);
         let downhill = (1.4..4.0).contains(&phase) || (5.2..8.2).contains(&phase);
         let exit = (1.0 - (phase - 8.2) * 0.6).clamp(0.0, 1.0);
-        let radius = (0.0085 + 0.0095 * scale) * (0.60 + 0.40 * (phase / 1.4).min(1.0));
+        let radius = (0.0040 + 0.0085 * scale.powi(2)) * (0.60 + 0.40 * (phase / 1.4).min(1.0));
         Drop {
             shape: [
                 x + 0.009 * (bottom * 17.0 + (i - 82) as f32).sin(),

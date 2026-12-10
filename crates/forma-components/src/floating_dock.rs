@@ -1,10 +1,8 @@
-use std::time::Duration;
-
 use forma_gpui::GlassBackdropFrame;
-use forma_material::GlassTier;
+use forma_material::{GlassTier, SurfaceMaterial, SurfaceMaterialConfig};
 use forma_theme::ControlPalette;
 use gpui::{
-    Animation, AnimationExt, AnyElement, Bounds, DefiniteLength, ElementId, Length, Pixels, Role,
+    AnimationExt, AnyElement, Bounds, DefiniteLength, ElementId, Length, Pixels, Role,
     SpringAnimation, SpringConfig, div, prelude::*, px, rgb, rgba,
 };
 
@@ -20,6 +18,7 @@ pub struct FloatingDock {
     tools: AnyElement,
     backdrop: Option<GlassBackdropFrame>,
     stage: Option<Bounds<Pixels>>,
+    material: Option<SurfaceMaterialConfig>,
     collapsed: bool,
     reduced_motion: bool,
     progress: f32,
@@ -39,10 +38,21 @@ impl FloatingDock {
             tools: tools.into_any_element(),
             backdrop: None,
             stage: None,
+            material: None,
             collapsed: false,
             reduced_motion: false,
             progress: 0.0,
         }
+    }
+
+    pub fn material(mut self, material: SurfaceMaterial) -> Self {
+        self.material = Some(SurfaceMaterialConfig::new(material));
+        self
+    }
+
+    pub fn material_config(mut self, config: SurfaceMaterialConfig) -> Self {
+        self.material = Some(config);
+        self
     }
 
     pub fn backdrop(mut self, backdrop: Option<&GlassBackdropFrame>) -> Self {
@@ -83,6 +93,9 @@ impl FloatingDock {
             .animate(false)
             .padding(9.0)
             .backdrop(self.backdrop.as_ref());
+        if let Some(material) = self.material {
+            plate = plate.material_config(material);
+        }
         if let Some(stage) = self.stage {
             plate = plate.stage_bounds(stage);
         }
@@ -160,16 +173,7 @@ impl FloatingDock {
                         .bg(rgb(palette.accent))
                         .w(Length::Definite(DefiniteLength::Fraction(self.progress))),
                 );
-            let line = if self.reduced_motion {
-                line.into_any_element()
-            } else {
-                line.with_animation(
-                    sub_id(&id, "breath"),
-                    Animation::new(Duration::from_secs(3)).repeat(),
-                    |line, phase| line.opacity(0.82 + 0.18 * (phase * std::f32::consts::TAU).cos()),
-                )
-                .into_any_element()
-            };
+            let line = line.opacity(0.88).into_any_element();
             root = root.child(
                 div()
                     .absolute()

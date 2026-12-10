@@ -16,6 +16,13 @@ use ncmdump::Ncmdump;
 pub const MAGIC: &[u8; 8] = b"CTENFDAM";
 
 pub fn is_ncm(path: &Path) -> bool {
+    if !path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("ncm"))
+    {
+        return false;
+    }
     let Ok(mut f) = File::open(path) else { return false };
     let mut head = [0u8; 8];
     f.read_exact(&mut head).is_ok() && &head == MAGIC
@@ -47,7 +54,6 @@ pub fn decode_to(path: &Path, out_dir: &Path) -> Result<PathBuf, String> {
         },
         Err(_) => NcmMeta::default(),
     };
-    let data = ncm.get_data().map_err(|e| format!("{e:?}"))?;
     let ext = if meta.format.is_empty() { "mp3".to_string() } else { meta.format.clone() };
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("decoded");
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
@@ -55,6 +61,7 @@ pub fn decode_to(path: &Path, out_dir: &Path) -> Result<PathBuf, String> {
     if out.exists() {
         return Ok(out);
     }
+    let data = ncm.get_data().map_err(|e| format!("{e:?}"))?;
     std::fs::write(&out, &data).map_err(|e| e.to_string())?;
 
     let image = ncm.get_image().ok();

@@ -21,6 +21,7 @@ pub struct TextInput {
     focus: FocusHandle,
     palette: ControlPalette,
     width: f32,
+    frameless: bool,
     disabled: bool,
     error: bool,
     error_message: Option<String>,
@@ -46,6 +47,7 @@ impl TextInput {
             focus: cx.focus_handle(),
             palette,
             width: 260.0,
+            frameless: false,
             disabled: false,
             error: false,
             error_message: None,
@@ -63,8 +65,19 @@ impl TextInput {
         self
     }
 
+    /// Removes the outer box chrome so a composite field (`SearchInput`) can
+    /// wrap the input cleanly inside a single unified container.
+    pub fn frameless(mut self, frameless: bool) -> Self {
+        self.frameless = frameless;
+        self
+    }
+
     pub fn set_width(&mut self, width: f32, cx: &mut Context<Self>) {
-        self.width = width.max(80.0);
+        let next = width.max(80.0);
+        if (self.width - next).abs() < 0.01 {
+            return;
+        }
+        self.width = next;
         cx.notify();
     }
 
@@ -124,6 +137,9 @@ impl TextInput {
     }
 
     pub fn set_palette(&mut self, palette: ControlPalette, cx: &mut Context<Self>) {
+        if self.palette == palette {
+            return;
+        }
         self.palette = palette;
         self.text_color = palette.text;
         self.muted_color = palette.text_muted;
@@ -450,6 +466,8 @@ impl Render for TextInput {
         self.text_color = palette.text;
         self.muted_color = palette.text_muted;
 
+        let focused = self.focus.is_focused(_window);
+        let elevation = palette.elevation();
         let mut root = div()
             .id(self.id.clone())
             .relative()
@@ -457,16 +475,8 @@ impl Render for TextInput {
             .flex_row()
             .items_center()
             .w(px(self.width))
-            .h(px(34.0))
-            .px(px(10.0))
-            .rounded(px(metrics.control_radius))
-            .bg(rgb(palette.surface))
-            .border_1()
-            .border_color(if error {
-                rgb(palette.error)
-            } else {
-                rgb(palette.border)
-            })
+            .h(px(if self.frameless { 30.0 } else { 34.0 }))
+            .px(px(if self.frameless { 2.0 } else { 11.0 }))
             .text_size(px(metrics.body_size))
             .role(Role::TextInput)
             .aria_label(self.placeholder.clone())
@@ -474,8 +484,21 @@ impl Render for TextInput {
                 error_message.clone().unwrap_or_else(|| "输入有误".to_string())
             } else {
                 String::new()
-            })
-            .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)));
+            });
+        if !self.frameless {
+            root = root
+                .rounded(px(9.0))
+                .bg(rgba(elevation.well_bg))
+                .border_1()
+                .border_color(if error {
+                    rgb(palette.error)
+                } else if focused {
+                    rgb(palette.accent)
+                } else {
+                    rgba(elevation.cap_border)
+                })
+                .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)));
+        }
 
         if disabled {
             root = root.opacity(0.45);

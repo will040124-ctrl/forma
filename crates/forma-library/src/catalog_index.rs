@@ -9,13 +9,13 @@ use serde::{Deserialize, Serialize};
 use crate::Track;
 use crate::scan::{read_track_metadata, scan_inner};
 
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 /// Reusable audio metadata. Track data is captured before applying album manifests.
 #[derive(Deserialize, Serialize)]
 pub struct CatalogIndex {
     version: u32,
-    root: PathBuf,
+    roots: Vec<PathBuf>,
     files: HashMap<PathBuf, IndexedTrack>,
 }
 
@@ -123,42 +123,68 @@ impl IndexedTrack {
 }
 
 impl CatalogIndex {
-    /// Returns the current catalogue and an index to save if its entries changed.
-    /// A superseded scan produces neither a catalogue nor a replacement index.
+    /// Returns the current catalogue for a single root and an index to save if changed.
     pub fn scan(
         root: &Path,
         previous: Option<Self>,
         cancelled: impl Fn() -> bool,
     ) -> Option<(Vec<Track>, Option<Self>)> {
-        let mut previous = previous.filter(|index| index.version == VERSION && index.root == root);
+        Self::scan_multi(&[root.to_path_buf()], previous, cancelled)
+    }
+
+    /// Multi-root cached catalogue scan. Reuses cached metadata for every unchanged file
+    /// across all configured library folders and deduplicates overlapping roots in O(1).
+    pub fn scan_multi(
+        roots: &[PathBuf],
+        previous: Option<Self>,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<(Vec<Track>, Option<Self>)> {
+        let mut previous =
+            previous.filter(|index| index.version == VERSION && index.roots == roots);
         let mut dirty = previous.is_none();
         let mut files = HashMap::new();
-        let tracks = scan_inner(root, false, cancelled, |entry, path| {
-            // DirEntry metadata can reuse values from enumeration, but a link's
-            // attributes are not the attributes of the audio it points to.
-            let stamp = entry.metadata().ok().and_then(FileStamp::read);
-            let cached = previous.as_mut().and_then(|index| index.files.remove(path));
-            if let Some(cached) = cached {
-                if Some(cached.stamp) == stamp {
-                    let track = cached.track(path);
-                    files.insert(path.to_path_buf(), cached);
-                    return Ok(track);
+        let mut tracks = Vec::new();
+        let mut seen = std::collections::HashSet::<(String, Option<u64>)>::new();
+        for root in roots {
+            if cancelled() {
+                return None;
+            }
+            let dir_tracks = scan_inner(root, false, &cancelled, |entry, path| {
+                let stamp = entry.metadata().ok().and_then(FileStamp::read);
+                let cached = previous.as_mut().and_then(|index| index.files.remove(path));
+                if let Some(cached) = cached {
+                    if Some(cached.stamp) == stamp {
+                        let track = cached.track(path);
+                        files.insert(path.to_path_buf(), cached);
+                        return Ok(track);
+                    }
+                    dirty = true;
                 }
-                dirty = true;
+                let track = read_track_metadata(path, true)?;
+                if let Some(stamp) = stamp
+                    && std::fs::metadata(path).ok().and_then(FileStamp::read) == Some(stamp)
+                {
+                    files.insert(path.to_path_buf(), IndexedTrack::new(stamp, &track));
+                    dirty = true;
+                }
+                Ok(track)
+            })?;
+            for t in dir_tracks {
+                let norm = t.path.to_string_lossy().to_ascii_lowercase();
+                let key = (norm, t.cue_start.map(|s| (s * 1000.0).round() as u64));
+                if seen.insert(key) {
+                    tracks.push(t);
+                }
             }
-            let track = read_track_metadata(path, true)?;
-            if let Some(stamp) = stamp
-                && std::fs::metadata(path).ok().and_then(FileStamp::read) == Some(stamp)
-            {
-                files.insert(path.to_path_buf(), IndexedTrack::new(stamp, &track));
-                dirty = true;
-            }
-            Ok(track)
-        })?;
+        }
+        if cancelled() {
+            return None;
+        }
+        tracks.sort_by(|a, b| (&a.album, a.track_no).cmp(&(&b.album, b.track_no)));
         dirty |= previous.is_some_and(|index| !index.files.is_empty());
         let replacement = dirty.then(|| Self {
             version: VERSION,
-            root: root.to_path_buf(),
+            roots: roots.to_vec(),
             files,
         });
         Some((tracks, replacement))

@@ -5062,6 +5062,27 @@ impl Window {
         result
     }
 
+    /// Applies an affine GPU vertex transform (rotation, shear, non-uniform
+    /// scale, translation) directly to glyph sprites painted inside `f` without
+    /// moving their clip `content_mask`.
+    pub fn with_sprite_transform<R>(
+        &mut self,
+        transform: TransformationMatrix,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint();
+
+        self.next_frame.scene.push_sprite_transform(transform);
+        let result = f(self);
+        self.next_frame.scene.pop_sprite_transform();
+        result
+    }
+
+    /// Returns true while a [`Self::with_sprite_transform`] matrix is active.
+    pub fn has_sprite_transform(&self) -> bool {
+        self.next_frame.scene.has_sprite_transform()
+    }
+
     /// Paint a subtree without snapping its primitives to the device pixel
     /// grid. Used for surfaces whose geometry is animated every frame.
     pub fn with_unsnapped_paint<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
@@ -5085,11 +5106,34 @@ impl Window {
         corner_radii: Corners<Pixels>,
         shadows: &[BoxShadow],
     ) {
+        self.paint_drop_shadows_impl(bounds, corner_radii, shadows, 0);
+    }
+
+    /// Paint a superellipse shadow outside its source surface on Windows.
+    pub fn paint_exterior_superellipse_shadows(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        radius: Pixels,
+        exponent: f32,
+        shadows: &[BoxShadow],
+    ) {
+        let shape = if cfg!(target_os = "windows") { exponent.to_bits() } else { 0 };
+        self.paint_drop_shadows_impl(bounds, Corners::all(radius), shadows, shape);
+    }
+
+    fn paint_drop_shadows_impl(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        shadows: &[BoxShadow],
+        superellipse: u32,
+    ) {
         self.invalidator.debug_assert_paint();
 
         let scale_factor = self.scale_factor();
         let content_mask = self.snapped_content_mask();
         let opacity = self.element_opacity();
+        let source = self.cover_bounds(bounds);
         for shadow in shadows {
             if shadow.inset {
                 continue;
@@ -5106,12 +5150,22 @@ impl Window {
                 // Leave room for the tail of the blur.
                 bounds: shape_bounds.dilate(blur_radius * 3.),
                 content_mask,
-                corner_radii: Corners::default(),
+                // The exterior shadow shader reads the unshifted cutout bounds from this slot.
+                corner_radii: if superellipse == 0 {
+                    Corners::default()
+                } else {
+                    Corners {
+                        top_left: source.origin.x,
+                        top_right: source.origin.y,
+                        bottom_left: source.size.width,
+                        bottom_right: source.size.height,
+                    }
+                },
                 color: shadow.color.opacity(opacity),
                 shape_bounds,
                 shape_corner_radii: corner_radii.scale(scale_factor),
                 inset: false.into(),
-                pad: 0,
+                pad: superellipse,
             });
         }
     }
@@ -5207,17 +5261,50 @@ impl Window {
     /// Quads are colored rectangular regions with an optional background, border, and corner radius.
     /// see [`fill`], [`outline`], and [`quad`] to construct this type.
     ///
+    /// Computes the default analytic superellipse exponent (`4.0`) for rounded
+    /// non-circular rects so fills, borders, and images share continuous squircle
+    /// geometry while keeping pure circles, dots, and full-radius pills circular.
+    fn default_superellipse_exponent(bounds: Bounds<Pixels>, radii: Corners<Pixels>) -> f32 {
+        let max_r = f32::from(radii.top_left)
+            .max(f32::from(radii.top_right))
+            .max(f32::from(radii.bottom_left))
+            .max(f32::from(radii.bottom_right));
+        if max_r <= 0.5 {
+            return 0.0;
+        }
+        let min_side = f32::from(bounds.size.width).min(f32::from(bounds.size.height));
+        if min_side <= 0.0 || max_r >= min_side * 0.48 {
+            return 0.0;
+        }
+        4.0
+    }
+
+    /// Paint a quad to the window.
+    ///
     /// This method should only be called as part of the paint phase of element drawing.
     ///
     /// Note that the `quad.corner_radii` are allowed to exceed the bounds, creating sharp corners
     /// where the circular arcs meet. This will not display well when combined with dashed borders.
     /// Use `Corners::clamp_radii_for_quad_size` if the radii should fit within the bounds.
     pub fn paint_quad(&mut self, quad: PaintQuad) {
+        let exponent = Self::default_superellipse_exponent(quad.bounds, quad.corner_radii);
+        self.paint_quad_with_corner_exponent(quad, exponent);
+    }
+
+    /// Paints a quad with an optional analytic superellipse corner exponent (`> 2.0`,
+    /// e.g. continuous squircle) evaluated directly in the GPU quad shader.
+    pub fn paint_quad_with_corner_exponent(&mut self, quad: PaintQuad, corner_exponent: f32) {
         self.invalidator.debug_assert_paint();
 
         let opacity = self.element_opacity();
         let snapped_bounds = self.snap_bounds(quad.bounds);
         let snapped_border_widths = self.snap_border_widths(quad.border_widths);
+        let corner_exponent =
+            if cfg!(target_os = "windows") && corner_exponent.is_finite() && corner_exponent > 2.0 {
+                corner_exponent.to_bits()
+            } else {
+                0
+            };
         let quad = Quad {
             order: 0,
             bounds: snapped_bounds,
@@ -5227,6 +5314,8 @@ impl Window {
             corner_radii: quad.corner_radii.scale(self.scale_factor()),
             border_widths: snapped_border_widths,
             border_style: quad.border_style,
+            corner_exponent,
+            pad: 0,
         };
         self.insert_quad(quad);
     }
@@ -5405,19 +5494,32 @@ impl Window {
         let scale_factor = self.scale_factor();
         let glyph_origin = origin.scale(scale_factor);
 
-        let quantized_origin = Point::new(
-            round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
-                / SUBPIXEL_VARIANTS_X as f32,
-            round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
-                / SUBPIXEL_VARIANTS_Y as f32,
-        );
-        let subpixel_variant = Point::new(
-            (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8,
-            (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
-        );
-        let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
-        let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
-        let dilation = self.text_system().glyph_dilation_for_color(color);
+        let transformed = self.next_frame.scene.has_sprite_transform();
+        let (subpixel_variant, integer_origin) = if transformed {
+            // Transformed 3D/rotated sprites sample continuously via GPU bilinear filtering;
+            // snapping to a single (0, 0) variant avoids caching 4x-16x duplicate large glyphs.
+            (Point::new(0, 0), glyph_origin)
+        } else {
+            let quantized_origin = Point::new(
+                round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
+                    / SUBPIXEL_VARIANTS_X as f32,
+                round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
+                    / SUBPIXEL_VARIANTS_Y as f32,
+            );
+            let subpixel_variant = Point::new(
+                (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8,
+                (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
+            );
+            let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
+            (subpixel_variant, integer_origin)
+        };
+        let subpixel_rendering =
+            !transformed && self.should_use_subpixel_rendering(font_id, font_size);
+        let dilation = if transformed {
+            0
+        } else {
+            self.text_system().glyph_dilation_for_color(color)
+        };
         let params = RenderGlyphParams {
             font_id,
             glyph_id,
@@ -5656,7 +5758,16 @@ impl Window {
         frame_index: usize,
         grayscale: bool,
     ) -> Result<()> {
-        self.paint_image_sprite(bounds, image_bounds, corner_radii, 0.0, data, frame_index, grayscale)
+        let exponent = Self::default_superellipse_exponent(bounds, corner_radii);
+        self.paint_image_sprite(
+            bounds,
+            image_bounds,
+            corner_radii,
+            exponent,
+            data,
+            frame_index,
+            grayscale,
+        )
     }
 
     /// Paints frame zero using superelliptic corners on the Windows sprite renderer.

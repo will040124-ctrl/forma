@@ -2,11 +2,12 @@ use std::rc::Rc;
 
 use forma_theme::{ControlMetrics, ControlPalette, RadiusScale};
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, MouseButton,
+    AnyElement, App, Background, ClickEvent, Div, ElementId, FocusHandle, FontWeight, MouseButton,
     MouseDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb, rgba,
 };
 
 use crate::icon::{Icon, IconSource};
+use crate::support::{cap_finish, well_finish};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonVariant {
@@ -35,6 +36,7 @@ pub struct Button {
     square_size: f32,
     pill: bool,
     icon: Option<(IconSource, f32)>,
+    leading_icon: Option<(IconSource, f32)>,
     trailing_icon: Option<IconSource>,
     badge: Option<String>,
     focus: Option<FocusHandle>,
@@ -53,6 +55,7 @@ impl Button {
             square_size: 36.0,
             pill: false,
             icon: None,
+            leading_icon: None,
             trailing_icon: None,
             badge: None,
             focus: None,
@@ -81,6 +84,12 @@ impl Button {
 
     pub fn pill(mut self) -> Self {
         self.pill = true;
+        self
+    }
+
+    /// Adds a leading vector icon alongside the button text label.
+    pub fn leading_icon(mut self, icon: IconSource, size: f32) -> Self {
+        self.leading_icon = Some((icon, size.max(1.0)));
         self
     }
 
@@ -160,7 +169,7 @@ impl Button {
             ButtonVariant::Elevated => (
                 Some(rgba(elevation.cap_bg)),
                 rgba(elevation.cap_hover),
-                rgba(elevation.cap_bg),
+                rgb(palette.surface_pressed),
                 palette.text,
             ),
             ButtonVariant::Recessed => (
@@ -198,17 +207,20 @@ impl Button {
             .border_1()
             .border_color(if self.error {
                 rgb(palette.error)
-            } else if self.variant == ButtonVariant::Elevated {
-                rgba(elevation.cap_border)
             } else {
-                rgba(0x00000000)
+                match self.variant {
+                    ButtonVariant::Elevated => rgba(elevation.cap_border),
+                    ButtonVariant::Secondary | ButtonVariant::Recessed => rgba(elevation.hairline),
+                    ButtonVariant::Tinted => rgba((palette.accent << 8) | 0x38),
+                    ButtonVariant::Primary | ButtonVariant::Ghost => rgba(0x00000000),
+                }
             })
             .text_size(px(metrics.body_size))
             .text_color(rgb(text))
             .role(Role::Button)
             .aria_label(label.clone())
             .aria_description(if self.error { "操作有误" } else { "" })
-            .font_weight(if self.variant == ButtonVariant::Primary {
+            .font_weight(if matches!(self.variant, ButtonVariant::Primary | ButtonVariant::Tinted) {
                 FontWeight::MEDIUM
             } else {
                 FontWeight::NORMAL
@@ -216,13 +228,22 @@ impl Button {
         if self.square {
             element = element.w(px(self.square_size)).h(px(self.square_size));
         } else {
-            element = element.px(px(16.0)).py(px(7.0));
+            let h_pad = if self.leading_icon.is_some() { 13.0 } else { 15.0 };
+            element = element.px(px(h_pad)).py(px(7.0));
         }
 
+        let variant = self.variant;
+        let finish = move |color, pressure| -> Background {
+            match variant {
+                ButtonVariant::Primary | ButtonVariant::Elevated => cap_finish(color, pressure),
+                ButtonVariant::Recessed => well_finish(color, false),
+                _ => color.into(),
+            }
+        };
         if let Some(background) = bg {
-            element = element.bg(background);
+            element = element.bg(finish(background, 0.0));
         }
-        if self.variant == ButtonVariant::Elevated {
+        if matches!(self.variant, ButtonVariant::Elevated | ButtonVariant::Primary) {
             element = element.shadow(crate::support::cap_shadow(palette));
         }
 
@@ -231,13 +252,30 @@ impl Button {
             return element
                 .opacity(0.45)
                 .text_color(rgb(palette.text_muted))
+                .when_some(self.leading_icon, |el, (src, sz)| {
+                    el.gap(px(6.0))
+                        .child(Icon::new(src, sz, palette.text_muted).into_element())
+                })
                 .child(content);
         }
 
-        let hover_border = rgba(elevation.cap_border);
+        let keep_borderless_hover =
+            !self.error && matches!(self.variant, ButtonVariant::Primary | ButtonVariant::Ghost);
+        let hover_border = if keep_borderless_hover {
+            rgba(0x00000000)
+        } else {
+            rgba(elevation.cap_border)
+        };
         element = element
-            .hover(move |style| style.bg(hover).border_color(hover_border))
-            .active(move |style| style.bg(active))
+            .hover(move |style| style.bg(finish(hover, 0.0)).border_color(hover_border))
+            .active(move |style| {
+                let style = style.bg(finish(active, 1.0));
+                if matches!(variant, ButtonVariant::Primary | ButtonVariant::Elevated) {
+                    style.shadow(Vec::new())
+                } else {
+                    style
+                }
+            })
             .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
             .tab_index(0)
             .cursor_pointer();
@@ -260,8 +298,13 @@ impl Button {
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(6.0))
-            .child(content_for(&icon, &label, text));
+            .gap(px(6.0));
+        if icon.is_none()
+            && let Some((lead_src, lead_size)) = self.leading_icon
+        {
+            content = content.child(Icon::new(lead_src, lead_size, text).alpha(0.92).into_element());
+        }
+        content = content.child(content_for(&icon, &label, text));
         if tactile {
             content = content.group_active(group, |style| style.top(px(0.5)).opacity(0.84));
         }

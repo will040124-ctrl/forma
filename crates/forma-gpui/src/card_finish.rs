@@ -9,7 +9,6 @@ use gpui::{
     Background, IntoElement, Pixels, Rgba, Size, canvas, linear_color_stop, linear_gradient,
     prelude::*, rgb,
 };
-use crate::{squircle_fill_path, squircle_stroke_path};
 
 /// Express stops against the whole surface projection, even when GPUI
 /// switches which dimension it uses to normalize the gradient axis.
@@ -144,9 +143,6 @@ impl CardFinish {
             |_, _, _| (),
             move |bounds, _, window, _| {
                 let smoothness = CONTINUOUS_RECT_SMOOTHNESS;
-                let Some(surface) = squircle_fill_path(bounds, radius, smoothness) else {
-                    return;
-                };
                 if let Some((colors, seconds, strength)) = self.flow {
                     let phase = seconds * TAU / 48.0;
                     let (neutral, dark, middle, light): (f32, f32, f32, f32) = if self.light_theme {
@@ -170,7 +166,13 @@ impl CardFinish {
                         linear_color_stop(grade(colors[2], light), start),
                         linear_color_stop(grade(colors[0], dark), end),
                     );
-                    window.paint_path(surface.clone(), primary.opacity(self.base_opacity));
+                    crate::paint_squircle_fill(
+                        window,
+                        bounds,
+                        radius,
+                        smoothness,
+                        primary.opacity(self.base_opacity),
+                    );
 
                     let accent = grade(colors[1], middle);
                     let (accent_sin, accent_cos) = (phase + 1.2).sin_cos();
@@ -190,9 +192,21 @@ impl CardFinish {
                         ),
                         linear_color_stop(Rgba { a: 0.0, ..accent }, end),
                     );
-                    window.paint_path(surface.clone(), sweep.opacity(self.base_opacity));
+                    crate::paint_squircle_fill(
+                        window,
+                        bounds,
+                        radius,
+                        smoothness,
+                        sweep.opacity(self.base_opacity),
+                    );
                 } else {
-                    window.paint_path(surface.clone(), self.base.opacity(self.base_opacity));
+                    crate::paint_squircle_fill(
+                        window,
+                        bounds,
+                        radius,
+                        smoothness,
+                        self.base.opacity(self.base_opacity),
+                    );
                 }
 
                 let mouse = window.mouse_position();
@@ -207,7 +221,13 @@ impl CardFinish {
                     (0.0, 0.0)
                 };
 
-                window.paint_path(surface.clone(), self.light.opacity(self.base_opacity));
+                crate::paint_squircle_fill(
+                    window,
+                    bounds,
+                    radius,
+                    smoothness,
+                    self.light.opacity(self.base_opacity),
+                );
                 if let Some((angle, extent)) = self.reflection {
                     let highlight = rgb(0xfffff9);
                     let phase = self.ambient_time * TAU / 32.0;
@@ -219,24 +239,27 @@ impl CardFinish {
                     let edge_light = linear_gradient(angle,
                         linear_color_stop(highlight.opacity(amount), start),
                         linear_color_stop(highlight.opacity(0.0), end));
-                    window.paint_path(surface, edge_light);
+                    crate::paint_squircle_fill(window, bounds, radius, smoothness, edge_light);
                 }
-                if let Some(edge) = squircle_stroke_path(bounds, radius, smoothness, 1.0) {
-                    let opacity = self.base_opacity * if self.light_theme { 0.26 } else { 0.14 };
-                    window.paint_path(edge, rgb(0xfffff9).opacity(opacity));
-                }
-                if pointer_hover
-                    && let Some(edge) = squircle_stroke_path(bounds, radius, smoothness, 1.25)
-                {
-                    let ptr_angle = ptr_ny.atan2(ptr_nx).to_degrees() + 90.0;
-                    let [start, end] = projected_gradient_stops(bounds.size, ptr_angle, [0.0, 0.0], [0.0, 0.65]);
-                    let rim = linear_gradient(
-                        ptr_angle,
-                        linear_color_stop(rgb(0xffffff).opacity(0.20), start),
-                        linear_color_stop(rgb(0xffffff).opacity(0.0), end),
-                    );
-                    window.paint_path(edge, rim);
-                }
+                // Layer 2 specular top-edge bevel (gives Liquid Glass physical thickness)
+                let bevel_alpha = self.base_opacity * if self.light_theme { 0.34 } else { 0.14 };
+                let top_bevel = linear_gradient(
+                    180.0,
+                    linear_color_stop(rgb(0xffffff).opacity(bevel_alpha), 0.0),
+                    linear_color_stop(rgb(0xffffff).opacity(0.0), 0.18),
+                );
+                crate::paint_squircle_fill(window, bounds, radius, smoothness, top_bevel);
+
+                // Subtle bottom inner shade for floating glass depth
+                let shade_alpha = self.base_opacity * if self.light_theme { 0.055 } else { 0.18 };
+                let bottom_lip = linear_gradient(
+                    0.0,
+                    linear_color_stop(rgb(0x000000).opacity(shade_alpha), 0.0),
+                    linear_color_stop(rgb(0x000000).opacity(0.0), 0.14),
+                );
+                crate::paint_squircle_fill(window, bounds, radius, smoothness, bottom_lip);
+
+                let _ = pointer_hover;
             },
         )
         .size_full()

@@ -3,16 +3,20 @@ mod card_finish;
 mod glass_plate;
 mod material_surface;
 mod squircle;
+mod surface_material;
 
 pub use backdrop::{Backdrop, MaterialSurfaceData};
 pub use card_finish::{CardFinish, projected_gradient_stops};
 pub use glass_plate::{
     GlassBackdropFeed, GlassBackdropFrame, paint_glass_plate, paint_glass_region,
+    paint_tinted_glass_plate,
 };
 pub use material_surface::{MaterialSurface, bake_card_material, baked_card_element};
 pub use squircle::{
-    paint_squircle_image, squircle_fill_path, squircle_inner_stroke_path, squircle_stroke_path,
+    paint_squircle_border, paint_squircle_fill, paint_squircle_image, paint_squircle_shadow, squircle_fill_path,
+    squircle_inner_stroke_path, squircle_stroke_path,
 };
+pub use surface_material::{paint_surface_material, paint_surface_material_region, paint_surface_shadow};
 
 #[cfg(test)]
 mod glass_tests {

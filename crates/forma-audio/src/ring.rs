@@ -92,11 +92,17 @@ impl SharedRing {
             return 0;
         };
         let n = g.buf.len().min(out.len());
-        for (dst, src) in out.iter_mut().zip(g.buf.drain(..n)) {
-            *dst = src;
+        if n > 0 {
+            let (s1, s2) = g.buf.as_slices();
+            let n1 = s1.len().min(n);
+            out[..n1].copy_from_slice(&s1[..n1]);
+            if n > n1 {
+                out[n1..n].copy_from_slice(&s2[..n - n1]);
+            }
+            let _ = g.buf.drain(..n);
         }
-        for dst in out.iter_mut().skip(n) {
-            *dst = 0.0;
+        if n < out.len() {
+            out[n..].fill(0.0);
         }
         self.len.store(g.buf.len(), Ordering::Release);
         drop(g);

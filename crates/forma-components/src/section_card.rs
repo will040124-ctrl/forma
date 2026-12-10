@@ -24,6 +24,7 @@ impl SectionCard {
     }
 
     pub fn into_element(self, palette: ControlPalette, metrics: ControlMetrics) -> Stateful<Div> {
+        let elevation = palette.elevation();
         let mut root = div()
             .id(self.id)
             .role(Role::Group)
@@ -31,10 +32,12 @@ impl SectionCard {
             .w_full()
             .flex()
             .flex_col()
-            .p(px(12.0))
-            .gap(px(8.0))
+            .p(px(13.0))
+            .gap(px(9.0))
             .rounded(px(RadiusScale::TILE))
             .bg(rgba(palette.glass().plate_sub_tint))
+            .border_1()
+            .border_color(rgba(elevation.hairline))
             .text_color(rgb(palette.text));
         if !self.title.is_empty() {
             root = root.child(
@@ -43,7 +46,7 @@ impl SectionCard {
                     .role(Role::Heading)
                     .aria_level(2)
                     .text_size(px(metrics.body_size))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(self.title),
             );
         }

@@ -12,7 +12,7 @@ use folia_core::OnlineId;
 use forma_audio::{Command, Engine, Snapshot};
 use forma_library::CatalogIndex;
 use forma_ui::{
-    AetherPreset, ControlMetrics, ControlPalette, FocusBank, MorphLayout, MotionPreset,
+    ControlMetrics, ControlPalette, FocusBank, MorphLayout, MotionPreset,
     MotionValue, OverlayState, PaletteMotion, ScrollModel, SearchInput, SpatialCanvas, Toast,
     ToastState,
 };
@@ -27,6 +27,7 @@ use crate::netease;
 use crate::lyrics_page::LyricStage;
 use crate::lyric_sources::{LyricQuery, LyricSources, SavedLyrics, TrackKey};
 use crate::visual::PeakHold;
+use crate::surface_preferences::{SurfacePreferences, SurfaceTarget};
 use crate::visual::BANDS;
 
 /// Pure-white base per user direction; the flowing gradient lives behind it.
@@ -154,6 +155,7 @@ pub(crate) struct LibraryCatalog {
 
 pub(crate) enum LibraryScan {
     Resume(forma_library::Track, f64),
+    ResumeOnline(netease::OnlineSong),
     Complete(LibraryCatalog, Option<(usize, f64)>),
 }
 
@@ -177,7 +179,7 @@ impl LibraryCatalog {
 
 struct ScanRequest {
     generation: u64,
-    dir: PathBuf,
+    dirs: Vec<PathBuf>,
     startup: bool,
     results: mpsc::Sender<LibraryScan>,
 }
@@ -230,18 +232,30 @@ impl LibraryScanner {
                 .map(|dir| dir.join("forma-hifi").join("library-index.json"));
             while let Ok(mut request) = work.recv() {
                 for newer in work.try_iter() { request = newer; }
-                let ScanRequest { generation, dir, startup, results } = request;
+                let ScanRequest { generation, dirs, startup, results } = request;
                 let cancelled = || active.load(Ordering::Acquire) != generation;
                 if cancelled() { continue; }
-                let session = startup.then(load_last_session).flatten()
-                    .map(|(path, pos)| (absolute_session_path(&path), pos));
+                let session = match startup.then(load_last_session).flatten() {
+                    Some(LastSession::Local(path, pos)) => Some((absolute_session_path(&path), pos)),
+                    Some(LastSession::Online(song)) => {
+                        if cancelled() || results.send(LibraryScan::ResumeOnline(song)).is_err() {
+                            continue;
+                        }
+                        None
+                    }
+                    None => None,
+                };
                 if let Some((path, position)) = &session
-                    && let Some(track) = resume_catalog_track(&dir, path)
+                    && let Some(track) = dirs.iter().find_map(|d| resume_catalog_track(d, path))
                     && (cancelled() || results.send(LibraryScan::Resume(track, *position)).is_err()) {
                     continue;
                 }
                 let previous = index_path.as_deref().and_then(load_library_index);
-                let Some((tracks, replacement)) = CatalogIndex::scan(&dir, previous, cancelled) else { continue; };
+                let Some((tracks, replacement)) =
+                    CatalogIndex::scan_multi(&dirs, previous, cancelled)
+                else {
+                    continue;
+                };
                 let restore = session.and_then(|(path, pos)| {
                     session_track_index(&tracks, &path, cancelled).map(|index| (index, pos))
                 });
@@ -259,10 +273,10 @@ impl LibraryScanner {
         Self { requests, latest }
     }
 
-    fn scan(&self, dir: PathBuf, startup: bool) -> mpsc::Receiver<LibraryScan> {
+    fn scan(&self, dirs: Vec<PathBuf>, startup: bool) -> mpsc::Receiver<LibraryScan> {
         let generation = self.latest.fetch_add(1, std::sync::atomic::Ordering::Release) + 1;
         let (results, received) = mpsc::channel();
-        let _ = self.requests.send(ScanRequest { generation, dir, startup, results });
+        let _ = self.requests.send(ScanRequest { generation, dirs, startup, results });
         received
     }
 }
@@ -318,6 +332,7 @@ pub struct AppState {
     pub theme_light: bool,
     pub backdrop_path: Option<PathBuf>,
     pub backdrop_image: Option<Arc<RenderImage>>,
+    pub hub_acoustic_mode: bool,
     pub backdrop_error: Option<String>,
     pub desktop_backdrop: bool,
     pub video_backdrop_save_resources: bool,
@@ -331,7 +346,8 @@ pub struct AppState {
     pending_video_backdrop: Option<PathBuf>,
     #[cfg(target_os = "windows")]
     backdrop_viewport: Option<tokio::sync::watch::Sender<Option<crate::video_backdrop::Viewport>>>,
-    pub material: AetherPreset,
+    pub(crate) surfaces: SurfacePreferences,
+    pub(crate) settings_surface: SurfaceTarget,
     pub reduced: bool,
     pub focus: FocusBank,
     pub snap: Snapshot,
@@ -376,6 +392,9 @@ pub struct AppState {
     last_render_animated: bool,
     ambient_wake: Option<(Instant, gpui::Task<()>)>,
     pub library_dir: PathBuf,
+    pub library_dirs: Vec<PathBuf>,
+    pub playlist_store: forma_library::PlaylistStore,
+    pub(crate) library_mgr: crate::library_mgr::LibraryManagerUi,
     pub vw: f32,
     pub vh: f32,
     pub(crate) content_top: f32,
@@ -429,6 +448,10 @@ pub struct AppState {
     pub hub_drag_moved: f32,
     pub hub_drag_vel: [f32; 2],
     pub hub_drag_last: Option<Instant>,
+    pub workspace_preset: hub::WorkspacePreset,
+    pub workspace_layout: hub::WorkspaceLayoutConfig,
+    pub hub_edit_mode: bool,
+    pub hub_edit_drag: Option<usize>,
 
     // NetEase online wall + playback (worker thread + folia-omni).
     pub online_home: Option<OnlineHome>,
@@ -468,7 +491,7 @@ pub struct AppState {
     pub settings_open: bool,
     pub dialog_focus_pending: bool,
     last_save: Instant,
-    last_local_checkpoint: Option<(PathBuf, f64)>,
+    last_checkpoint: Option<LastSession>,
     pub lyric_browse: Option<(f32, Instant)>,
     pub lyric_scroll_spring: MotionValue,
     pub audio_energy: (f32, f32),
@@ -476,6 +499,7 @@ pub struct AppState {
     pub lyric_style: crate::lyrics_page::LyricStyle,
     pub(crate) stage_backdrop_mode: crate::lyric_backdrop::StageBackdropMode,
     pub(crate) stage_backdrop: crate::lyric_backdrop::StageBackdropCache,
+    pub(crate) wallpaper_backdrop: crate::lyric_backdrop::WallpaperBackdrop,
     pub(crate) immersive: crate::immersive::ImmersiveState,
     pub song_palette: [u32; 3],
     pub palette_motion: PaletteMotion<3>,
@@ -552,6 +576,17 @@ impl AppState {
     }
 
     pub fn new(cx: &mut Context<Self>, library_dir: PathBuf) -> Self {
+        Self::new_with_dirs(cx, vec![library_dir])
+    }
+
+    pub fn new_with_dirs(cx: &mut Context<Self>, mut library_dirs: Vec<PathBuf>) -> Self {
+        if library_dirs.is_empty() {
+            library_dirs.push(std::env::temp_dir().join("forma-hifi").join("music"));
+        }
+        let library_dir = library_dirs[0].clone();
+        let playlist_store = playlists_path()
+            .map(|p| forma_library::PlaylistStore::load(&p))
+            .unwrap_or_default();
         #[cfg(windows)]
         let engine = Engine::spawn(|| Box::new(forma_audio::wasapi_sink::WasapiSink::new()));
         #[cfg(not(windows))]
@@ -559,11 +594,14 @@ impl AppState {
 
         let netease = Some(netease::spawn(library_dir.join(".forma-online")));
         let cfg = load_settings();
+        if cfg.lyric_style == crate::lyrics_page::LyricStyle::Nebbia {
+            crate::nebbia_ink::warm_strokes();
+        }
         engine.command(Command::Volume(cfg.volume));
         engine.configure_output(cfg.audio_output.clone());
 
         let library_scanner = LibraryScanner::new();
-        let scan_rx = library_scanner.scan(library_dir.clone(), true);
+        let scan_rx = library_scanner.scan(library_dirs.clone(), true);
 
         cx.spawn(async move |this, cx| {
             let mut last = Instant::now();
@@ -591,7 +629,8 @@ impl AppState {
                     state.advance_playback(&playback, cx);
                     #[cfg(target_os = "windows")]
                     state.sync_system_media(&playback, cx);
-                    if state.scan_rx.is_some() || last_playing != playback.playing || last_track != playback.track
+                    let loudness_active = state.poll_library_manager(cx);
+                    if state.scan_rx.is_some() || loudness_active || last_playing != playback.playing || last_track != playback.track
                         || (!playback.playing && (last_position - playback.position).abs() > 0.001) {
                         cx.notify();
                     }
@@ -631,6 +670,7 @@ impl AppState {
             theme_light: cfg.light,
             backdrop_path: cfg.backdrop.clone(),
             backdrop_image: None,
+            hub_acoustic_mode: false,
             backdrop_error: None,
             desktop_backdrop: cfg!(windows) && cfg.desktop_backdrop,
             video_backdrop_save_resources: cfg.video_backdrop_save_resources,
@@ -644,7 +684,8 @@ impl AppState {
             pending_video_backdrop: None,
             #[cfg(target_os = "windows")]
             backdrop_viewport: None,
-            material: cfg.material,
+            surfaces: cfg.surfaces,
+            settings_surface: SurfaceTarget::default(),
             reduced: cfg.reduced,
             focus: FocusBank::new(),
             snap,
@@ -691,6 +732,9 @@ impl AppState {
             last_render_animated: false,
             ambient_wake: None,
             library_dir,
+            library_dirs,
+            playlist_store,
+            library_mgr: crate::library_mgr::LibraryManagerUi::default(),
             vw: 1200.0,
             vh: 700.0,
             content_top: 0.0,
@@ -753,6 +797,10 @@ impl AppState {
             hub_drag_moved: 0.0,
             hub_drag_vel: [0.0, 0.0],
             hub_drag_last: None,
+            workspace_preset: hub::WorkspacePreset::Listening,
+            workspace_layout: hub::WorkspaceLayoutConfig::default(),
+            hub_edit_mode: false,
+            hub_edit_drag: None,
             online_home: None,
             online_songs: Vec::new(),
             online_title: String::new(),
@@ -790,7 +838,7 @@ impl AppState {
             settings_open: false,
             dialog_focus_pending: false,
             last_save: Instant::now(),
-            last_local_checkpoint: None,
+            last_checkpoint: None,
             lyric_browse: None,
             lyric_scroll_spring: MotionValue::new(0.0, MotionPreset::Natural).with_bounded_spring(),
             audio_energy: (0.0, 0.0),
@@ -798,6 +846,7 @@ impl AppState {
             lyric_style: cfg.lyric_style,
             stage_backdrop_mode: cfg.stage_backdrop_mode,
             stage_backdrop: crate::lyric_backdrop::StageBackdropCache::default(),
+            wallpaper_backdrop: Default::default(),
             immersive: crate::immersive::ImmersiveState::new(cx),
             song_palette: NEUTRAL_ART_LIGHT,
             palette_motion: PaletteMotion::new(NEUTRAL_ART_LIGHT),
@@ -1040,6 +1089,18 @@ impl AppState {
         cfg!(windows) && self.desktop_backdrop
     }
 
+    pub(crate) fn surface_backdrop(&self, immersive: bool) -> Option<&forma_ui::GlassBackdropFrame> {
+        if immersive {
+            self.stage_backdrop.frame()
+        } else if self.backdrop_path.is_some() || self.backdrop_image.is_some() {
+            self.wallpaper_backdrop.frame()
+        } else if self.hub_playback_exposes_desktop() {
+            None
+        } else {
+            self.stage_backdrop.frame()
+        }
+    }
+
     pub fn clear_backdrop(&mut self, cx: &mut Context<Self>) {
         self.release_backdrop(cx);
         self.backdrop_path = None;
@@ -1169,6 +1230,9 @@ impl AppState {
             } else {
                 format!("正在播放 {}", song.title)
             };
+            let checkpoint = LastSession::Online(song);
+            checkpoint.save(false);
+            self.last_checkpoint = Some(checkpoint);
             cx.notify();
         }
 
@@ -1208,9 +1272,26 @@ impl AppState {
         self.now_quality.clear();
         self.song_palette = NEUTRAL_ART_LIGHT;
         self.playback_generation = self.playback_generation.wrapping_add(1);
-        self.last_local_checkpoint = Some((path.clone(), pos));
+        self.last_checkpoint = Some(LastSession::Local(path.clone(), pos));
         self.prepare_lyric_sources(self.playback_generation, TrackKey::local(&path), query, Some(path.clone()), cx);
         self.engine.command(Command::LoadPaused { path, position: pos });
+        cx.notify();
+    }
+
+    fn restore_online_session(&mut self, song: netease::OnlineSong, cx: &mut Context<Self>) {
+        self.now_online = Some(NowPlaying {
+            title: song.title.clone(),
+            artist: song.artist.clone(),
+            path: PathBuf::new(),
+            preview: false,
+            provider: Some(song.provider.clone()),
+            id: Some(song.id.clone()),
+        });
+        self.selected = None;
+        self.online_queue = vec![song.clone()];
+        self.online_queue_pos = 0;
+        self.last_checkpoint = Some(LastSession::Online(song));
+        self.playback_generation = self.playback_generation.wrapping_add(1);
         cx.notify();
     }
 
@@ -1973,14 +2054,301 @@ impl AppState {
     }
 
     pub fn rescan_library(&mut self, cx: &mut Context<Self>) {
-        self.scan_rx = Some(self.library_scanner.scan(self.library_dir.clone(), false));
+        if self.library_dirs.is_empty() {
+            self.library_dirs.push(self.library_dir.clone());
+        }
+        self.scan_rx = Some(self.library_scanner.scan(self.library_dirs.clone(), false));
         cx.notify();
     }
 
     pub fn set_library_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         self.library_dir = dir.clone();
-        save_library_dir(&dir);
+        if self.library_dirs.is_empty() {
+            self.library_dirs.push(dir);
+        } else {
+            self.library_dirs[0] = dir;
+            // Deduplicate if the new primary folder was already mounted as secondary.
+            let primary = self.library_dirs[0].clone();
+            let mut rest: Vec<PathBuf> = self.library_dirs[1..]
+                .iter()
+                .filter(|d| *d != &primary)
+                .cloned()
+                .collect();
+            self.library_dirs.truncate(1);
+            self.library_dirs.append(&mut rest);
+        }
+        save_library_dirs(&self.library_dirs);
         self.rescan_library(cx);
+    }
+
+    pub fn add_library_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        let dir = if dir.is_absolute() {
+            dir
+        } else {
+            std::env::current_dir().map(|cwd| cwd.join(&dir)).unwrap_or(dir)
+        };
+        if self.library_dirs.iter().any(|existing| existing == &dir) {
+            self.show_toast("该目录已在曲库列表中", 0xe59f24, cx);
+            return;
+        }
+        self.library_dirs.push(dir);
+        if self.library_dirs.len() == 1 {
+            self.library_dir = self.library_dirs[0].clone();
+        }
+        save_library_dirs(&self.library_dirs);
+        self.rescan_library(cx);
+        self.show_toast("已添加曲库目录并开始扫描", 0x2fb36d, cx);
+    }
+
+    pub fn remove_library_dir(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.library_dirs.len() <= 1 {
+            self.show_toast("至少保留一个主曲库目录", 0xe59f24, cx);
+            return;
+        }
+        if index >= self.library_dirs.len() {
+            return;
+        }
+        self.library_dirs.remove(index);
+        self.library_dir = self.library_dirs[0].clone();
+        save_library_dirs(&self.library_dirs);
+        self.rescan_library(cx);
+        self.show_toast("已移除曲库目录并重新扫描", self.palette().accent, cx);
+    }
+
+    pub fn pick_add_library_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("添加音乐文件夹到曲库".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |state, cx| state.add_library_dir(dir, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn select_stage_scene(
+        &mut self,
+        style: crate::lyrics_page::LyricStyle,
+        cx: &mut Context<Self>,
+    ) {
+        self.lyric_style = style;
+        let next_backdrop = if style == crate::lyrics_page::LyricStyle::Nebbia
+            && self.stage_backdrop_mode == crate::lyric_backdrop::StageBackdropMode::NebbiaCover
+        {
+            crate::lyric_backdrop::StageBackdropMode::NebbiaCover
+        } else {
+            style.paired_backdrop()
+        };
+        self.stage_backdrop_mode = next_backdrop;
+        if style == crate::lyrics_page::LyricStyle::Nebbia {
+            crate::nebbia_ink::warm_strokes();
+        }
+        self.lyrics_view = true;
+        self.lyrics_mix.retarget(1.0);
+        self.request_lyrics(cx);
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub(crate) fn rebuild_local_shelves(&mut self) {
+        let catalog = LibraryCatalog::new(self.tracks.clone());
+        self.album_shelf = Arc::new(catalog.albums);
+        self.artist_shelf = Arc::new(catalog.artists);
+        self.folder_shelf = Arc::new(catalog.folders);
+        self.search_index = catalog.search;
+    }
+
+    pub(crate) fn prune_deleted_local_tracks(
+        &mut self,
+        deleted_paths: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) {
+        if deleted_paths.is_empty() {
+            return;
+        }
+        let current_path = self.current_track().map(|t| t.path.clone());
+        let removed_keys: Vec<forma_library::TrackKey> = self
+            .tracks
+            .iter()
+            .filter(|t| deleted_paths.contains(&t.path))
+            .map(forma_library::TrackKey::from_track)
+            .collect();
+        self.tracks.retain(|t| !deleted_paths.contains(&t.path));
+        self.selected =
+            current_path.and_then(|p| self.tracks.iter().position(|t| t.path == p));
+        self.manual_queue.retain(|entry| match &entry.track {
+            QueueTrack::Local(path, _) => !deleted_paths.contains(path),
+            QueueTrack::Online(_) => true,
+        });
+        self.playlist_store
+            .favorites
+            .retain(|k| !removed_keys.contains(k));
+        for pl in &mut self.playlist_store.playlists {
+            pl.tracks.retain(|k| !removed_keys.contains(k));
+        }
+        self.persist_playlists();
+        if self.online_queue.is_empty() {
+            self.shuffle_played.clear();
+        }
+        self.search_local.clear();
+        self.rebuild_local_shelves();
+        if self.search_open {
+            self.search_changed(cx);
+        }
+        self.hub_album = None;
+        self.hub_detail_closing = false;
+        self.hub_lib_sel = None;
+        if self
+            .hub_stack
+            .iter()
+            .any(|e| e.room == hub::Room::Library && e.entity.is_none())
+        {
+            self.layout_library(true);
+        }
+        self.library_mgr.duplicates = forma_library::find_duplicates(&self.tracks);
+        self.library_mgr.pending_artwork_invalidation = true;
+        self.library_mgr.tag_editor = None;
+        self.library_mgr.playlist_picker = None;
+    }
+
+    pub(crate) fn persist_playlists(&self) {
+        if let Some(path) = playlists_path() {
+            let _ = self.playlist_store.save(&path);
+        }
+    }
+
+    pub(crate) fn is_local_track_favorite(&self, track_index: usize) -> bool {
+        self.tracks
+            .get(track_index)
+            .is_some_and(|t| self.playlist_store.is_favorite(&forma_library::TrackKey::from_track(t)))
+    }
+
+    pub(crate) fn toggle_local_favorite(&mut self, track_index: usize, cx: &mut Context<Self>) {
+        let Some(track) = self.tracks.get(track_index).cloned() else {
+            return;
+        };
+        let liked = self
+            .playlist_store
+            .toggle_favorite(forma_library::TrackKey::from_track(&track));
+        self.persist_playlists();
+        self.like_pop_gen = self.like_pop_gen.wrapping_add(1);
+        self.show_toast(
+            if liked { "已添加到我喜欢" } else { "已取消喜欢" },
+            if liked { 0xe24a4a } else { self.palette().text_muted },
+            cx,
+        );
+    }
+
+    pub(crate) fn create_local_playlist(&mut self, name: String, cx: &mut Context<Self>) -> Option<String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let id = self.playlist_store.create_playlist(trimmed);
+        self.persist_playlists();
+        self.show_toast(format!("已创建本地歌单「{trimmed}」"), 0x2fb36d, cx);
+        Some(id)
+    }
+
+    pub(crate) fn rename_local_playlist(&mut self, id: &str, name: String, cx: &mut Context<Self>) {
+        if self.playlist_store.rename_playlist(id, &name) {
+            self.persist_playlists();
+            self.show_toast(format!("已重命名为「{}」", name.trim()), 0x2fb36d, cx);
+        }
+    }
+
+    pub(crate) fn delete_local_playlist(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.playlist_store.delete_playlist(id) {
+            self.persist_playlists();
+            self.hub_album = None;
+            self.hub_detail_closing = false;
+            self.show_toast("已删除本地歌单", self.palette().text_muted, cx);
+        }
+    }
+
+    pub(crate) fn add_track_to_playlist(&mut self, pl_id: &str, track_index: usize, cx: &mut Context<Self>) {
+        let Some(track) = self.tracks.get(track_index).cloned() else {
+            return;
+        };
+        let key = forma_library::TrackKey::from_track(&track);
+        if self.playlist_store.add_track(pl_id, key) {
+            self.persist_playlists();
+            let pl_name = self
+                .playlist_store
+                .playlists
+                .iter()
+                .find(|p| p.id == pl_id)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "歌单".into());
+            self.show_toast(format!("已加入「{pl_name}」"), 0x2fb36d, cx);
+        } else {
+            self.show_toast("曲目已在该歌单中", self.palette().text_muted, cx);
+        }
+    }
+
+    pub(crate) fn remove_track_from_playlist_by_index(
+        &mut self,
+        pl_id: &str,
+        track_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(track) = self.tracks.get(track_index) else {
+            return;
+        };
+        let key = forma_library::TrackKey::from_track(track);
+        let pos = self
+            .playlist_store
+            .playlists
+            .iter()
+            .find(|p| p.id == pl_id)
+            .and_then(|p| p.tracks.iter().position(|k| k == &key));
+        if let Some(pos) = pos {
+            self.remove_track_from_playlist_at(pl_id, pos, cx);
+        }
+    }
+
+    pub(crate) fn remove_track_from_playlist_at(
+        &mut self,
+        pl_id: &str,
+        pos: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.playlist_store.remove_track(pl_id, pos) {
+            self.persist_playlists();
+            self.show_toast("已从歌单移除", self.palette().text_muted, cx);
+        }
+    }
+
+    pub(crate) fn move_playlist_track(
+        &mut self,
+        pl_id: &str,
+        from: usize,
+        to: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.playlist_store.move_track(pl_id, from, to) {
+            self.persist_playlists();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn resolved_favorite_indices(&self) -> Vec<usize> {
+        forma_library::PlaylistStore::resolve_indices(&self.playlist_store.favorites, &self.tracks)
+    }
+
+    pub(crate) fn resolved_playlist_indices(&self, pl_id: &str) -> Vec<usize> {
+        self.playlist_store
+            .playlists
+            .iter()
+            .find(|p| p.id == pl_id)
+            .map(|p| forma_library::PlaylistStore::resolve_indices(&p.tracks, &self.tracks))
+            .unwrap_or_default()
     }
 
     pub fn pick_library_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2102,7 +2470,7 @@ impl AppState {
         self.online_status.clear();
         save_last_session(&path, 0.0, false);
         self.last_save = Instant::now();
-        self.last_local_checkpoint = Some((path.clone(), 0.0));
+        self.last_checkpoint = Some(LastSession::Local(path.clone(), 0.0));
         self.song_palette = NEUTRAL_ART_LIGHT;
         self.prepare_lyric_sources(self.playback_generation, TrackKey::local(&path), query, Some(path), cx);
         self.refresh_playback_successor();
@@ -2163,25 +2531,28 @@ impl AppState {
     }
 
     pub(crate) fn toggle_like_current(&mut self, cx: &mut Context<Self>) {
-        let Some(song) = &self.now_online else { return; };
-        let (Some(provider), Some(id)) = (song.provider.clone(), song.id.clone()) else {
-            return;
-        };
-        let liked = !self.liked_online_ids.contains(&id);
-        if liked {
-            self.liked_online_ids.insert(id.clone());
-        } else {
-            self.liked_online_ids.remove(&id);
+        if let Some(song) = &self.now_online {
+            let (Some(provider), Some(id)) = (song.provider.clone(), song.id.clone()) else {
+                return;
+            };
+            let liked = !self.liked_online_ids.contains(&id);
+            if liked {
+                self.liked_online_ids.insert(id.clone());
+            } else {
+                self.liked_online_ids.remove(&id);
+            }
+            if let Some(worker) = &self.netease {
+                let _ = worker.tx.send(netease::Req::Like { provider, id, liked });
+            }
+            self.like_pop_gen = self.like_pop_gen.wrapping_add(1);
+            self.show_toast(
+                if liked { "已添加到我喜欢" } else { "已取消喜欢" },
+                if liked { 0xe24a4a } else { self.palette().text_muted },
+                cx,
+            );
+        } else if let Some(idx) = self.selected {
+            self.toggle_local_favorite(idx, cx);
         }
-        if let Some(worker) = &self.netease {
-            let _ = worker.tx.send(netease::Req::Like { provider, id, liked });
-        }
-        self.like_pop_gen = self.like_pop_gen.wrapping_add(1);
-        self.show_toast(
-            if liked { "已添加到我喜欢" } else { "已取消喜欢" },
-            if liked { 0xe24a4a } else { self.palette().text_muted },
-            cx,
-        );
     }
 
     pub(crate) fn show_toast(&mut self, msg: impl Into<String>, accent: u32, cx: &mut Context<Self>) {
@@ -2536,7 +2907,7 @@ impl AppState {
         self.last_save = Instant::now();
         if let Some(checkpoint) = self.local_checkpoint(snapshot) {
             save_last_session(&checkpoint.0, checkpoint.1, false);
-            self.last_local_checkpoint = Some(checkpoint);
+            self.last_checkpoint = Some(LastSession::Local(checkpoint.0, checkpoint.1));
         }
     }
 
@@ -2553,9 +2924,10 @@ impl AppState {
     }
 
     pub(crate) fn flush_last_session(&self) {
-        let current = self.local_checkpoint(&self.engine.snapshot());
-        if let Some((path, position)) = current.as_ref().or(self.last_local_checkpoint.as_ref()) {
-            save_last_session(path, *position, true);
+        if let Some((path, position)) = self.local_checkpoint(&self.engine.snapshot()) {
+            save_last_session(&path, position, true);
+        } else if let Some(checkpoint) = &self.last_checkpoint {
+            checkpoint.save(true);
         }
     }
 
@@ -2590,7 +2962,7 @@ impl AppState {
         self.playhead.jump_to(playback.position as f32);
         save_last_session(&path, playback.position, false);
         self.last_save = Instant::now();
-        self.last_local_checkpoint = Some((path.clone(), playback.position));
+        self.last_checkpoint = Some(LastSession::Local(path.clone(), playback.position));
         if let Some(query) = query {
             self.song_palette = NEUTRAL_ART_LIGHT;
             self.prepare_lyric_sources(self.playback_generation, TrackKey::local(&path), query, Some(path), cx);
@@ -2648,16 +3020,15 @@ impl AppState {
         self.ambient_wake = None;
     }
 
-    fn schedule_ambient_frame(&mut self, now: Instant, cx: &mut Context<Self>) {
-        const AMBIENT_FRAME_INTERVAL: Duration = Duration::from_millis(33);
+    fn schedule_ambient_frame(&mut self, now: Instant, interval: Duration, cx: &mut Context<Self>) {
         if self.ambient_wake.as_ref().is_some_and(|(deadline, _)| *deadline > now) {
             return;
         }
         let task = cx.spawn(async move |state, cx| {
-            cx.background_executor().timer(AMBIENT_FRAME_INTERVAL).await;
+            cx.background_executor().timer(interval).await;
             let _ = state.update(cx, |_, cx| cx.notify());
         });
-        self.ambient_wake = Some((now + AMBIENT_FRAME_INTERVAL, task));
+        self.ambient_wake = Some((now + interval, task));
     }
 
     pub fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2822,7 +3193,7 @@ impl AppState {
                 && self.snap.completed_seek >= seek
                 && let Some((path, position)) = self.local_checkpoint(&self.snap) {
                 save_last_session(&path, position, false);
-                self.last_local_checkpoint = Some((path, position));
+                self.last_checkpoint = Some(LastSession::Local(path, position));
                 self.last_save = Instant::now();
             }
         }
@@ -2849,6 +3220,9 @@ impl AppState {
                 self.apply_library_catalog(LibraryCatalog::new(vec![track]), window, cx);
                 self.restore_last_session(0, position, cx);
             }
+            Some(Ok(LibraryScan::ResumeOnline(song))) if self.playback_generation == 0 => {
+                self.restore_online_session(song, cx);
+            }
             Some(Ok(LibraryScan::Complete(catalog, restore))) => {
                 self.scan_rx = None;
                 self.session_catalog_is_partial = false;
@@ -2866,18 +3240,26 @@ impl AppState {
             _ => {}
         }
 
-        let meters_visible = (self.immersive.sheet_open
-            && self.immersive.sheet_tab == 4
-            && self.immersive.quality_subtab == 0)
+        let acoustic_meters = self.hub_acoustic_mode && !self.hub_page_open;
+        let meters_visible = acoustic_meters
+            || (self.immersive.sheet_open
+                && self.immersive.sheet_tab == 4
+                && self.immersive.quality_subtab == 0)
             || self.overlay.read(cx).is_visible();
+        self.engine.set_meters_active(meters_visible);
+        let active_visual_stage = self.immersive.stage_visible()
+            || self.card_page_progress(2) > 0.05
+            || !self.stage_backdrop_mode.is_static();
         if self.snap.playing {
-            animate = true;
-            if !self.reduced || meters_visible {
+            if meters_visible || (!self.reduced && active_visual_stage) {
+                animate = true;
+            }
+            if (!self.reduced && active_visual_stage) || meters_visible {
                 self.engine.tap_mono(&mut self.tap);
             }
             if meters_visible {
                 let rate = self.snap.spec.sample_rate.max(44_100);
-                let mut raw_bands = vec![0.0; BANDS];
+                let mut raw_bands = [0.0f32; BANDS];
                 forma_audio::bands::compute(&self.tap, rate, &mut raw_bands);
                 for (dst, &src) in self.bands.iter_mut().zip(&raw_bands) {
                     *dst = if src > *dst {
@@ -2922,8 +3304,15 @@ impl AppState {
                 }
             }
         }
+        let _ = self.audio_envelope.step(
+            &self.tap,
+            self.snap.playing,
+            self.reduced,
+            self.flow_t,
+            dt,
+        );
         let target_energy = if self.snap.playing && !self.reduced {
-            self.engine.energy_envelope()
+            (self.audio_envelope.bass, self.audio_envelope.vocal)
         } else {
             (0.0, 0.0)
         };
@@ -2935,15 +3324,9 @@ impl AppState {
         } else if !self.snap.playing {
             self.audio_energy = (0.0, 0.0);
         }
-        let _ = self.audio_envelope.step(
-            &self.tap,
-            self.snap.playing,
-            self.reduced,
-            self.flow_t,
-            dt,
-        );
         self.stage_backdrop
             .step_time(self.audio_envelope, self.snap.playing, self.reduced, elapsed);
+        self.stage_backdrop.poll_worker(now, window);
         if self.stage_backdrop.step_transition(dt, self.reduced, window) {
             animate = true;
         }
@@ -2979,20 +3362,43 @@ impl AppState {
         if visible && !self.reduced {
             self.flow_t = (self.flow_t + elapsed.min(0.05)) % 96.0;
         }
+        let home_uses_wallpaper = (self.backdrop_path.is_some() || self.desktop_backdrop)
+            && !self.immersive.stage_visible()
+            && self.play_card_lyrics_mix() <= 0.002;
         if self.last_render_animated {
             self.ambient_wake = None;
             window.request_animation_frame();
-        } else if visible && !self.reduced {
-            self.schedule_ambient_frame(now, cx);
+        } else if visible && self.stage_backdrop.has_inflight_work() {
+            // Poll quickly while an async GPU backdrop frame is completing.
+            self.schedule_ambient_frame(now, Duration::from_millis(16), cx);
+        } else if visible && self.snap.playing {
+            // Static library browsing while playing: calm 10 Hz clock/scrubber tick.
+            self.schedule_ambient_frame(now, Duration::from_millis(100), cx);
+        } else if visible && !self.reduced && !self.stage_backdrop_mode.is_static() && !home_uses_wallpaper {
+            // Paused dynamic backdrop: gentle 15 Hz ambient drift instead of 30 Hz burn.
+            self.schedule_ambient_frame(now, Duration::from_millis(66), cx);
         } else {
+            // Paused on static backdrop / reduced motion / hidden: true 0 FPS idle.
             self.ambient_wake = None;
         }
+    }
+}
+
+fn lyric_scene_opacity(stage_phase: f32, has_wallpaper: bool, desktop_opacity: Option<f32>) -> f32 {
+    match desktop_opacity {
+        Some(opacity) => stage_phase * opacity,
+        None if has_wallpaper => stage_phase,
+        None => 1.0,
     }
 }
 
 impl Render for AppState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tick(window, cx);
+        if self.library_mgr.pending_artwork_invalidation {
+            self.library_mgr.pending_artwork_invalidation = false;
+            self.invalidate_local_artwork(window);
+        }
         self.begin_artwork_frame(window);
         #[cfg(target_os = "windows")]
         if self.pending_video_backdrop.is_some() || self.backdrop_viewport.is_some() {
@@ -3014,16 +3420,19 @@ impl Render for AppState {
         let palette = self.palette();
         self.immersive.set_reduced(self.reduced);
         let stage_phase = self.immersive.tick(window);
+        if let Some(timing) = &mut self.timing {
+            timing.cinema_frame(
+                cfg!(windows)
+                    && self.immersive.enabled
+                    && self.stage_backdrop_mode == crate::lyric_backdrop::StageBackdropMode::CinemaBokeh,
+                desktop_visible,
+            );
+        }
         #[cfg(target_os = "windows")]
         if self.caption_appearance != Some(self.theme_light) {
             crate::window_chrome::main_frame(window, palette, self.theme_light);
             self.caption_appearance = Some(self.theme_light);
         }
-        #[cfg(target_os = "windows")]
-        let video_covers_canvas = self.backdrop_image.is_some()
-            && self.backdrop_path.as_deref().is_some_and(crate::video_backdrop::is_video);
-        #[cfg(not(target_os = "windows"))]
-        let video_covers_canvas = false;
         let mut root = div().id("forma-root").size_full().relative()
             .when(!desktop_visible, |root| root.bg(gpui::rgb(palette.canvas)))
             .track_focus(&self.immersive.stage_focus)
@@ -3033,8 +3442,46 @@ impl Render for AppState {
                     cx.notify();
                 }
             }));
-        let custom_media = self.backdrop_image.is_some() || video_covers_canvas;
-        if !custom_media {
+        // Paint the Home layer throughout the transition. The lyric scene fades
+        // over it using the same phase as the immersive workspace.
+        if let Some(image) = self.backdrop_image.clone() {
+            if stage_phase < 1.0 {
+                self.wallpaper_backdrop.sync(&image, window);
+            }
+            root = root.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(if desktop_visible { 0.62 } else { 1.0 })
+                    .child(gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover)),
+            );
+        } else if self.wallpaper_backdrop.frame().is_some() {
+            self.wallpaper_backdrop.clear(window);
+        }
+        let play_card_lyrics = self.play_card_lyrics_mix();
+        let rain_mode = matches!(
+            self.stage_backdrop_mode,
+            crate::lyric_backdrop::StageBackdropMode::NebbiaCover
+                | crate::lyric_backdrop::StageBackdropMode::NebbiaNight
+        );
+        let nebbia_writing = rain_mode
+            && self.lyric_style == crate::lyrics_page::LyricStyle::Nebbia
+            && !self.reduced
+            && ((self.lyrics_view && stage_phase > 0.002) || play_card_lyrics > 0.002);
+        let has_wallpaper = self.backdrop_path.is_some() || self.backdrop_image.is_some();
+        let desktop_opacity = desktop_visible.then_some(
+            if nebbia_writing {
+                0.90
+            } else if rain_mode {
+                0.72
+            } else if self.theme_light {
+                0.64
+            } else {
+                0.70
+            },
+        );
+        let stage_alpha = lyric_scene_opacity(stage_phase, has_wallpaper, desktop_opacity);
+        if stage_alpha > 0.002 || play_card_lyrics > 0.002 {
             let song_id = self.stage_song_id();
             let art = self.displayed_art_light();
             let cover = self.active_play_cover();
@@ -3042,6 +3489,11 @@ impl Render for AppState {
                 .stage_flow
                 .composition()
                 .unwrap_or_else(|| crate::lyric_backdrop::Composition::from_seed(song_id));
+            let nebbia_lyrics = if nebbia_writing {
+                self.lyric.as_ref().map(|l| (l.lyrics.clone(), self.lyric_time()))
+            } else {
+                None
+            };
             let stage_el = self.stage_backdrop.render_stage_element(
                 self.stage_backdrop_mode,
                 song_id,
@@ -3054,70 +3506,48 @@ impl Render for AppState {
                 self.reduced,
                 stage_phase,
                 gpui::px(0.0),
+                nebbia_lyrics,
                 window,
             );
-            let rain_mode = matches!(
-                self.stage_backdrop_mode,
-                crate::lyric_backdrop::StageBackdropMode::NebbiaCover
-                    | crate::lyric_backdrop::StageBackdropMode::NebbiaNight
-            );
-            // When desktop transparency is active, blend the dynamic stage backdrop
-            // translucently over Windows Acrylic blur so both desktop depth and the
-            // lyric backdrop stay continuously visible across every scene.
-            let stage_alpha = if desktop_visible {
-                let (base_a, imm_a) = if rain_mode {
-                    (0.58f32, 0.72f32)
-                } else if self.theme_light {
-                    (0.50f32, 0.64f32)
-                } else {
-                    (0.56f32, 0.70f32)
-                };
-                base_a + (imm_a - base_a) * stage_phase
-            } else {
-                1.0
-            };
+            if stage_alpha > 0.002 {
+                root = root.child(
+                    div().absolute().inset_0().opacity(stage_alpha).child(stage_el),
+                );
+            }
+        }
+        if stage_phase < 1.0 {
+            // Apply the user's selected Canvas optical surface material over the
+            // wallpaper / transparent desktop so the canvas itself shares Forma's
+            // optical material system.
+            let canvas_mat = self.surfaces.get(crate::surface_preferences::SurfaceTarget::Canvas);
+            let [c0, c1, _] = self.displayed_art_light();
+            let canvas_cfg = forma_ui::SurfaceMaterialConfig::new(canvas_mat)
+                .with_opacity_scale(if desktop_visible { 0.45 } else { 0.56 })
+                .with_optics_intensity(0.70)
+                .with_bloom_colors([c0, c1]);
+            let canvas_backdrop = self.wallpaper_backdrop.frame().cloned();
             root = root.child(
                 div()
                     .absolute()
                     .inset_0()
-                    .opacity(stage_alpha)
-                    .child(stage_el),
+                    .opacity(1.0 - stage_phase)
+                    .child(
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                forma_ui::paint_surface_material(
+                                    window,
+                                    bounds,
+                                    0.0,
+                                    canvas_cfg,
+                                    palette,
+                                    canvas_backdrop.as_ref(),
+                                );
+                            },
+                        )
+                        .size_full(),
+                    ),
             );
-            // Smooth Home-mode readability veil that melts away continuously as
-            // `stage_phase` transitions 0 -> 1, avoiding any brightness jump.
-            let home_veil_opacity = (1.0 - stage_phase).clamp(0.0, 1.0);
-            if home_veil_opacity > 0.002 {
-                let scrim_alpha = if desktop_visible {
-                    if self.theme_light { 0x14 } else { 0x1c }
-                } else if self.theme_light {
-                    0x2c
-                } else {
-                    0x36
-                };
-                let scrim = (palette.canvas << 8) | scrim_alpha;
-                root = root.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .opacity(home_veil_opacity)
-                        .bg(gpui::rgba(scrim)),
-                );
-            }
-        } else {
-            self.stage_backdrop.clear(window);
-            if let Some(image) = self.backdrop_image.clone().filter(|_| !video_covers_canvas) {
-                root = root.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .opacity(if desktop_visible { 0.62 } else { 1.0 })
-                        .child(
-                            gpui::img(image)
-                                .size_full()
-                                .object_fit(gpui::ObjectFit::Cover),
-                        ),
-                );
-            }
         }
         let normal = div().id("home-workspace")
             .absolute().inset_0()
@@ -3126,7 +3556,11 @@ impl Render for AppState {
             .size_full()
             .when(self.content_top > 0.0, |root| {
                 #[cfg(target_os = "windows")]
-                let root = root.child(crate::window_chrome::titlebar(window, palette, normal_desktop));
+                let root = root.child(crate::window_chrome::titlebar(
+                    window,
+                    palette,
+                    normal_desktop,
+                ));
                 root
             })
             .opacity(1.0 - stage_phase);
@@ -3149,7 +3583,8 @@ impl Render for AppState {
                 .child(self.render_login(cx))
                 .child(self.render_online_list(cx))
                 .child(self.render_search(cx))
-                .child(self.render_output_dialog(window, cx)));
+                .child(self.render_output_dialog(window, cx))
+                .child(self.render_library_modals(window, cx)));
         if self.toast.is_visible() {
             root = root.child(
                 div()
@@ -3185,15 +3620,34 @@ fn config_path() -> Option<PathBuf> {
     app_profile_dir().map(|dir| dir.join("library.txt"))
 }
 
-pub fn saved_library_dir() -> Option<PathBuf> {
-    let path = config_path()?;
-    let text = std::fs::read_to_string(path).ok()?;
-    let dir = PathBuf::from(text.trim());
-    if dir.as_os_str().is_empty() {
-        None
-    } else {
-        Some(dir)
+fn playlists_path() -> Option<PathBuf> {
+    app_profile_dir().map(|dir| dir.join("playlists.json"))
+}
+
+pub fn saved_library_dirs() -> Vec<PathBuf> {
+    let Some(path) = config_path() else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let p = PathBuf::from(trimmed);
+        if !dirs.contains(&p) {
+            dirs.push(p);
+        }
     }
+    dirs
+}
+
+#[allow(dead_code)]
+pub fn saved_library_dir() -> Option<PathBuf> {
+    saved_library_dirs().into_iter().next()
 }
 
 struct Settings {
@@ -3212,7 +3666,7 @@ struct Settings {
     desktop_lyrics_font_scale: f32,
     desktop_lyrics_theme: crate::desktop_lyrics::DesktopLyricsTheme,
     light: bool,
-    material: AetherPreset,
+    surfaces: SurfacePreferences,
     reduced: bool,
     volume: f32,
     quality: netease::Quality,
@@ -3244,7 +3698,7 @@ impl Default for Settings {
             show_romanization: false,
             word_reveal: true,
             light: true,
-            material: AetherPreset::Clear,
+            surfaces: SurfacePreferences::default(),
             reduced: false,
             volume: 1.0,
             quality: netease::Quality::Lossless,
@@ -3313,8 +3767,7 @@ fn load_settings() -> Settings {
                 s.desktop_lyrics_theme = crate::desktop_lyrics::DesktopLyricsTheme::from_id(v.trim());
             }
             "lyric_style" => {
-                s.lyric_style = crate::lyrics_page::LyricStyle::ALL.into_iter()
-                    .find(|style| style.id() == v.trim()).unwrap_or_default();
+                s.lyric_style = crate::lyrics_page::LyricStyle::from_id(v.trim());
             }
             "stage_backdrop" => {
                 s.stage_backdrop_mode = crate::lyric_backdrop::StageBackdropMode::from_id(v.trim());
@@ -3323,10 +3776,8 @@ fn load_settings() -> Settings {
             "lyric_romanization" => s.show_romanization = v.trim() == "1",
             "lyric_word_reveal" => s.word_reveal = v.trim() != "0",
             "theme" => s.light = v.trim() != "dark",
-            "material" => {
-                if let Some(preset) = AetherPreset::all().into_iter().find(|preset| preset.label() == v.trim()) {
-                    s.material = preset;
-                }
+            key if key == "material" || key.starts_with("material.") => {
+                s.surfaces.read_setting(key, v.trim());
             }
             "flow" => s.reduced = v.trim() == "off",
             "volume" => s.volume = v.trim().parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0),
@@ -3350,6 +3801,13 @@ fn load_settings() -> Settings {
             _ => {}
         }
     }
+    // Keep saved stage backdrop synced 1-to-1 with the unified lyric scene
+    // (preserving NebbiaCover when Nebbia is selected).
+    if !(s.lyric_style == crate::lyrics_page::LyricStyle::Nebbia
+        && s.stage_backdrop_mode == crate::lyric_backdrop::StageBackdropMode::NebbiaCover)
+    {
+        s.stage_backdrop_mode = s.lyric_style.paired_backdrop();
+    }
     s
 }
 
@@ -3366,8 +3824,8 @@ impl AppState {
         static WRITER: OrderedStateWriter = OrderedStateWriter::new();
         static LAST_SAVED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
         if let Some(path) = settings_path() {
-            let text = format!(
-                "theme={}\nflow={}\nvolume={:.3}\nquality={}\nshuffle={}\nrepeat={}\nmaterial={}\nlyric_style={}\nstage_backdrop={}\nlyric_translation={}\nlyric_romanization={}\nlyric_word_reveal={}\nbackdrop={}\ndesktop_backdrop={}\nvideo_backdrop_save_resources={}\ndesktop_lyrics_backing={}\ndesktop_lyrics_topmost={}\ndesktop_lyrics_two_line={}\ndesktop_lyrics_font_scale={:.2}\ndesktop_lyrics_theme={}\naudio_mode={}\naudio_device={}\ndsp_peq_enabled={}\ndsp_preamp={:.2}\ndsp_preset={}\ndsp_bands={}\ndsp_crossfeed={}\ndsp_rg={}\ndsp_rg_clip={}\ndsp_dsd={}\n",
+            let mut text = format!(
+                "theme={}\nflow={}\nvolume={:.3}\nquality={}\nshuffle={}\nrepeat={}\nlyric_style={}\nstage_backdrop={}\nlyric_translation={}\nlyric_romanization={}\nlyric_word_reveal={}\nbackdrop={}\ndesktop_backdrop={}\nvideo_backdrop_save_resources={}\ndesktop_lyrics_backing={}\ndesktop_lyrics_topmost={}\ndesktop_lyrics_two_line={}\ndesktop_lyrics_font_scale={:.2}\ndesktop_lyrics_theme={}\naudio_mode={}\naudio_device={}\ndsp_peq_enabled={}\ndsp_preamp={:.2}\ndsp_preset={}\ndsp_bands={}\ndsp_crossfeed={}\ndsp_rg={}\ndsp_rg_clip={}\ndsp_dsd={}\n",
                 if self.theme_light { "light" } else { "dark" },
                 if self.reduced { "off" } else { "on" },
                 self.snap.volume,
@@ -3378,7 +3836,6 @@ impl AppState {
                     RepeatMode::One => "one",
                     RepeatMode::Off => "off",
                 },
-                self.material.label(),
                 self.lyric_style.id(),
                 self.stage_backdrop_mode.id(),
                 u8::from(self.show_translation),
@@ -3403,6 +3860,7 @@ impl AppState {
                 u8::from(self.dsp.rg_prevent_clipping),
                 self.dsp.dsd_mode.id(),
             );
+            self.surfaces.write_settings(&mut text);
             {
                 let mut saved = LAST_SAVED.lock().unwrap_or_else(|e| e.into_inner());
                 if !wait_for_write && saved.as_deref() == Some(text.as_str()) {
@@ -3489,11 +3947,44 @@ fn absolute_session_path(path: &std::path::Path) -> PathBuf {
 }
 
 fn save_last_session(path: &std::path::Path, pos: f64, wait_for_write: bool) {
-    static WRITER: OrderedStateWriter = OrderedStateWriter::new();
-    if let Some(file) = last_session_path() {
-        let pos = if pos.is_finite() { pos.max(0.0) } else { 0.0 };
-        let text = format!("{}\n{:.3}", absolute_session_path(path).display(), pos);
-        WRITER.write(file, text, wait_for_write);
+    LastSession::Local(path.to_owned(), pos).save(wait_for_write);
+}
+
+enum LastSession {
+    Local(PathBuf, f64),
+    Online(netease::OnlineSong),
+}
+
+impl LastSession {
+    const ONLINE_HEADER: &str = "forma-online-v1";
+
+    fn encode(&self) -> Option<String> {
+        match self {
+            Self::Local(path, pos) => {
+                let pos = if pos.is_finite() { pos.max(0.0) } else { 0.0 };
+                Some(format!("{}\n{pos:.3}", absolute_session_path(path).display()))
+            }
+            Self::Online(song) => Some(format!("{}\n{}", Self::ONLINE_HEADER, serde_json::to_string(song).ok()?)),
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let mut lines = text.trim_start_matches('\u{feff}').lines();
+        let first = lines.next()?.trim();
+        if first == Self::ONLINE_HEADER {
+            let song: netease::OnlineSong = serde_json::from_str(lines.next()?).ok()?;
+            return (!song.id.is_empty() && !song.provider.is_empty()).then_some(Self::Online(song));
+        }
+        let position = lines.next().and_then(|line| line.trim().parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value >= 0.0).unwrap_or(0.0);
+        (!first.is_empty()).then(|| Self::Local(PathBuf::from(first), position))
+    }
+
+    fn save(&self, wait_for_write: bool) {
+        static WRITER: OrderedStateWriter = OrderedStateWriter::new();
+        if let (Some(file), Some(text)) = (last_session_path(), self.encode()) {
+            WRITER.write(file, text, wait_for_write);
+        }
     }
 }
 
@@ -3525,30 +4016,61 @@ impl OrderedStateWriter {
     }
 }
 
-fn load_last_session() -> Option<(PathBuf, f64)> {
+fn load_last_session() -> Option<LastSession> {
     let file = last_session_path()?;
     let text = std::fs::read_to_string(file).ok()?;
-    let mut lines = text.lines();
-    let path = PathBuf::from(lines.next()?.trim());
-    let pos = lines.next().and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(0.0);
-    if path.as_os_str().is_empty() {
-        None
-    } else {
-        Some((path, pos))
-    }
+    LastSession::parse(&text)
 }
 
-fn save_library_dir(dir: &std::path::Path) {
+fn save_library_dirs(dirs: &[PathBuf]) {
     if let Some(path) = config_path() {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = std::fs::write(path, dir.to_string_lossy().as_bytes());
+        let body = dirs
+            .iter()
+            .map(|d| d.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let _ = std::fs::write(path, body.as_bytes());
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn playback_session_decodes_legacy_local_and_round_trips_online() {
+        use super::*;
+        let LastSession::Local(path, position) = LastSession::parse("music/雨夜.flac\n12.250").unwrap() else {
+            panic!("legacy session must be local");
+        };
+        assert_eq!(path, PathBuf::from("music/雨夜.flac"));
+        assert_eq!(position, 12.25);
+        let session = LastSession::Online(netease::OnlineSong {
+            provider: "netease".into(), id: "1234".into(), title: "雾窗".into(), artist: "测试".into(),
+            album: "测试专辑".into(), album_id: None, duration: 90.0, cover_url: None,
+        });
+        let LastSession::Online(song) = LastSession::parse(&session.encode().unwrap()).unwrap() else {
+            panic!("online session must restore its provider and track");
+        };
+        assert_eq!((song.provider.as_str(), song.id.as_str(), song.title.as_str()), ("netease", "1234", "雾窗"));
+        assert!(LastSession::parse("forma-online-v1\n{}").is_none());
+    }
+
+    #[gpui::test]
+    fn restoring_online_session_selects_the_song_without_starting_audio(cx: &mut TestAppContext) {
+        let state = cx.new(|cx| AppState::new(cx, testlib()));
+        state.update(cx, |state, cx| {
+            state.restore_online_session(netease::OnlineSong {
+                provider: "netease".into(), id: "42".into(), title: "雾窗".into(), artist: "测试".into(),
+                album: String::new(), album_id: None, duration: 90.0, cover_url: None,
+            }, cx);
+            assert_eq!(state.now_online.as_ref().unwrap().title, "雾窗");
+            assert_eq!(state.online_queue[state.online_queue_pos].id, "42");
+            assert!(state.active_online_request.is_none());
+            assert!(!state.engine.snapshot().playing);
+        });
+    }
     use super::*;
     use gpui::TestAppContext;
 
@@ -3561,6 +4083,16 @@ mod tests {
         assert!(settings_path().is_none());
         assert!(last_session_path().is_none());
         assert!(config_path().is_none());
+        assert!(playlists_path().is_none());
+    }
+
+    #[test]
+    fn lyric_scene_fades_with_workspace_over_wallpaper_and_desktop() {
+        for phase in [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5] {
+            assert_eq!(lyric_scene_opacity(phase, true, None), phase);
+            assert_eq!(lyric_scene_opacity(phase, false, Some(0.8)), phase * 0.8);
+            assert_eq!(lyric_scene_opacity(phase, false, None), 1.0);
+        }
     }
 
     #[gpui::test]
@@ -3591,26 +4123,48 @@ mod tests {
 
     #[gpui::test]
     fn play_index_updates_engine_and_selection(cx: &mut TestAppContext) {
-        let app = cx.new(|cx| AppState::new(cx, testlib()));
+        let dir = tempfile::tempdir().unwrap();
+        let wav_path = dir.path().join("02 - 林岸 - 慢速城.wav");
+        // Write a tiny valid 44.1 kHz 16-bit stereo 0.25s silent WAV fixture.
+        let frames: u32 = 11_025;
+        let data_bytes: u32 = frames * 4;
+        let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&44_100u32.to_le_bytes());
+        wav.extend_from_slice(&(44_100u32 * 4).to_le_bytes());
+        wav.extend_from_slice(&4u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        wav.resize(44 + data_bytes as usize, 0);
+        std::fs::write(&wav_path, &wav).unwrap();
+
+        let app = cx.new(|cx| AppState::new(cx, dir.path().to_path_buf()));
         app.update(cx, |s, cx| {
-            s.tracks = forma_library::scan(&testlib());
-            let i = s.tracks.iter().position(|t| t.title == "慢速城").unwrap();
+            s.tracks = forma_library::scan(dir.path());
+            let i = s
+                .tracks
+                .iter()
+                .position(|t| t.path.ends_with("02 - 林岸 - 慢速城.wav"))
+                .unwrap();
             s.play_index(i, cx);
         });
         let mut snap = app.update(cx, |s, _| s.engine.snapshot());
         for _ in 0..100 {
-            if snap.playing && snap.track.ends_with("02 - 林岸 - 慢速城.flac") {
+            if snap.playing && snap.track.ends_with("02 - 林岸 - 慢速城.wav") {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
             snap = app.update(cx, |s, _| s.engine.snapshot());
         }
         assert!(snap.playing);
-        assert!(snap.track.ends_with("02 - 林岸 - 慢速城.flac"));
-        assert_eq!(
-            app.update(cx, |s, _| s.selected.map(|i| s.tracks[i].title.clone())),
-            Some("慢速城".to_string())
-        );
+        assert!(snap.track.ends_with("02 - 林岸 - 慢速城.wav"));
+        assert!(app.update(cx, |s, _| s.selected == Some(0)));
     }
 
     #[gpui::test]
@@ -3724,6 +4278,133 @@ mod tests {
             s.palette_motion.set_reduced(true);
             s.palette_motion.retarget([0x123456, 0x654321, 0xabcdef]);
             assert!(s.palette_motion.is_settled());
+        });
+    }
+
+    #[gpui::test]
+    fn library_management_multi_folder_playlists_and_tag_sync(cx: &mut TestAppContext) {
+        let app = cx.new(|cx| AppState::new(cx, testlib()));
+        app.update(cx, |s, cx| {
+            // Multi-folder invariant: dedupe + keep at least one primary folder
+            let primary = s.library_dir.clone();
+            let extra = primary.join("extra_hi_res");
+            s.add_library_dir(extra.clone(), cx);
+            assert_eq!(s.library_dirs.len(), 2);
+            s.add_library_dir(extra.clone(), cx);
+            assert_eq!(s.library_dirs.len(), 2);
+            s.remove_library_dir(1, cx);
+            assert_eq!(s.library_dirs.len(), 1);
+            s.remove_library_dir(0, cx);
+            assert_eq!(s.library_dirs.len(), 1);
+
+            // Synthetic local tracks for playlists, favorites & in-memory tag sync
+            let mk = |name: &str, title: &str| forma_library::Track {
+                path: PathBuf::from(format!("D:/Music/{name}.flac")),
+                title: title.into(),
+                artist: "Artist A".into(),
+                album: "Album One".into(),
+                online_album_id: None,
+                album_artist: None,
+                published: None,
+                track_no: 1,
+                disc_no: 1,
+                genre: None,
+                cue_start: None,
+                cue_end: None,
+                rg_track_gain: None,
+                rg_track_peak: None,
+                rg_album_gain: None,
+                rg_album_peak: None,
+                dr: None,
+                duration: 200.0,
+                spec: forma_audio::AudioSpec {
+                    sample_rate: 96_000,
+                    channels: 2,
+                    bit_depth: 24,
+                    codec: "FLAC".into(),
+                },
+                lossless: true,
+                cover: None,
+            };
+            s.tracks = vec![mk("01", "First Song"), mk("02", "Second Song")];
+            s.rebuild_local_shelves();
+
+            // Favorites + dock like works on local tracks
+            s.selected = Some(0);
+            s.toggle_like_current(cx);
+            assert!(s.is_local_track_favorite(0));
+            assert_eq!(s.resolved_favorite_indices(), vec![0]);
+            s.toggle_like_current(cx);
+            assert!(!s.is_local_track_favorite(0));
+
+            // Local playlists CRUD & reorder
+            let pl_id = s.create_local_playlist("试音精选".into(), cx).unwrap();
+            s.add_track_to_playlist(&pl_id, 0, cx);
+            s.add_track_to_playlist(&pl_id, 1, cx);
+            assert_eq!(s.resolved_playlist_indices(&pl_id), vec![0, 1]);
+            s.move_playlist_track(&pl_id, 1, 0, cx);
+            assert_eq!(s.resolved_playlist_indices(&pl_id), vec![1, 0]);
+            s.rename_local_playlist(&pl_id, "深夜试音".into(), cx);
+            assert_eq!(
+                s.playlist_store
+                    .playlists
+                    .iter()
+                    .find(|p| p.id == pl_id)
+                    .unwrap()
+                    .name,
+                "深夜试音"
+            );
+            s.remove_track_from_playlist_at(&pl_id, 0, cx);
+            assert_eq!(s.resolved_playlist_indices(&pl_id), vec![0]);
+            s.delete_local_playlist(&pl_id, cx);
+            assert!(!s.playlist_store.playlists.iter().any(|p| p.id == pl_id));
+
+            // In-memory tag patch updates tracks & album shelves immediately
+            s.apply_tag_patch_in_memory(
+                &[0, 1],
+                &forma_library::TrackTagPatch {
+                    album: Some("Remastered Album".into()),
+                    genre: Some("Jazz".into()),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(s.tracks[0].album, "Remastered Album");
+            assert_eq!(s.tracks[1].genre.as_deref(), Some("Jazz"));
+            assert_eq!(s.album_shelf[0].title, "Remastered Album");
+
+            // In-app delete confirmation protects CUE slices and pruning keeps
+            // selected index, manual queue, favorites, playlists, and search clean.
+            let mut cue_track = mk("03", "Cue Slice");
+            cue_track.cue_start = Some(12.0);
+            s.tracks.push(cue_track);
+            s.rebuild_local_shelves();
+            s.request_delete_tracks(vec![2], "删除 CUE", cx);
+            assert!(s.library_mgr.delete_confirm.as_ref().is_some_and(|c| c.has_cue));
+            s.library_mgr.delete_confirm = None;
+
+            s.selected = Some(1);
+            s.toggle_local_favorite(0, cx);
+            let pl2 = s.create_local_playlist("待删同步".into(), cx).unwrap();
+            s.add_track_to_playlist(&pl2, 0, cx);
+            s.add_track_to_playlist(&pl2, 1, cx);
+            s.manual_queue.push_back(QueuedTrack {
+                id: 99,
+                track: QueueTrack::Local(s.tracks[0].path.clone(), None),
+            });
+            s.manual_queue.push_back(QueuedTrack {
+                id: 100,
+                track: QueueTrack::Local(s.tracks[1].path.clone(), None),
+            });
+            s.search_local = vec![0, 1];
+            let first_path = s.tracks[0].path.clone();
+            s.prune_deleted_local_tracks(&[first_path], cx);
+            assert_eq!(s.tracks.len(), 2);
+            assert_eq!(s.selected, Some(0));
+            assert_eq!(s.tracks[0].title, "Second Song");
+            assert!(s.resolved_favorite_indices().is_empty());
+            assert_eq!(s.resolved_playlist_indices(&pl2), vec![0]);
+            assert_eq!(s.manual_queue.len(), 1);
+            assert!(s.search_local.is_empty());
         });
     }
 }

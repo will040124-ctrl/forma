@@ -320,6 +320,17 @@ impl GpuBackdrop {
         settings: NebbiaSettings,
         cover: Option<NebbiaCover<'_>>,
     ) -> Option<Vec<u8>> {
+        self.render_nebbia_wiped(width, height, settings, cover, None)
+    }
+
+    pub fn render_nebbia_wiped(
+        &self,
+        width: u32,
+        height: u32,
+        settings: NebbiaSettings,
+        cover: Option<NebbiaCover<'_>>,
+        _wipe: Option<crate::NebbiaWipe<'_>>,
+    ) -> Option<Vec<u8>> {
         self.nebbia.get_or_init(|| NebbiaRenderer::new(&self.device))
             .render(&self.device, &self.queue, width, height, settings, cover)
     }
@@ -528,6 +539,18 @@ impl GpuBackdrop {
 
         read_target_rgba(&self.device, target)
     }
+
+    pub fn try_get() -> Option<&'static Self> {
+        Self::shared()
+    }
+
+    pub fn release_nebbia(&self) {}
+
+    pub fn release_stage_target(&self) {
+        if let Ok(mut target) = self.target.lock() {
+            *target = None;
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -580,6 +603,26 @@ mod tests {
         let cover_scene = gpu.render_nebbia(96, 60, NebbiaSettings { mode: NebbiaMode::CoverBokeh, ..settings }, Some(cover)).unwrap();
         assert_ne!(cover_scene, night);
         assert!(cover_scene.chunks_exact(4).all(|pixel| pixel[3] == 255));
+
+        let mut wipe_mask = vec![0u8; 96 * 60];
+        for y in 20..40 {
+            for x in 30..66 {
+                wipe_mask[y * 96 + x] = 255;
+            }
+        }
+        let wipe = crate::NebbiaWipe {
+            width: 96,
+            height: 60,
+            mask: &wipe_mask,
+            extra_drops: &[crate::NebbiaDrop {
+                shape: [0.5, 0.5, 0.02, 1.2],
+                trail: [0.35, 1.2, 0.0, 0.5],
+            }],
+            spotlight: [0.5, 0.5, 0.25, 0.85],
+        };
+        let wiped = gpu.render_nebbia_wiped(96, 60, settings, None, Some(wipe)).unwrap();
+        assert_ne!(wiped, night);
+        assert!(wiped.chunks_exact(4).all(|pixel| pixel[3] == 255));
     }
 
     #[test]
@@ -693,6 +736,7 @@ mod tests {
         assert!(out.chunks_exact(4).any(|p| p[0] > 10 && p[2] > 20));
     }
 
+    #[cfg(windows)]
     #[test]
     fn cinema_bokeh_and_liquid_chrome_render_opaque_dynamic_frames() {
         let Some(gpu) = GpuBackdrop::shared() else {

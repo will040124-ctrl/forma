@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use etagere::BucketedAtlasAllocator;
 use parking_lot::Mutex;
 use windows::Win32::Graphics::{
@@ -21,10 +23,15 @@ struct DirectXAtlasTextures {
     monochrome_textures: AtlasTextureList<DirectXAtlasTexture>,
     polychrome_textures: AtlasTextureList<DirectXAtlasTexture>,
     subpixel_textures: AtlasTextureList<DirectXAtlasTexture>,
+    /// 2-slot FIFO recycle ring for freed Polychrome textures (e.g. dynamic
+    /// stage backdrops replaced at 30fps) so frame N reuses frame N-2's
+    /// `ID3D11Texture2D` without colliding with frame N-1 still in flight on GPU.
+    recycled_polychrome: VecDeque<DirectXAtlasTexture>,
 }
 
 struct DirectXAtlasTexture {
     id: AtlasTextureId,
+    size: Size<DevicePixels>,
     bytes_per_pixel: u32,
     allocator: BucketedAtlasAllocator,
     texture: ID3D11Texture2D,
@@ -40,6 +47,7 @@ impl DirectXAtlas {
             monochrome_textures: Default::default(),
             polychrome_textures: Default::default(),
             subpixel_textures: Default::default(),
+            recycled_polychrome: VecDeque::with_capacity(2),
         })))
     }
 
@@ -68,6 +76,7 @@ impl DirectXAtlas {
             textures.monochrome_textures = AtlasTextureList::default();
             textures.polychrome_textures = AtlasTextureList::default();
             textures.subpixel_textures = AtlasTextureList::default();
+            textures.recycled_polychrome.clear();
         });
     }
 }
@@ -123,6 +132,13 @@ impl AtlasBackend for DirectXAtlasTextures {
             texture.decrement_ref_count();
             if texture.is_unreferenced() {
                 textures.free_list.push(texture.id.index as usize);
+                if id.kind == AtlasTextureKind::Polychrome {
+                    texture.allocator.clear();
+                    if self.recycled_polychrome.len() >= 2 {
+                        self.recycled_polychrome.pop_front();
+                    }
+                    self.recycled_polychrome.push_back(texture);
+                }
             } else {
                 *texture_slot = Some(texture);
             }
@@ -172,6 +188,26 @@ impl DirectXAtlasTextures {
             height: DevicePixels(16384),
         };
         let size = min_size.min(&MAX_ATLAS_SIZE).max(&DEFAULT_ATLAS_SIZE);
+        if kind == AtlasTextureKind::Polychrome {
+            while let Some(mut recycled) = self.recycled_polychrome.pop_front() {
+                if recycled.size == size {
+                    let texture_list = &mut self.polychrome_textures;
+                    let index = texture_list.free_list.pop();
+                    recycled.id = AtlasTextureId {
+                        index: index.unwrap_or(texture_list.textures.len()) as u32,
+                        kind,
+                    };
+                    recycled.live_atlas_keys = 0;
+                    return if let Some(ix) = index {
+                        texture_list.textures[ix] = Some(recycled);
+                        texture_list.textures.get_mut(ix).unwrap().as_mut()
+                    } else {
+                        texture_list.textures.push(Some(recycled));
+                        texture_list.textures.last_mut().unwrap().as_mut()
+                    };
+                }
+            }
+        }
         let pixel_format;
         let bind_flag;
         let bytes_per_pixel;
@@ -235,6 +271,7 @@ impl DirectXAtlasTextures {
                 index: index.unwrap_or(texture_list.textures.len()) as u32,
                 kind,
             },
+            size,
             bytes_per_pixel,
             allocator: etagere::BucketedAtlasAllocator::new(device_size_to_etagere(size)),
             texture,
@@ -416,5 +453,36 @@ mod tests {
 
         let tile_b = insert_tile(&atlas, big_key_b, big);
         assert_eq!(tile_b.texture_id, keeper_tile.texture_id);
+    }
+
+    #[test]
+    fn test_polychrome_texture_recycling_reuses_same_size_and_drops_on_resize() {
+        let Some(atlas) = create_atlas() else {
+            return;
+        };
+
+        let frame_size = Size {
+            width: DevicePixels(1280),
+            height: DevicePixels(720),
+        };
+        let key_a = make_image_key(101);
+        let key_b = make_image_key(102);
+        let key_c = make_image_key(103);
+
+        let tile_a = insert_tile(&atlas, key_a.clone(), frame_size);
+        atlas.remove(&key_a);
+        assert_eq!(atlas.0.lock().backend.recycled_polychrome.len(), 1);
+
+        let tile_b = insert_tile(&atlas, key_b.clone(), frame_size);
+        assert_eq!(tile_b.texture_id, tile_a.texture_id);
+        assert!(atlas.0.lock().backend.recycled_polychrome.is_empty());
+
+        atlas.remove(&key_b);
+        let resized = Size {
+            width: DevicePixels(1120),
+            height: DevicePixels(632),
+        };
+        let _tile_c = insert_tile(&atlas, key_c, resized);
+        assert!(atlas.0.lock().backend.recycled_polychrome.is_empty());
     }
 }

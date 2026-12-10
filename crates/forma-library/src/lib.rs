@@ -1,21 +1,30 @@
 //! Local music library: recursive scan, tags, embedded covers, lyric sources.
 //! Deliberately GPUI-free and AGPL-free: lyric *parsing* lives in the app crate.
 
+pub mod analyze;
 mod catalog_index;
 pub mod cover;
 pub mod cue;
+pub mod dedupe;
 pub mod lyrics;
 pub mod ncm;
+pub mod playlists;
 pub mod scan;
 pub mod tag;
 
+pub use analyze::{analyze_track_loudness, compute_album_gain, LoudnessAnalysis};
 pub use catalog_index::CatalogIndex;
 pub use cover::{cover_rgba, file_cover_rgba, resize_png, Cover};
 pub use cue::{parse_cue_file, CueSheet, CueTrack};
+pub use dedupe::{fidelity_score, find_duplicates, DuplicateGroup, DuplicateItem};
 pub use lyrics::{lyrics_source, LyricSource};
 pub use ncm::{decode_to, is_ncm, NcmMeta};
-pub use scan::{read_catalog_track, read_track, scan, scan_catalog, scan_catalog_until_cancelled};
-pub use tag::embed_track_metadata;
+pub use playlists::{LocalPlaylist, PlaylistStore, TrackKey};
+pub use scan::{
+    read_catalog_track, read_track, scan, scan_catalog, scan_catalog_until_cancelled,
+    scan_multi_catalog_until_cancelled,
+};
+pub use tag::{batch_write_album_tags, embed_track_metadata, write_track_tags, TrackTagPatch};
 
 use forma_audio::AudioSpec;
 use std::path::PathBuf;

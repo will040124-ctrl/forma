@@ -493,6 +493,8 @@ struct Quad {
     Hsla border_color;
     Corners corner_radii;
     Edges border_widths;
+    uint corner_exponent;
+    uint pad;
 };
 
 bool has_rounded_corners(Corners corner_radii) {
@@ -626,7 +628,15 @@ float4 quad_fragment(QuadFragmentInput input): SV_Target {
     }
 
     // Signed distance of the point to the outside edge of the quad's border
-    float outer_sdf = quad_sdf_impl(corner_center_to_point, corner_radius);
+    float outer_sdf;
+    if (quad.corner_exponent == 0u || corner_center_to_point.x <= 0.0 || corner_center_to_point.y <= 0.0) {
+        outer_sdf = quad_sdf_impl(corner_center_to_point, corner_radius);
+    } else {
+        float major = max(corner_center_to_point.x, corner_center_to_point.y);
+        float minor = min(corner_center_to_point.x, corner_center_to_point.y);
+        float exponent = asfloat(quad.corner_exponent);
+        outer_sdf = major * pow(1.0 + pow(minor / major, exponent), 1.0 / exponent) - corner_radius;
+    }
 
     // Approximate signed distance of the point to the inside edge of the quad's
     // border. It is negative outside this edge (within the border), and
@@ -886,7 +896,7 @@ struct Shadow {
     Bounds shape_bounds;
     Corners shape_corner_radii;
     uint inset;
-    uint pad; // align to 8 bytes
+    uint corner_exponent; // Zero for standard GPUI shadows.
 };
 
 struct PreparedBlurredRoundedRect {
@@ -981,8 +991,31 @@ ShadowFragmentInput shadow_vertex(uint vertex_id: SV_VertexID, uint instance_id:
     return output;
 }
 
+float shadow_superellipse_distance(float2 pt, Bounds bounds, float radius, float exponent) {
+    float2 half_size = bounds.size * 0.5;
+    radius = min(radius, min(half_size.x, half_size.y));
+    float2 local = abs(pt - bounds.origin - half_size) - half_size + radius;
+    if (local.x <= 0. || local.y <= 0.) return max(local.x, local.y) - radius;
+    return pow(pow(local.x, exponent) + pow(local.y, exponent), 1. / exponent) - radius;
+}
+
 float4 shadow_fragment(ShadowFragmentInput input): SV_TARGET {
     Shadow shadow = shadows[input.shadow_id];
+
+    if (shadow.corner_exponent != 0u) {
+        Bounds source;
+        source.origin = float2(shadow.corner_radii.top_left, shadow.corner_radii.top_right);
+        source.size = float2(shadow.corner_radii.bottom_left, shadow.corner_radii.bottom_right);
+        float exponent = asfloat(shadow.corner_exponent);
+        float radius = shadow.shape_corner_radii.top_left;
+        float edge = shadow_superellipse_distance(input.position.xy, source, radius, exponent);
+        if (edge <= -0.5) return float4(0., 0., 0., 0.);
+        float distance = shadow_superellipse_distance(input.position.xy, shadow.shape_bounds, radius, exponent);
+        float falloff = shadow.blur_radius > 0.
+            ? 0.5 * (1. - erf7(distance / (sqrt(2.) * shadow.blur_radius)))
+            : saturate(0.5 - distance);
+        return input.color * float4(1., 1., 1., falloff * saturate(0.5 + edge));
+    }
 
     float alpha;
     if (shadow.blur_radius == 0.) {

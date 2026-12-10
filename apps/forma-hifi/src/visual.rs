@@ -308,39 +308,6 @@ impl Element for Goniometer {
         let radius = (f32::from(bounds.size.width).min(f32::from(bounds.size.height)) * 0.46).max(8.0);
 
         let mut grid = PathBuilder::fill();
-        let segs = 36usize;
-        for i in 0..segs {
-            let a0 = 2.0 * std::f32::consts::PI * i as f32 / segs as f32;
-            let a1 = 2.0 * std::f32::consts::PI * (i + 1) as f32 / segs as f32;
-            let (x0, y0) = (cx + radius * a0.cos(), cy + radius * a0.sin());
-            let (x1, y1) = (cx + radius * a1.cos(), cy + radius * a1.sin());
-            let (ix0, iy0) = (cx + (radius - 0.8) * a0.cos(), cy + (radius - 0.8) * a0.sin());
-            let (ix1, iy1) = (cx + (radius - 0.8) * a1.cos(), cy + (radius - 0.8) * a1.sin());
-            grid.add_polygon(
-                &[point(px(x0), px(y0)), point(px(x1), px(y1)), point(px(ix1), px(iy1)), point(px(ix0), px(iy0))],
-                true,
-            );
-        }
-        // Vertical (Mid) & horizontal (Side) axes
-        grid.add_polygon(
-            &[
-                point(px(cx - 0.4), px(cy - radius)),
-                point(px(cx + 0.4), px(cy - radius)),
-                point(px(cx + 0.4), px(cy + radius)),
-                point(px(cx - 0.4), px(cy + radius)),
-            ],
-            true,
-        );
-        grid.add_polygon(
-            &[
-                point(px(cx - radius), px(cy - 0.4)),
-                point(px(cx + radius), px(cy - 0.4)),
-                point(px(cx + radius), px(cy + 0.4)),
-                point(px(cx - radius), px(cy + 0.4)),
-            ],
-            true,
-        );
-        let mut grid = PathBuilder::fill();
         let mut sub_grid = PathBuilder::fill();
         let segs = 36usize;
         for i in 0..segs {
@@ -780,11 +747,20 @@ pub fn rgba_to_render_image(rgba: &[u8], width: u32, height: u32) -> Option<Arc<
     if width == 0 || height == 0 || rgba.len() < expected {
         return None;
     }
-    let mut bgra = rgba[..expected].to_vec();
-    for pixel in bgra.chunks_exact_mut(4) {
+    rgba_vec_to_render_image(rgba[..expected].to_vec(), width, height)
+}
+
+/// Zero-copy owned RGBA8 → GPUI `RenderImage` conversion (in-place R↔B swizzle).
+pub fn rgba_vec_to_render_image(mut rgba: Vec<u8>, width: u32, height: u32) -> Option<Arc<RenderImage>> {
+    let expected = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    if width == 0 || height == 0 || rgba.len() < expected {
+        return None;
+    }
+    rgba.truncate(expected);
+    for pixel in rgba.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    let buffer = image::RgbaImage::from_raw(width, height, bgra)?;
+    let buffer = image::RgbaImage::from_raw(width, height, rgba)?;
     let frame = image::Frame::new(buffer);
     Some(Arc::new(RenderImage::new(smallvec::smallvec![frame])))
 }

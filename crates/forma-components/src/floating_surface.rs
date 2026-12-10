@@ -1,7 +1,12 @@
 use std::rc::Rc;
 
-use forma_gpui::{GlassBackdropFrame, MaterialSurface, paint_glass_plate, paint_glass_region};
-use forma_material::{GlassTier, InteractionSpecs, MaterialSpec};
+use forma_gpui::{
+    GlassBackdropFrame, MaterialSurface, paint_glass_plate, paint_glass_region,
+    paint_surface_material, paint_surface_material_region,
+};
+use forma_material::{
+    GlassTier, InteractionSpecs, MaterialSpec, SurfaceMaterial, SurfaceMaterialConfig,
+};
 use forma_theme::{ControlMetrics, ControlPalette, RadiusScale};
 use gpui::{
     AnimationExt, AnyElement, Bounds, Context, ElementId, Entity, FocusHandle, MouseButton,
@@ -14,6 +19,7 @@ use crate::support::{spring_playback, sub_id};
 pub struct GlassSheet {
     id: ElementId,
     tier: GlassTier,
+    material: Option<SurfaceMaterialConfig>,
     frame: Option<GlassBackdropFrame>,
     stage: Option<Bounds<Pixels>>,
     padding: f32,
@@ -35,6 +41,7 @@ impl GlassSheet {
         Self {
             id,
             tier,
+            material: None,
             frame: None,
             stage: None,
             padding: 12.0,
@@ -44,6 +51,18 @@ impl GlassSheet {
             reduced_motion: false,
             label: String::new(),
         }
+    }
+
+    /// Opt into one of Forma's 6 physical optical material families.
+    pub fn material(mut self, material: SurfaceMaterial) -> Self {
+        self.material = Some(SurfaceMaterialConfig::new(material));
+        self
+    }
+
+    /// Opt into a tuned physical optical material configuration.
+    pub fn material_config(mut self, config: SurfaceMaterialConfig) -> Self {
+        self.material = Some(config);
+        self
     }
 
     pub fn backdrop(mut self, frame: Option<&GlassBackdropFrame>) -> Self {
@@ -88,10 +107,32 @@ impl GlassSheet {
 
     /// Paint under an existing panel whose shell already owns layout and motion.
     pub fn background(self, palette: ControlPalette) -> impl IntoElement {
+        let material = self.material;
         canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
-                if let Some(stage) = self.stage {
+                if let Some(config) = material {
+                    if let Some(stage) = self.stage {
+                        paint_surface_material_region(
+                            window,
+                            bounds,
+                            stage,
+                            self.radius,
+                            config,
+                            palette,
+                            self.frame.as_ref(),
+                        );
+                    } else {
+                        paint_surface_material(
+                            window,
+                            bounds,
+                            self.radius,
+                            config,
+                            palette,
+                            self.frame.as_ref(),
+                        );
+                    }
+                } else if let Some(stage) = self.stage {
                     paint_glass_region(window, bounds, stage, self.radius, self.tier, palette, self.frame.as_ref());
                 } else {
                     paint_glass_plate(window, bounds, self.radius, self.tier, palette, self.frame.as_ref());
@@ -107,6 +148,7 @@ impl GlassSheet {
     ) -> impl IntoElement {
         let id = self.id;
         let tier = self.tier;
+        let material = self.material;
         let radius = self.radius;
         let frame = self.frame;
         let stage = self.stage;
@@ -144,7 +186,28 @@ impl GlassSheet {
                                                 bounds.size.height - dy * 2.0,
                                             ),
                                         };
-                                        if let Some(stage) = stage {
+                                        if let Some(config) = material {
+                                            if let Some(stage) = stage {
+                                                paint_surface_material_region(
+                                                    window,
+                                                    bounds,
+                                                    stage,
+                                                    radius,
+                                                    config,
+                                                    palette,
+                                                    frame.as_ref(),
+                                                );
+                                            } else {
+                                                paint_surface_material(
+                                                    window,
+                                                    bounds,
+                                                    radius,
+                                                    config,
+                                                    palette,
+                                                    frame.as_ref(),
+                                                );
+                                            }
+                                        } else if let Some(stage) = stage {
                                             paint_glass_region(
                                                 window,
                                                 bounds,

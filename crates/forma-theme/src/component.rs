@@ -48,15 +48,15 @@ pub struct ControlPalette {
 }
 
 impl ControlPalette {
-    fn is_dark(self) -> bool {
+    pub fn is_dark(self) -> bool {
         relative_luminance(self.text) >= relative_luminance(self.canvas)
     }
 
     pub fn glass(self) -> GlassTokens {
         let (plate_tint, plate_rim, plate_sub_tint) = if self.is_dark() {
-            (0x161a22dc, 0xffffff2c, 0xffffff14)
+            (0x161a22dc, 0x00000000, 0xffffff14)
         } else {
-            (0xf4f6f8e2, 0xffffffc8, 0x1a1d220f)
+            (0xf4f6f8e2, 0x00000000, 0x1a1d220f)
         };
         GlassTokens {
             plate_tint,
@@ -74,8 +74,8 @@ impl ControlPalette {
                 well_hover: 0xffffff21,
                 cap_bg: 0x2b313cf0,
                 cap_hover: 0x363d49ff,
-                cap_border: 0xffffff24,
-                hairline: 0xffffff18,
+                cap_border: 0xffffff0e,
+                hairline: 0xffffff0c,
                 shadow: 0x0000005c,
             }
         } else {

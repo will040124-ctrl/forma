@@ -13,6 +13,7 @@ forma-gpu = { path = "../../crates/forma-gpu" }
 forma-audio = { path = "../../crates/forma-audio" }
 forma-library = { path = "../../crates/forma-library" }
 image = "0.25"
+flate2 = "1"
 smallvec = "1"
 folia-lyrics = { path = "../../vendor/folia-rust/crates/folia-lyrics" }
 folia-core = { path = "../../vendor/folia-rust/crates/folia-core" }

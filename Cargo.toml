@@ -18,6 +18,7 @@ members = [
     "crates/forma-audio",
     "crates/forma-library",
     "apps/forma-hifi",
+    "apps/forma-showcase",
 ]
 
 [workspace.package]

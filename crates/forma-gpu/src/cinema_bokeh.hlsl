@@ -1,8 +1,4 @@
-// Original Forma HiFi Cinema Darkroom Bokeh compute shader (Direct3D 11 CS 5.0):
-// 35mm panavision anamorphic oval bokeh across 3 depth planes, bright-ring lens
-// aberration, onset-driven horizontal anamorphic flare streak, warm edge light leak,
-// Kodak-inspired film curve, silver-halide micro-grain, and IGN TPDF anti-banding.
-
+// Perspective light corridor behind the Depth3D lyric planes.
 cbuffer Uniforms : register(b0) {
     float2 resolution;
     float time;
@@ -17,132 +13,87 @@ cbuffer Uniforms : register(b0) {
 
 RWTexture2D<unorm float4> out_tex : register(u0);
 
-float hash11(float p) {
-    p = frac(p * 0.1031);
-    p *= p + 33.33;
-    p *= p + p;
-    return frac(p);
+float ign(float2 px) {
+    return frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715))));
 }
 
-float ign(float2 pos) {
-    return frac(52.9829189 * frac(dot(pos, float2(0.06711056, 0.00583715))));
-}
-
-float3 srgb_to_linear(float3 c) {
-    return pow(clamp(c, float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0)), float3(2.2, 2.2, 2.2));
-}
-
-float3 linear_to_srgb(float3 c) {
-    return pow(clamp(c, float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0)), float3(1.0 / 2.2, 1.0 / 2.2, 1.0 / 2.2));
-}
-
-// Filmic tone curve with lifted darkroom shadows and soft shoulder compression.
-float3 film_curve(float3 x) {
-    float3 a = x * (2.51 * x + 0.03);
-    float3 b = x * (2.43 * x + 0.59) + 0.14;
-    return clamp(a / max(b, float3(1e-4, 1e-4, 1e-4)), float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0));
+// An arched opening stands above two straight jambs on each plane.
+float arch(float2 p) {
+    return length(float2(p.x, min(p.y, 0.0)));
 }
 
 [numthreads(8, 8, 1)]
-void main(uint3 gid : SV_DispatchThreadID) {
-    uint w, h;
-    out_tex.GetDimensions(w, h);
-    if (gid.x >= w || gid.y >= h) {
-        return;
-    }
+void main(uint3 id : SV_DispatchThreadID) {
+    uint width, height;
+    out_tex.GetDimensions(width, height);
+    if (id.x >= width || id.y >= height) return;
 
-    float2 dim = max(float2((float)w, (float)h), float2(1.0, 1.0));
-    float2 px = float2((float)gid.x + 0.5, (float)gid.y + 0.5);
+    float2 dim = float2(width, height);
+    float2 px = float2(id.xy) + 0.5;
     float2 uv = px / dim;
-    float aspect = dim.x / dim.y;
+    float2 vanishing = float2(0.54, 0.46)
+        + float2(0.017 * sin(time * 0.16), 0.012 * sin(time * 0.13));
+    float2 p = (uv - vanishing) * float2(dim.x / dim.y, 1.0);
 
-    float3 p0 = srgb_to_linear(palette[0].rgb);
-    float3 p1 = srgb_to_linear(palette[1].rgb);
-    float3 p2 = srgb_to_linear(palette[2].rgb);
-    float3 p3 = srgb_to_linear(palette[3].rgb);
-    float3 p4 = srgb_to_linear(palette[4].rgb);
-    float3 p5 = srgb_to_linear(palette[5].rgb);
-    float3 ov_lin = srgb_to_linear(overlay_color.rgb);
+    float3 cool = lerp(float3(0.18, 0.51, 0.76), palette[1].rgb, 0.26);
+    float3 warm = lerp(float3(0.92, 0.50, 0.25), palette[4].rgb, 0.28);
+    float3 void_color = float3(0.029, 0.040, 0.069);
+    float3 stone = float3(0.078, 0.098, 0.13);
+    float distance_to_axis = length(p * float2(0.92, 1.38));
+    float volume = exp(-dot(p * float2(1.85, 2.4), p * float2(1.85, 2.4)));
+    float3 color = lerp(void_color, stone, volume * 0.8);
+    color += cool * volume * (0.12 + vocal * 0.025);
 
-    // Warm darkroom studio base wash with slow atmospheric breathing.
-    float base_mix = clamp(uv.x * 0.55 + uv.y * 0.45 + 0.08 * sin(time * 0.22 + uv.x * 2.1), 0.0, 1.0);
-    float3 col_lin = lerp(p0, p3, base_mix) * ((light_mode > 0.5) ? 0.62 : 0.34);
-    col_lin = lerp(ov_lin, col_lin, (light_mode > 0.5) ? 0.58 : 0.78);
+    // Floor and ceiling converge on the same point as the projected arches.
+    float floor_y = max(0.018, p.y);
+    float floor_mask = smoothstep(0.12, 0.53, p.y);
+    float lane = abs(p.x / floor_y);
+    float floor_rim = exp(-abs(lane - 1.27) * 9.0);
+    float reflection = exp(-abs(lane - 1.19) * 1.65) * floor_mask;
+    color += lerp(cool, warm, smoothstep(-0.28, 0.38, p.x))
+        * (floor_rim * 0.072 + reflection * 0.088) * floor_mask;
+    color *= lerp(1.0, 0.86, smoothstep(0.13, 0.57, -p.y));
 
-    // Three depth layers of 35mm anamorphic oval bokeh discs (24 orbs total).
-    float focus_breath = 1.0 + bass * 0.16;
-    float3 bokeh_acc = float3(0.0, 0.0, 0.0);
+    float passage = frac(time * 0.12);
+    float3 direct_light = float3(0.0, 0.0, 0.0);
+    float3 bounce_light = float3(0.0, 0.0, 0.0);
+    float structure = 0.0;
+    [unroll]
+    for (int plane = 0; plane < 7; ++plane) {
+        float z = (float)plane + 1.15 - passage;
+        float inverse_z = 1.0 / z;
+        float2 q = p * z / float2(0.92, 0.56);
+        q.y += 0.13;
+        float opening = arch(q);
 
-    for (int i = 0; i < 24; i++) {
-        float fi = (float)i;
-        float depth = (i < 8) ? 0.35 : ((i < 17) ? 0.72 : 1.12); // far, mid, near
-        float seed_x = hash11(fi * 17.3 + 1.1);
-        float seed_y = hash11(fi * 29.7 + 4.3);
-        float seed_r = hash11(fi * 43.1 + 9.7);
-        float speed = (0.045 + 0.035 * seed_r) * depth;
+        float depth_fade = smoothstep(0.25, 0.83, z) * (1.0 - smoothstep(5.4, 7.4, z));
+        float termination = 1.0 - smoothstep(0.86, 1.27, q.y);
+        float corridor_sides = smoothstep(0.13, 0.50, distance_to_axis);
+        float depth_sharpness = lerp(0.003, 0.017, smoothstep(1.0, 7.0, z));
+        float aa = max(depth_sharpness, 1.5 * z / dim.y);
+        float beam_width = 0.075 + 0.032 * inverse_z;
+        float beam = 1.0 - smoothstep(beam_width, beam_width + aa * 3.0, abs(opening - 1.10));
+        float rim = 1.0 - smoothstep(aa, 2.7 * aa, abs(opening - 1.027));
+        float glow = exp(-abs(opening - 1.025) / (0.12 + z * 0.018));
+        float3 tone = lerp(cool, warm, smoothstep(-0.32, 0.62, q.x));
+        float weight = termination * depth_fade * (0.22 + 0.78 * corridor_sides);
 
-        float2 pos = float2(
-            frac(seed_x + time * speed * ((i % 2 == 0) ? 0.42 : -0.34) + 0.04 * sin(time * 0.31 + fi)),
-            0.08 + 0.84 * frac(seed_y + 0.055 * cos(time * 0.27 + fi * 1.4))
-        );
-        pos.x = pos.x * 1.24 - 0.12;
-
-        // 1.85:1 anamorphic squeeze: vertical cinema bokeh ovals.
-        float2 d = (uv - pos) * float2(aspect * 1.38, 0.86);
-        float radius = (0.048 + 0.135 * seed_r * depth) * focus_breath;
-        float r = length(d) / max(radius, 0.005);
-
-        if (r < 1.85) {
-            float softness = (i < 8) ? 0.42 : ((i < 17) ? 0.16 : 0.26);
-            float disc = 1.0 - smoothstep(1.0 - softness, 1.0 + softness * 0.45, r);
-            // Authentic cinema spherical-aberration bright aperture ring on mid-plane orbs.
-            float ring = smoothstep(0.64, 0.91, r) * (1.0 - smoothstep(0.92, 1.06, r));
-            float halo = exp(-r * r * 1.35) * 0.28;
-            float ring_weight = (i >= 8 && i < 17) ? 0.46 : 0.18;
-            float energy = (disc * 0.62 + ring * ring_weight + halo) * (0.20 + 0.22 * (1.0 - depth * 0.32));
-
-            int ci = i % 6;
-            float3 orb_col = (ci == 0) ? p0 : ((ci == 1) ? p1 : ((ci == 2) ? p2 : ((ci == 3) ? p3 : ((ci == 4) ? p4 : p5))));
-            // Subtle warm halation shift on bright discs.
-            orb_col = lerp(orb_col, float3(1.0, 0.82, 0.62), 0.14 * ring);
-            bokeh_acc += orb_col * energy;
-        }
+        structure = max(structure, beam * weight);
+        bounce_light += tone * glow * weight * (0.032 + 0.061 * inverse_z);
+        direct_light += tone * rim * weight * (0.14 + 0.32 * inverse_z);
     }
 
-    float bokeh_gain = (light_mode > 0.5) ? 0.55 : 0.88;
-    col_lin += bokeh_acc * bokeh_gain;
+    float breathing = 1.0 + 0.09 * bass + 0.07 * onset;
+    color = lerp(color, color * 0.52 + stone * 0.15, structure * 0.8);
+    color += (direct_light + bounce_light) * breathing;
+    color += warm * volume * smoothstep(0.0, 0.45, p.y) * 0.034;
+    if (light_mode > 0.5) {
+        float3 plaster = lerp(float3(0.89, 0.92, 0.94), float3(0.72, 0.78, 0.84), 1.0 - volume);
+        color = plaster - structure * 0.25 + (direct_light + bounce_light) * 0.40;
+    }
 
-    // Horizontal anamorphic lens flare streak pulsed gently by vocal & onset transients.
-    float streak_y = 0.46 + 0.09 * sin(time * 0.38);
-    float streak_x = 0.50 + 0.18 * cos(time * 0.24);
-    float streak_env = exp(-abs(uv.y - streak_y) * 26.0) * exp(-abs(uv.x - streak_x) * 2.1);
-    float streak_amp = (0.06 + 0.18 * vocal + 0.24 * onset) * ((light_mode > 0.5) ? 0.45 : 0.90);
-    float3 flare_col = lerp(p2, p5, 0.45) * float3(0.95, 1.02, 1.15);
-    col_lin += flare_col * streak_env * streak_amp;
-
-    // 35mm darkroom warm edge light leak sweeping gently along left/bottom frame border.
-    float leak_phase = 0.5 + 0.5 * sin(time * 0.29 + uv.y * 2.4);
-    float left_edge = exp(-uv.x * 5.2) * (0.55 + 0.45 * leak_phase);
-    float corner_edge = exp(-length((uv - float2(0.96, 0.88)) * float2(aspect, 1.0)) * 2.8);
-    float3 leak_warm = lerp(float3(0.92, 0.34, 0.16), p1, 0.42);
-    float leak_scale = (light_mode > 0.5) ? 0.12 : 0.24;
-    col_lin += leak_warm * (left_edge * 0.65 + corner_edge * 0.55) * leak_scale * (1.0 + bass * 0.35);
-
-    // Filmic tone mapping & conversion to sRGB.
-    float3 rgb = (light_mode > 0.5)
-        ? linear_to_srgb(clamp(col_lin, float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0)))
-        : linear_to_srgb(film_curve(col_lin * 1.18));
-
-    // Theme readability veil + soft cinema lens vignette.
-    rgb = lerp(rgb, overlay_color.rgb, clamp(overlay, 0.0, 1.0));
-    float2 vig_d = (uv - float2(0.5, 0.48)) * float2(1.10, 1.28);
-    float vig = smoothstep(0.32, 1.08, length(vig_d));
-    rgb = lerp(rgb, overlay_color.rgb * ((light_mode > 0.5) ? 0.94 : 0.60), vig * ((light_mode > 0.5) ? 0.24 : 0.42));
-
-    // Fine 35mm silver-halide grain (pixel-locked triangular distribution) + anti-banding.
-    float2 grain_seed = px + float2(frac(time * 2.1) * 31.0, frac(time * 1.7) * 19.0);
-    float grain = (ign(grain_seed) - ign(grain_seed + float2(17.0, 29.0))) * 0.022;
-    rgb = clamp(rgb + float3(grain, grain, grain), float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0));
-
-    out_tex[gid.xy] = float4(rgb, 1.0);
+    float vignette = smoothstep(0.62, 1.24, distance_to_axis);
+    color = lerp(color, overlay_color.rgb, saturate(overlay * 0.56 + vignette * 0.16));
+    float grain = (ign(px) - ign(px + float2(17.0, 29.0))) * (1.22 / 255.0);
+    out_tex[id.xy] = float4(saturate(color + grain), 1.0);
 }

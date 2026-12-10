@@ -4,13 +4,14 @@ use forma_motion::{MotionPreset, MotionValue};
 use forma_theme::{ControlMetrics, ControlPalette};
 use gpui::{
     Bounds, BoxShadow, Context, Corners, DefiniteLength, Div, ElementId, FocusHandle, KeyDownEvent,
-    Length, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role,
-    Stateful, Window, canvas, div, fill, point, prelude::*, px, rgb, rgba, size,
+    Length, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point,
+    Role, ScrollDelta, ScrollEvent, Stateful, Window, canvas, div, point, prelude::*, px, rgb,
+    rgba, size,
 };
 
 use crate::{
     Icon, IconSource,
-    support::{cap_shadow, sub_id},
+    support::{cap_finish, cap_shadow, sub_id, well_finish},
 };
 
 const THUMB: f32 = 18.0;
@@ -68,6 +69,7 @@ pub struct Slider<V> {
     label: Option<String>,
     leading_icon: Option<IconSource>,
     trailing_value: Option<String>,
+    wheel_step: Option<f32>,
     on_change: Rc<dyn Fn(&mut V, f32, &mut Window, &mut Context<V>)>,
     _view: PhantomData<fn(&mut V)>,
 }
@@ -101,6 +103,7 @@ impl<V: 'static> Slider<V> {
             label: None,
             leading_icon: None,
             trailing_value: None,
+            wheel_step: None,
             on_change: Rc::new(on_change),
             _view: PhantomData,
         }
@@ -178,6 +181,12 @@ impl<V: 'static> Slider<V> {
 
     pub fn trailing_text(self, text: impl Into<String>) -> Self {
         self.trailing_value(text)
+    }
+
+    /// Enables mouse-wheel adjustment over the slider (step per scroll notch).
+    pub fn wheel_step(mut self, step: f32) -> Self {
+        self.wheel_step = (step.is_finite() && step > 0.0).then_some(step);
+        self
     }
 
     pub fn into_element(
@@ -310,6 +319,8 @@ impl<V: 'static> Slider<V> {
 
         let paint_drag = drag.clone();
         let reduced = self.reduced_motion;
+        let hovered = Rc::new(Cell::new(false));
+        let paint_hovered = hovered.clone();
         let center = if vertical {
             cross * 0.5
         } else if self.show_value {
@@ -322,7 +333,7 @@ impl<V: 'static> Slider<V> {
             canvas(
                 move |_, window, cx| {
                     window.use_keyed_state(visual_id.clone(), cx, |_, _| {
-                        (MotionValue::new(4.0, MotionPreset::Focus), Instant::now())
+                        SliderSpringState::new()
                     })
                 },
                 move |bounds, visual, window, cx| {
@@ -332,25 +343,17 @@ impl<V: 'static> Slider<V> {
                     } else {
                         f32::from(bounds.size.width)
                     });
-                    let active = !disabled
-                        && (paint_drag.get() || bounds.contains(&window.mouse_position()));
-                    let thickness = visual.update(cx, |(motion, last), _| {
-                        let now = Instant::now();
-                        motion.set_reduced(reduced);
-                        motion.retarget(if active { 7.0 } else { 4.0 });
-                        motion.step(
-                            now.duration_since(*last)
-                                .as_secs_f32()
-                                .clamp(1.0 / 240.0, 0.05),
-                        );
-                        *last = now;
-                        if !motion.is_settled() {
-                            window.request_animation_frame();
-                        }
-                        motion.value()
+                    let pressing = !disabled && paint_drag.get();
+                    let engaged = !disabled
+                        && (pressing
+                            || paint_hovered.get()
+                            || bounds.contains(&window.mouse_position()));
+                    let (engage, press) = visual.update(cx, |state, _| {
+                        state.step(engaged, pressing, reduced, window)
                     });
                     paint_track(
-                        window, bounds, palette, &shadow, vertical, center, band, norm, thickness,
+                        window, bounds, palette, &shadow, vertical, center, band, norm, engage,
+                        press,
                     );
                 },
             )
@@ -424,10 +427,35 @@ impl<V: 'static> Slider<V> {
             }
         };
 
+        let wheel_step = self.wheel_step;
+        let wheel_change = self.on_change.clone();
+        let current_value = self.value;
         root = root
             .track_focus(&self.focus)
             .tab_index(0)
-            .on_hover(cx.listener(|_, _: &bool, _, cx| cx.notify()))
+            .on_hover(cx.listener(move |_, &is_hovered: &bool, _, cx| {
+                hovered.set(is_hovered);
+                cx.notify();
+            }))
+            .when_some(wheel_step, |el, wstep| {
+                el.on_scroll(cx.listener(
+                    move |view: &mut V,
+                          event: &ScrollEvent,
+                          window: &mut Window,
+                          cx: &mut Context<V>| {
+                        let notches = match event.delta {
+                            ScrollDelta::Lines(delta) => delta.y,
+                            ScrollDelta::Pixels(delta) => f32::from(delta.y) / 36.0,
+                        };
+                        if notches.abs() < 0.001 {
+                            return;
+                        }
+                        let next = (current_value + notches * wstep).clamp(min, max);
+                        cx.stop_propagation();
+                        wheel_change(view, next, window, cx);
+                    },
+                ))
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener({
@@ -505,6 +533,134 @@ impl<V: 'static> Slider<V> {
     }
 }
 
+struct SliderSpringState {
+    engage: MotionValue,
+    press: MotionValue,
+    last: Option<Instant>,
+}
+
+impl SliderSpringState {
+    fn new() -> Self {
+        Self {
+            engage: MotionValue::new(0.0, MotionPreset::Natural).with_bounded_spring(),
+            press: MotionValue::new(0.0, MotionPreset::Snappy).with_bounded_spring(),
+            last: None,
+        }
+    }
+
+    fn step(&mut self, engaged: bool, pressing: bool, reduced: bool, window: &mut Window) -> (f32, f32) {
+        let now = Instant::now();
+        self.engage.set_reduced(reduced);
+        self.press.set_reduced(reduced);
+        self.engage.retarget(if engaged { 1.0 } else { 0.0 });
+        self.press.retarget(if pressing { 1.0 } else { 0.0 });
+        let dt = match self.last {
+            Some(prev) => {
+                let raw = now.duration_since(prev).as_secs_f32();
+                if raw > 0.032 {
+                    1.0 / 120.0
+                } else {
+                    raw.clamp(1.0 / 240.0, 1.0 / 45.0)
+                }
+            }
+            None => 1.0 / 120.0,
+        };
+        let moving = self.engage.step(dt) | self.press.step(dt);
+        if moving {
+            self.last = Some(now);
+            window.request_animation_frame();
+        } else {
+            self.last = None;
+        }
+        (
+            self.engage.value().clamp(0.0, 1.0),
+            self.press.value().clamp(0.0, 1.0),
+        )
+    }
+}
+
+/// Builds a subpixel-antialiased capsule (or exact circle when `w == h`) using
+/// cubic Bézier quarter-arcs so thin animated rails swell smoothly without
+/// integer-pixel stair-stepping.
+pub(crate) fn smooth_capsule_path(bounds: Bounds<Pixels>) -> Option<gpui::Path> {
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    if w <= 0.05 || h <= 0.05 {
+        return None;
+    }
+    let x0 = f32::from(bounds.origin.x);
+    let y0 = f32::from(bounds.origin.y);
+    let x1 = x0 + w;
+    let y1 = y0 + h;
+    let r = (w.min(h) * 0.5).max(0.0);
+    let k = r * 0.552_284_75;
+    let mut b = PathBuilder::fill();
+    b.move_to(point(px(x0 + r), px(y0)));
+    b.line_to(point(px(x1 - r), px(y0)));
+    b.cubic_bezier_to(
+        point(px(x1), px(y0 + r)),
+        point(px(x1 - r + k), px(y0)),
+        point(px(x1), px(y0 + r - k)),
+    );
+    b.line_to(point(px(x1), px(y1 - r)));
+    b.cubic_bezier_to(
+        point(px(x1 - r), px(y1)),
+        point(px(x1), px(y1 - r + k)),
+        point(px(x1 - r + k), px(y1)),
+    );
+    b.line_to(point(px(x0 + r), px(y1)));
+    b.cubic_bezier_to(
+        point(px(x0), px(y1 - r)),
+        point(px(x0 + r - k), px(y1)),
+        point(px(x0), px(y1 - r + k)),
+    );
+    b.line_to(point(px(x0), px(y0 + r)));
+    b.cubic_bezier_to(
+        point(px(x0 + r), px(y0)),
+        point(px(x0), px(y0 + r - k)),
+        point(px(x0 + r - k), px(y0)),
+    );
+    b.close();
+    b.build().ok()
+}
+
+pub(crate) fn smooth_circle_ring_path(
+    center: Point<Pixels>,
+    radius: f32,
+    stroke: f32,
+) -> Option<gpui::Path> {
+    if radius <= 0.25 || stroke <= 0.05 {
+        return None;
+    }
+    let cx = f32::from(center.x);
+    let cy = f32::from(center.y);
+    let k = radius * 0.552_284_75;
+    let mut b = PathBuilder::stroke(px(stroke));
+    b.move_to(point(px(cx), px(cy - radius)));
+    b.cubic_bezier_to(
+        point(px(cx + radius), px(cy)),
+        point(px(cx + k), px(cy - radius)),
+        point(px(cx + radius), px(cy - k)),
+    );
+    b.cubic_bezier_to(
+        point(px(cx), px(cy + radius)),
+        point(px(cx + radius), px(cy + k)),
+        point(px(cx + k), px(cy + radius)),
+    );
+    b.cubic_bezier_to(
+        point(px(cx - radius), px(cy)),
+        point(px(cx - k), px(cy + radius)),
+        point(px(cx - radius), px(cy + k)),
+    );
+    b.cubic_bezier_to(
+        point(px(cx), px(cy - radius)),
+        point(px(cx - radius), px(cy - k)),
+        point(px(cx - k), px(cy - radius)),
+    );
+    b.close();
+    b.build().ok()
+}
+
 fn paint_track(
     window: &mut Window,
     bounds: Bounds<Pixels>,
@@ -514,8 +670,10 @@ fn paint_track(
     center: f32,
     band: f32,
     value: f32,
-    thickness: f32,
+    engage: f32,
+    press: f32,
 ) {
+    let thickness = 4.0 + 3.4 * engage;
     let travel = if vertical {
         f32::from(bounds.size.height) - band
     } else {
@@ -541,39 +699,57 @@ fn paint_track(
             size,
         }
     };
-    let corners = Corners::all(px(thickness / 2.0));
-    window.paint_quad(
-        fill(lane(0.0, travel), rgba(palette.elevation().well_bg)).corner_radii(corners),
-    );
+    let well = rgba(palette.elevation().well_bg);
+    let well_hover = rgba(palette.elevation().well_hover);
+    let rail_color = gpui::Rgba {
+        r: well.r + (well_hover.r - well.r) * engage,
+        g: well.g + (well_hover.g - well.g) * engage,
+        b: well.b + (well_hover.b - well.b) * engage,
+        a: well.a + (well_hover.a - well.a) * engage,
+    };
+    if let Some(rail) = smooth_capsule_path(lane(0.0, travel)) {
+        window.paint_path(rail, well_finish(rail_color, vertical));
+    }
     if value > 0.0 {
         let offset = if vertical {
             travel * (1.0 - value)
         } else {
             0.0
         };
-        window.paint_quad(
-            fill(lane(offset, travel * value), rgb(palette.accent)).corner_radii(corners),
-        );
+        let fill_len = (travel * value).max(thickness);
+        if let Some(active_fill) = smooth_capsule_path(lane(offset, fill_len.min(travel))) {
+            window.paint_path(active_fill, cap_finish(rgb(palette.accent), 0.0));
+        }
     }
-    let diameter = (16.0 + (thickness - 4.0) * 2.0 / 3.0).clamp(16.0, 19.0);
-    let radius = px(diameter / 2.0);
-    let position = if vertical {
-        point(px(center), px(start + travel * (1.0 - value)))
+    let diameter = (14.5 + 3.5 * engage + 1.4 * press).clamp(14.0, 20.0);
+    let r = diameter * 0.5;
+    let pos = if vertical {
+        bounds.origin + point(px(center), px(start + travel * (1.0 - value)))
     } else {
-        point(px(start + travel * value), px(center))
+        bounds.origin + point(px(start + travel * value), px(center))
     };
+    if engage > 0.01 || press > 0.01 {
+        let halo_r = r + 3.2 * engage + 1.8 * press;
+        let halo_bounds = Bounds {
+            origin: pos - point(px(halo_r), px(halo_r)),
+            size: size(px(halo_r * 2.0), px(halo_r * 2.0)),
+        };
+        let halo_alpha = (0.075 * engage + 0.045 * press).clamp(0.0, 0.12);
+        if let Some(halo) = smooth_capsule_path(halo_bounds) {
+            window.paint_path(halo, rgb(palette.accent).opacity(halo_alpha));
+        }
+    }
     let thumb = Bounds {
-        origin: bounds.origin + position - point(radius, radius),
+        origin: pos - point(px(r), px(r)),
         size: size(px(diameter), px(diameter)),
     };
-    let corners = Corners::all(radius);
-    window.paint_drop_shadows(thumb, corners, shadow);
-    window.paint_quad(
-        fill(thumb, rgb(0xffffff))
-            .corner_radii(corners)
-            .border_widths(px(1.0))
-            .border_color(rgba(palette.elevation().cap_border)),
-    );
+    window.paint_drop_shadows(thumb, Corners::all(px(r)), shadow);
+    if let Some(knob) = smooth_capsule_path(thumb) {
+        window.paint_path(knob, cap_finish(rgb(0xf2f4f7), press));
+    }
+    if let Some(rim) = smooth_circle_ring_path(pos, (r - 0.5).max(0.5), 1.0) {
+        window.paint_path(rim, rgba(palette.elevation().cap_border));
+    }
 }
 
 pub type TactileSlider<V> = Slider<V>;

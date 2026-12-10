@@ -600,10 +600,7 @@ impl AppState {
                     frame: None,
                     #[cfg(debug_assertions)]
                     preview: None,
-                    close_icon: IconSource::polygons(vec![
-                        vec![[0.22, 0.29], [0.29, 0.22], [0.78, 0.71], [0.71, 0.78]],
-                        vec![[0.71, 0.22], [0.78, 0.29], [0.29, 0.78], [0.22, 0.71]],
-                    ]),
+                    close_icon: IconSource::builtin(forma_ui::IconKind::Close),
                 })
             });
             entity.update(cx, |state, cx| {
@@ -1086,8 +1083,6 @@ impl Render for DesktopLyrics {
                 .px(px(6.0))
                 .rounded(px(15.0))
                 .bg(rgba(0x0c1016e6))
-                .border_1()
-                .border_color(rgba(0xffffff1a))
                 .child(prev)
                 .child(play)
                 .child(next)
@@ -1124,8 +1119,6 @@ impl Render for DesktopLyrics {
                 .px(px(6.0))
                 .rounded(px(14.0))
                 .bg(rgba(0x0c1016e6))
-                .border_1()
-                .border_color(rgba(0xffffff22))
                 .child(unlock_btn)
                 .child(tool_sep())
                 .child(make_close());
@@ -1451,10 +1444,7 @@ pub(crate) fn run_capture_mode(dir: PathBuf, cx: &mut App) {
                 #[cfg(target_os = "windows")]
                 frame: None,
                 preview: Some(initial.1),
-                close_icon: IconSource::polygons(vec![
-                    vec![[0.22, 0.29], [0.29, 0.22], [0.78, 0.71], [0.71, 0.78]],
-                    vec![[0.71, 0.22], [0.78, 0.29], [0.29, 0.78], [0.22, 0.71]],
-                ]),
+                close_icon: IconSource::builtin(forma_ui::IconKind::Close),
             })
         })
         .expect("open desktop lyrics capture window");

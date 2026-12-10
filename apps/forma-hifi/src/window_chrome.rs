@@ -185,7 +185,14 @@ pub(crate) fn titlebar(
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, _| {
-                        let mut path = PathBuilder::stroke(px(1.2));
+                        let mut path = PathBuilder::default().with_style(gpui::PathStyle::Stroke(
+                            gpui::StrokeOptions {
+                                line_width: 1.25,
+                                line_cap: gpui::LineCap::Round,
+                                line_join: gpui::LineJoin::Round,
+                                miter_limit: 4.0,
+                            },
+                        ));
                         for (first, rest) in
                             strokes.iter().filter_map(|stroke| stroke.split_first())
                         {

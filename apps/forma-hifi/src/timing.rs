@@ -19,6 +19,7 @@ pub(crate) struct Timing {
     start: Instant,
     sink: mpsc::Sender<Mark>,
     playback: Option<(&'static str, Instant)>,
+    cinema_frame: Option<(Instant, bool)>,
 }
 
 impl Timing {
@@ -46,11 +47,31 @@ impl Timing {
             start,
             sink,
             playback: None,
+            cinema_frame: None,
         }
     }
 
     pub(crate) fn event(&self, event: &'static str) {
         self.mark(event, Instant::now(), None);
+    }
+
+    pub(crate) fn cinema_frame(&mut self, visible: bool, transparent: bool) {
+        let now = Instant::now();
+        let last = std::mem::replace(
+            &mut self.cinema_frame,
+            visible.then_some((now, transparent)),
+        );
+        if let Some((last, previous_transparency)) = last
+            && visible
+            && previous_transparency == transparent
+        {
+            let event = if transparent {
+                "cinema_transparent_frame"
+            } else {
+                "cinema_opaque_frame"
+            };
+            self.mark(event, now, Some(now.duration_since(last).as_secs_f64() * 1_000.0));
+        }
     }
 
     pub(crate) fn playback_requested(&mut self, event: &'static str, at: Instant) {

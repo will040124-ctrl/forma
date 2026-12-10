@@ -5,15 +5,18 @@
 mod desktop_lyrics;
 mod hub;
 mod immersive;
+mod library_mgr;
 mod local_artwork;
 mod lyric_backdrop;
 mod lyric_sources;
 mod lyrics_page;
 #[cfg(target_os = "windows")]
 mod media_controls;
+mod nebbia_ink;
 mod netease;
 mod online_audio;
 mod state;
+mod surface_preferences;
 mod timing;
 #[cfg(target_os = "windows")]
 mod video_backdrop;
@@ -30,7 +33,7 @@ use state::AppState;
 
 fn main() {
     let started = std::time::Instant::now();
-    let mut dir = std::env::var_os("LOCALAPPDATA")
+    let dir = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("forma-hifi")
@@ -45,21 +48,30 @@ fn main() {
     let timing_path = args.windows(2)
         .find(|pair| pair[0] == "--timing")
         .map(|pair| PathBuf::from(&pair[1]));
+    let mut library_dirs: Vec<PathBuf> = Vec::new();
     if let Some(i) = args.iter().position(|a| a == "--library") {
         if let Some(v) = args.get(i + 1) {
-            dir = PathBuf::from(v);
+            library_dirs.push(PathBuf::from(v));
         }
-    } else if let Some(saved) = state::saved_library_dir() {
-        dir = saved;
+    } else {
+        library_dirs = state::saved_library_dirs();
+    }
+    if library_dirs.is_empty() {
+        library_dirs.push(dir);
     }
     // Keep track paths absolute so persisted sessions stay valid across launches.
-    let dir = if dir.is_absolute() {
-        dir
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(&dir))
-            .unwrap_or(dir)
-    };
+    let library_dirs: Vec<PathBuf> = library_dirs
+        .into_iter()
+        .map(|d| {
+            if d.is_absolute() {
+                d
+            } else {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(&d))
+                    .unwrap_or(d)
+            }
+        })
+        .collect();
     gpui_platform::application().run(move |cx| {
         #[cfg(debug_assertions)]
         if let Some(dir) = capture_dir {
@@ -82,7 +94,7 @@ fn main() {
                 ..Default::default()
             },
             |_, cx| cx.new(|cx| {
-                let mut state = AppState::new(cx, dir.clone());
+                let mut state = AppState::new_with_dirs(cx, library_dirs.clone());
                 if let Some(path) = timing_path {
                     state.enable_timing(timing::Timing::open(path, started));
                 }
@@ -115,7 +127,14 @@ fn main() {
             }
             #[cfg(target_os = "windows")]
             {
-                s.media_controls = media_controls::attach(window, cx);
+                let owner_mc = cx.weak_entity();
+                window.on_next_frame(move |window, cx| {
+                    let _ = owner_mc.update(cx, |state, cx| {
+                        if state.media_controls.is_none() {
+                            state.media_controls = media_controls::attach(window, cx);
+                        }
+                    });
+                });
             }
             let owner = cx.weak_entity();
             window.observe_window_visibility(move |visibility, window, cx| {
@@ -135,6 +154,7 @@ fn main() {
                 if let Some(owner) = owner.upgrade() {
                     owner.update(cx, |state, _| {
                         state.stage_backdrop.clear(window);
+                        state.wallpaper_backdrop.clear(window);
                         state.flush_last_session();
                         state.flush_settings();
                     });

@@ -1,12 +1,13 @@
 use std::rc::Rc;
 
-use forma_theme::{ControlMetrics, ControlPalette};
+use forma_theme::ControlPalette;
 use gpui::{
     App, Context, ElementId, Entity, FocusHandle, MouseButton, MouseDownEvent, Render, Role,
-    Window, div, prelude::*, px, rgb,
+    Window, div, prelude::*, px, rgb, rgba,
 };
 
-use crate::support::sub_id;
+use crate::icon::{Icon, IconKind};
+use crate::support::{sub_id, well_finish};
 use crate::text_input::TextInput;
 
 /// Search field built on `TextInput`: a quiet leading mark, the input, and a
@@ -30,7 +31,9 @@ impl SearchInput {
         let width = 280.0;
         let entity = cx.entity();
         let input = cx.new(|cx| {
-            TextInput::new(sub_id(&id, "input"), placeholder, palette, cx).width(width - 36.0)
+            TextInput::new(sub_id(&id, "input"), placeholder, palette, cx)
+                .frameless(true)
+                .width(width - 66.0)
         });
         input.update(cx, |input, _cx| {
             input.bind_change(entity, |this: &mut SearchInput, text, window, cx| {
@@ -77,7 +80,7 @@ impl SearchInput {
         }
         self.width = width;
         self.input
-            .update(cx, |input, cx| input.set_width(self.width - 36.0, cx));
+            .update(cx, |input, cx| input.set_width((self.width - 66.0).max(80.0), cx));
         cx.notify();
     }
 
@@ -118,31 +121,64 @@ impl SearchInput {
 }
 
 impl Render for SearchInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let metrics = ControlMetrics::DEFAULT;
+        let elevation = palette.elevation();
         let input = self.input.clone();
-        let focused = self.input.read(cx).focus_handle();
+        let focused_handle = self.input.read(cx).focus_handle();
+        let is_focused = focused_handle.is_focused(window);
         let show_clear = !self.query.is_empty();
         let clear_input = self.input.clone();
+        let focus_on_click = focused_handle.clone();
 
         div()
             .id(self.id.clone())
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .w(px(self.width))
+            .h(px(36.0))
+            .pl(px(12.0))
+            .pr(px(8.0))
+            .rounded_full()
+            .bg(if is_focused {
+                rgba(elevation.cap_bg).into()
+            } else {
+                well_finish(rgba(elevation.well_bg), false)
+            })
+            .border_1()
+            .border_color(if is_focused {
+                rgb(palette.accent)
+            } else {
+                rgba(elevation.cap_border)
+            })
+            .hover(move |style| {
+                if is_focused {
+                    style
+                } else {
+                    style.bg(well_finish(rgba(elevation.well_hover), false))
+                }
+            })
             .role(Role::SearchInput)
             .aria_label("搜索")
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                focus_on_click.focus(window, cx);
+            })
             .child(
-                div()
-                    .flex_none()
-                    .text_size(px(metrics.body_size))
-                    .text_color(rgb(palette.text_muted))
-                    .child("⌕"),
+                Icon::builtin(
+                    IconKind::Search,
+                    14.0,
+                    if is_focused {
+                        palette.accent
+                    } else {
+                        palette.glass_text_muted()
+                    },
+                )
+                .alpha(if is_focused { 1.0 } else { 0.85 })
+                .into_element(),
             )
-            .child(div().flex_1().child(input))
+            .child(div().flex_1().min_w_0().overflow_hidden().child(input))
             .when(show_clear, |row| {
                 row.child(
                     div()
@@ -151,13 +187,12 @@ impl Render for SearchInput {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .w(px(22.0))
-                        .h(px(22.0))
-                        .rounded(px(5.0))
-                        .text_size(px(metrics.body_size))
-                        .text_color(rgb(palette.text_muted))
+                        .w(px(20.0))
+                        .h(px(20.0))
+                        .rounded_full()
+                        .bg(rgba(elevation.well_hover))
                         .cursor_pointer()
-                        .hover(move |style| style.bg(rgb(palette.surface_hover)))
+                        .hover(move |style| style.bg(rgba(elevation.cap_border)))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(
@@ -165,14 +200,15 @@ impl Render for SearchInput {
                                       _: &MouseDownEvent,
                                       window: &mut Window,
                                       cx: &mut Context<SearchInput>| {
+                                    cx.stop_propagation();
                                     clear_input.update(cx, |input, cx| input.clear(window, cx));
-                                    focused.focus(window, cx);
+                                    focused_handle.focus(window, cx);
                                     this.query.clear();
                                     cx.notify();
                                 },
                             ),
                         )
-                        .child("×"),
+                        .child(Icon::builtin(IconKind::Close, 10.5, palette.text_muted).into_element()),
                 )
             })
     }

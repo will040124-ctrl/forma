@@ -6,7 +6,7 @@ use gpui::{
     SpringConfig, Stateful, Toggled, Window, div, prelude::*, px, rgb, rgba,
 };
 
-use crate::support::{cap_shadow, spring_playback, sub_id};
+use crate::support::{cap_finish, cap_shadow, spring_playback, sub_id, well_finish};
 
 /// Two-state switch. The knob position is driven by a real spring so an
 /// interrupted toggle keeps its velocity instead of restarting.
@@ -92,7 +92,7 @@ impl<V: 'static> Toggle<V> {
             .absolute()
             .inset_0()
             .rounded_full()
-            .bg(rgb(palette.accent))
+            .bg(cap_finish(rgb(palette.accent), 1.0))
             .with_spring(
                 color_id,
                 SpringAnimation::new(SpringConfig::new(420.0, 32.0, 1.0))
@@ -100,6 +100,15 @@ impl<V: 'static> Toggle<V> {
                     .playback(playback),
                 |this, value| this.opacity(value.clamp(0.0, 1.0)),
             );
+        let knob_color = if checked {
+            if forma_theme::contrast_ratio(0xffffff, palette.accent) >= 2.6 {
+                0xffffff
+            } else {
+                palette.on_accent
+            }
+        } else {
+            0xffffff
+        };
         let knob = div()
             .id("cap")
             .absolute()
@@ -107,9 +116,12 @@ impl<V: 'static> Toggle<V> {
             .w(px(18.0))
             .h(px(18.0))
             .rounded_full()
-            .bg(rgb(0xffffff))
+            .bg(cap_finish(rgb(knob_color), 0.0))
             .shadow(cap_shadow(palette))
-            .group_active(group.clone(), |style| style.w(px(21.0)).ml(px(-1.5)))
+            .group_active(group.clone(), move |style| {
+                style.w(px(19.5)).ml(px(-0.75)).top(px(3.5))
+                    .bg(cap_finish(rgb(knob_color), 1.0))
+            })
             .with_spring(
                 knob_id,
                 SpringAnimation::new(SpringConfig::new(420.0, 32.0, 1.0))
@@ -134,18 +146,20 @@ impl<V: 'static> Toggle<V> {
                 Toggled::False
             })
             .aria_description(if self.error { "输入有误" } else { "" })
-            .bg(rgba(elevation.well_bg))
+            .bg(well_finish(rgba(elevation.well_bg), false))
             .border_1()
             .border_color(if self.error {
                 rgb(palette.error)
-            } else {
+            } else if checked {
                 rgba(0x00000000)
+            } else {
+                rgba(elevation.cap_border)
             });
 
         if enabled {
             let focus = self.focus.clone();
             track = track
-                .hover(move |style| style.bg(hover_bg))
+                .hover(move |style| style.bg(well_finish(hover_bg, false)))
                 .cursor_pointer()
                 .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
                 .tab_index(0)

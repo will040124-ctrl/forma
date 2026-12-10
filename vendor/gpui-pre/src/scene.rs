@@ -69,6 +69,10 @@ pub struct Scene {
     /// subtree, used for layout-stable continuous scaling.
     transform: TransformationMatrix,
     transform_stack: Vec<TransformationMatrix>,
+    /// GPU sprite transform applied directly to glyph sprites without moving
+    /// their clip `content_mask`, enabling true rotation, shear, and 3D text.
+    sprite_transform: TransformationMatrix,
+    sprite_transform_stack: Vec<TransformationMatrix>,
 }
 
 #[expect(missing_docs)]
@@ -90,6 +94,8 @@ impl Scene {
         self.animations.clear();
         self.transform = TransformationMatrix::unit();
         self.transform_stack.clear();
+        self.sprite_transform = TransformationMatrix::unit();
+        self.sprite_transform_stack.clear();
     }
 
     pub(crate) fn push_transform(&mut self, transform: TransformationMatrix) {
@@ -99,6 +105,19 @@ impl Scene {
 
     pub(crate) fn pop_transform(&mut self) {
         self.transform = self.transform_stack.pop().unwrap_or_default();
+    }
+
+    pub(crate) fn push_sprite_transform(&mut self, transform: TransformationMatrix) {
+        self.sprite_transform_stack.push(self.sprite_transform);
+        self.sprite_transform = self.sprite_transform.compose(transform);
+    }
+
+    pub(crate) fn pop_sprite_transform(&mut self) {
+        self.sprite_transform = self.sprite_transform_stack.pop().unwrap_or_default();
+    }
+
+    pub(crate) fn has_sprite_transform(&self) -> bool {
+        self.sprite_transform != TransformationMatrix::unit()
     }
 
     /// Inserts a sprite that [`Self::advance_animations`] keeps moving. The
@@ -233,7 +252,19 @@ impl Scene {
     }
 
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
-        let primitive = primitive.into().transformed(self.transform);
+        let mut primitive = primitive.into();
+        if self.sprite_transform != TransformationMatrix::unit() {
+            match &mut primitive {
+                Primitive::MonochromeSprite(sprite) => {
+                    sprite.transformation = self.sprite_transform.compose(sprite.transformation);
+                }
+                Primitive::SubpixelSprite(sprite) => {
+                    sprite.transformation = self.sprite_transform.compose(sprite.transformation);
+                }
+                _ => {}
+            }
+        }
+        let primitive = primitive.transformed(self.transform);
         self.try_insert_primitive(primitive);
     }
 
@@ -982,6 +1013,9 @@ pub struct Quad {
     pub border_color: Hsla,
     pub corner_radii: Corners<ScaledPixels>,
     pub border_widths: Edges<ScaledPixels>,
+    /// Optional superellipse corner exponent (`f32::to_bits`), 0 = standard circular arc.
+    pub corner_exponent: u32,
+    pub pad: u32,
 }
 
 impl From<Quad> for Primitive {

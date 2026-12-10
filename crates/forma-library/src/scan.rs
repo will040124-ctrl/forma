@@ -13,6 +13,74 @@ const THUMBNAIL_EDGE: u32 = 384;
 
 const EXTS: [&str; 10] = ["flac", "wav", "mp3", "m4a", "aac", "ogg", "opus", "alac", "dsf", "dff"];
 
+fn read_dr_tag(t: &lofty::tag::Tag) -> Option<u8> {
+    use lofty::id3::v2::Id3v2Tag;
+    use lofty::mp4::{AtomData, AtomIdent, Ilst};
+    use lofty::tag::TagType;
+    use std::borrow::Cow;
+
+    let parse_dr = |s: &str| {
+        s.trim()
+            .trim_start_matches("DR")
+            .trim_start_matches("dr")
+            .trim()
+            .parse::<u8>()
+            .ok()
+            .filter(|&v| v > 0)
+    };
+
+    // Fast zero-clone path for VorbisComments / APE / generic tags.
+    let tag_type = t.tag_type();
+    for item in t.items() {
+        let Some(k) = item.key().map_key(tag_type) else {
+            continue;
+        };
+        if k.eq_ignore_ascii_case("DR")
+            || k.eq_ignore_ascii_case("DYNAMIC RANGE")
+            || k.eq_ignore_ascii_case("TXXX:DR")
+            || k.eq_ignore_ascii_case("TXXX:DYNAMIC RANGE")
+        {
+            if let Some(v) = item.value().text().and_then(parse_dr) {
+                return Some(v);
+            }
+        }
+    }
+
+    // Format-specific fallback for ID3v2 TXXX user-text and MP4 freeform atoms.
+    match tag_type {
+        TagType::Id3v2 => {
+            let id3: Id3v2Tag = t.clone().into();
+            id3.get_user_text("DR")
+                .or_else(|| id3.get_user_text("DYNAMIC RANGE"))
+                .or_else(|| id3.get_user_text("Dynamic Range"))
+                .and_then(parse_dr)
+        }
+        TagType::Mp4Ilst => {
+            let ilst: Ilst = t.clone().into();
+            let dr_ident = AtomIdent::Freeform {
+                mean: Cow::Borrowed("com.apple.iTunes"),
+                name: Cow::Borrowed("DR"),
+            };
+            let long_ident = AtomIdent::Freeform {
+                mean: Cow::Borrowed("com.apple.iTunes"),
+                name: Cow::Borrowed("DYNAMIC RANGE"),
+            };
+            let atom_str = |ident: &AtomIdent<'_>| {
+                ilst.get(ident).and_then(|atom| {
+                    atom.data().find_map(|d| match d {
+                        AtomData::UTF8(s) | AtomData::UTF16(s) => Some(s.as_str()),
+                        _ => None,
+                    })
+                })
+            };
+            atom_str(&dr_ident)
+                .or_else(|| atom_str(&long_ident))
+                .and_then(parse_dr)
+        }
+        _ => None,
+    }
+}
+
 fn parse_gain_db(s: &str) -> Option<f32> {
     s.split_whitespace().next()?.parse::<f32>().ok().filter(|v| v.is_finite())
 }
@@ -82,14 +150,7 @@ pub(crate) fn read_track_metadata(path: &Path, catalog: bool) -> Result<Track, S
             rg_track_peak = t.get_string(lofty::tag::ItemKey::ReplayGainTrackPeak).and_then(parse_peak);
             rg_album_gain = t.get_string(lofty::tag::ItemKey::ReplayGainAlbumGain).and_then(parse_gain_db);
             rg_album_peak = t.get_string(lofty::tag::ItemKey::ReplayGainAlbumPeak).and_then(parse_peak);
-            let tag_type = t.tag_type();
-            dr = lofty::tag::ItemKey::from_key(tag_type, "DR")
-                .and_then(|k| t.get_string(k))
-                .or_else(|| {
-                    lofty::tag::ItemKey::from_key(tag_type, "DYNAMIC RANGE")
-                        .and_then(|k| t.get_string(k))
-                })
-                .and_then(|v| v.trim().parse::<u8>().ok());
+            dr = read_dr_tag(t);
         }
     }
     if title.is_empty() {
@@ -150,6 +211,38 @@ pub fn scan_catalog(dir: &Path) -> Vec<Track> {
 /// Stops between files when superseded. A cancelled scan never returns a partial catalogue.
 pub fn scan_catalog_until_cancelled(dir: &Path, cancelled: impl Fn() -> bool) -> Option<Vec<Track>> {
     scan_inner(dir, false, cancelled, |_, path| read_track_metadata(path, true))
+}
+
+/// Scans multiple library root folders into one deduplicated catalog.
+pub fn scan_multi_catalog_until_cancelled(
+    dirs: &[PathBuf],
+    cancelled: impl Fn() -> bool,
+) -> Option<Vec<Track>> {
+    let mut merged = Vec::new();
+    let mut seen: HashSet<(PathBuf, i64)> = HashSet::new();
+    for dir in dirs {
+        if cancelled() {
+            return None;
+        }
+        if !dir.is_dir() {
+            continue;
+        }
+        let batch = scan_inner(dir, false, &cancelled, |_, path| read_track_metadata(path, true))?;
+        for track in batch {
+            let key_path = track.path.canonicalize().unwrap_or_else(|_| track.path.clone());
+            let cue_ms = track
+                .cue_start
+                .map_or(-1, |s| (s * 1000.0).round() as i64);
+            if seen.insert((key_path, cue_ms)) {
+                merged.push(track);
+            }
+        }
+    }
+    if cancelled() {
+        return None;
+    }
+    merged.sort_by(|a, b| (&a.album, a.track_no).cmp(&(&b.album, b.track_no)));
+    Some(merged)
 }
 
 /// Read one ordinary library file without decoding artwork.
@@ -303,9 +396,11 @@ pub(crate) fn scan_inner(
                 continue;
             }
             if EXTS.contains(&ext.as_str()) {
-                let canon = p.canonicalize().unwrap_or_else(|_| p.clone());
-                if cue_consumed.contains(&canon) {
-                    continue;
+                if !cue_consumed.is_empty() {
+                    let canon = p.canonicalize().unwrap_or_else(|_| p.clone());
+                    if cue_consumed.contains(&canon) {
+                        continue;
+                    }
                 }
                 if let Ok(mut t) = read_audio(&e, &p) {
                     if let Some((album, (index, entry))) = manifest.as_ref().zip(

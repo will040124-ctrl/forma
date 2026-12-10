@@ -5,6 +5,7 @@
 
 use std::ffi::CString;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
 use forma_material::{AetherParams, AetherQuality, SurfaceRect};
@@ -17,8 +18,8 @@ use windows::Win32::Graphics::Direct3D::{
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_UNORDERED_ACCESS,
     D3D11_BUFFER_DESC, D3D11_BUFFER_SRV, D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_READ,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAP_READ,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAP_FLAG_DO_NOT_WAIT,
+    D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION,
     D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION,
     D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC_0, D3D11_SUBRESOURCE_DATA,
     D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC, D3D11_USAGE, D3D11_USAGE_DEFAULT,
@@ -27,17 +28,20 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11Texture2D, ID3D11UnorderedAccessView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
-    DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_WAS_STILL_DRAWING, IDXGIDevice};
 use windows::core::{Interface, PCSTR, s};
 
 use crate::backdrop::{
     CinemaBokehUniforms, FlutedGlassUniforms, LatentUniforms, LiquidChromeUniforms,
 };
 use crate::kawase::BlurredBackdrop;
-use crate::nebbia::{DROP_COUNT, Drop, NebbiaCover, NebbiaMode, NebbiaSettings, droplets};
+use crate::nebbia::{
+    DROP_COUNT, Drop, MAX_TOTAL_DROPS, NebbiaCover, NebbiaMode, NebbiaSettings, NebbiaWipe,
+    droplets,
+};
 
 pub(crate) struct GpuContext {
     pub(crate) info: String,
@@ -118,6 +122,27 @@ impl GpuContext {
         static CTX: OnceLock<Option<GpuContext>> = OnceLock::new();
         CTX.get_or_init(GpuContext::new).as_ref()
     }
+}
+
+mod precompiled {
+    include!(concat!(env!("OUT_DIR"), "/shaders_bytes.rs"));
+}
+
+fn load_cs(
+    device: &ID3D11Device,
+    bytecode: &[u8],
+    source: &str,
+    entry: &str,
+) -> Option<ID3D11ComputeShader> {
+    if !bytecode.is_empty() {
+        let mut shader: Option<ID3D11ComputeShader> = None;
+        if unsafe { device.CreateComputeShader(bytecode, None, Some(&mut shader)) }.is_ok()
+            && shader.is_some()
+        {
+            return shader;
+        }
+    }
+    compile_cs(device, source, entry)
 }
 
 fn compile_cs(device: &ID3D11Device, source: &str, entry: &str) -> Option<ID3D11ComputeShader> {
@@ -322,6 +347,13 @@ fn update_tex2d(ctx: &ID3D11DeviceContext, tex: &ID3D11Texture2D, width: u32, rg
     }
 }
 
+fn update_tex2d_r8(ctx: &ID3D11DeviceContext, tex: &ID3D11Texture2D, width: u32, r8: &[u8]) {
+    let res: ID3D11Resource = tex.cast().expect("ID3D11Texture2D is an ID3D11Resource");
+    unsafe {
+        ctx.UpdateSubresource(&res, 0, None, r8.as_ptr().cast(), width, 0);
+    }
+}
+
 fn unbind_cs(ctx: &ID3D11DeviceContext) {
     let empty_srvs: [Option<ID3D11ShaderResourceView>; 4] = [None, None, None, None];
     let empty_uav: [Option<ID3D11UnorderedAccessView>; 1] = [None];
@@ -362,11 +394,14 @@ impl D3D11Target {
     }
 
     fn readback(&self, ctx: &ID3D11DeviceContext) -> Option<Vec<u8>> {
+        unsafe { ctx.CopyResource(&self.staging, &self.tex) };
+        self.map_pixels(ctx, 0).ok()
+    }
+
+    fn map_pixels(&self, ctx: &ID3D11DeviceContext, flags: u32) -> windows::core::Result<Vec<u8>> {
         unsafe {
-            ctx.CopyResource(&self.staging, &self.tex);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            ctx.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                .ok()?;
+            ctx.Map(&self.staging, 0, D3D11_MAP_READ, flags, Some(&mut mapped))?;
             let row_bytes = self.width as usize * 4;
             let src_pitch = mapped.RowPitch as usize;
             let mut pixels = vec![0u8; row_bytes * self.height as usize];
@@ -377,7 +412,52 @@ impl D3D11Target {
                 dst.copy_from_slice(src);
             }
             ctx.Unmap(&self.staging, 0);
-            Some(pixels)
+            Ok(pixels)
+        }
+    }
+
+    fn readback_cinema(&self, gpu: &GpuContext) -> Option<Vec<u8>> {
+        let trace = *CINEMA_TRACE.get_or_init(|| std::env::var_os("FORMA_TRACE_CINEMA").is_some());
+        let mut ctx = gpu.ctx.lock().ok()?;
+        let start = Instant::now();
+        unsafe {
+            ctx.CopyResource(&self.staging, &self.tex);
+            // This offscreen context has no Present to submit the queued copy.
+            ctx.Flush();
+        }
+        let mut active = if trace {
+            start.elapsed()
+        } else {
+            Duration::ZERO
+        };
+        loop {
+            let poll_started = trace.then(Instant::now);
+            let result = self.map_pixels(&ctx, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32);
+            drop(ctx);
+            if let Some(poll_started) = poll_started {
+                active += poll_started.elapsed();
+            }
+            match result {
+                Ok(pixels) => {
+                    if trace {
+                        eprintln!(
+                            "cinema_readback,{},{},{:.3},{:.3}",
+                            self.width,
+                            self.height,
+                            active.as_secs_f64() * 1_000.0,
+                            start.elapsed().as_secs_f64() * 1_000.0,
+                        );
+                    }
+                    return Some(pixels);
+                }
+                Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING
+                    && start.elapsed() < Duration::from_millis(250) =>
+                {
+                    std::thread::sleep(Duration::from_micros(500));
+                    ctx = gpu.ctx.lock().ok()?;
+                }
+                Err(_) => return None,
+            }
         }
     }
 }
@@ -403,7 +483,12 @@ impl GpuAether {
     /// callers must fall back to the CPU renderer.
     pub fn new() -> Option<Self> {
         let ctx_ref = GpuContext::shared()?;
-        let shader = compile_cs(&ctx_ref.device, include_str!("aether.hlsl"), "main")?;
+        let shader = load_cs(
+            &ctx_ref.device,
+            precompiled::AETHER_CS,
+            include_str!("aether.hlsl"),
+            "main",
+        )?;
         let cbuffer = create_cbuffer(&ctx_ref.device, std::mem::size_of::<AetherUniforms>() as u32)?;
         Some(Self {
             ctx_ref,
@@ -537,8 +622,8 @@ struct KawaseBlur {
 impl KawaseBlur {
     fn new(ctx_ref: &'static GpuContext) -> Option<Self> {
         let src = include_str!("dual_kawase.hlsl");
-        let down = compile_cs(&ctx_ref.device, src, "down")?;
-        let up = compile_cs(&ctx_ref.device, src, "up")?;
+        let down = load_cs(&ctx_ref.device, precompiled::KAWASE_DOWN_CS, src, "down")?;
+        let up = load_cs(&ctx_ref.device, precompiled::KAWASE_UP_CS, src, "up")?;
         let sampler = create_linear_sampler(&ctx_ref.device)?;
         Some(Self {
             ctx_ref,
@@ -687,6 +772,60 @@ impl KawaseBlur {
         pyramid.frame = Some(frame.clone());
         Some(frame)
     }
+
+    /// Runs the Dual-Kawase pyramid and copies the blurred quarter-res result
+    /// directly into `dst` on the GPU (zero CPU staging readback / re-upload).
+    fn render_into_texture(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        dst: &ID3D11Texture2D,
+    ) -> bool {
+        let limit = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+        let Some(bytes) = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+        else {
+            return false;
+        };
+        if width == 0 || height == 0 || width > limit || height > limit || rgba.len() != bytes {
+            return false;
+        }
+        let Ok(mut cache) = self.cache.lock() else {
+            return false;
+        };
+        if cache
+            .as_ref()
+            .is_none_or(|entry| entry.width != width || entry.height != height)
+        {
+            let Some(p) = self.pyramid(width, height) else {
+                return false;
+            };
+            *cache = Some(p);
+        }
+        let Some(pyramid) = cache.as_mut() else {
+            return false;
+        };
+        update_tex2d(ctx, &pyramid.input, width, rgba);
+        let samplers = [Some(self.sampler.clone())];
+        unsafe { ctx.CSSetSamplers(0, Some(&samplers)) };
+        for step in &pyramid.steps {
+            let shader = if step.is_up { &self.up } else { &self.down };
+            let srvs = [Some(step.srv.clone())];
+            let uavs = [Some(step.uav.clone())];
+            unsafe {
+                ctx.CSSetShader(shader, None);
+                ctx.CSSetShaderResources(0, Some(&srvs));
+                ctx.CSSetUnorderedAccessViews(0, 1, Some(uavs.as_ptr()), None);
+                ctx.Dispatch(step.width.div_ceil(8), step.height.div_ceil(8), 1);
+            }
+            unbind_cs(ctx);
+        }
+        unsafe { ctx.CopyResource(dst, &pyramid.target.tex) };
+        true
+    }
 }
 
 struct FrameCache {
@@ -695,8 +834,25 @@ struct FrameCache {
     sharp_srv: ID3D11ShaderResourceView,
     glow: ID3D11Texture2D,
     glow_srv: ID3D11ShaderResourceView,
+    wipe: ID3D11Texture2D,
+    wipe_srv: ID3D11ShaderResourceView,
     cover_size: [u32; 2],
+    wipe_size: [u32; 2],
     stamp: Option<u64>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct NebbiaWeatherCb {
+    seconds: f32,
+    cover_mix: f32,
+    aspect: f32,
+    fog_recovery: f32,
+    spotlight: [f32; 4],
+    ambient_drops: u32,
+    total_drops: u32,
+    has_wipe: f32,
+    _pad: f32,
 }
 
 struct NebbiaRenderer {
@@ -706,21 +862,25 @@ struct NebbiaRenderer {
     drops_buf: ID3D11Buffer,
     drops_srv: ID3D11ShaderResourceView,
     sampler: ID3D11SamplerState,
-    blur: KawaseBlur,
     cache: Mutex<Option<FrameCache>>,
 }
 
 impl NebbiaRenderer {
     fn new(ctx_ref: &'static GpuContext) -> Option<Self> {
-        let shader = compile_cs(&ctx_ref.device, include_str!("nebbia_glass.hlsl"), "main")?;
-        let settings_cb = create_cbuffer(&ctx_ref.device, 16)?;
+        let shader = load_cs(
+            &ctx_ref.device,
+            precompiled::NEBBIA_CS,
+            include_str!("nebbia_glass.hlsl"),
+            "main",
+        )?;
+        let settings_cb =
+            create_cbuffer(&ctx_ref.device, std::mem::size_of::<NebbiaWeatherCb>() as u32)?;
         let (drops_buf, drops_srv) = create_structured_srv(
             &ctx_ref.device,
             std::mem::size_of::<Drop>() as u32,
-            DROP_COUNT as u32,
+            MAX_TOTAL_DROPS as u32,
         )?;
         let sampler = create_linear_sampler(&ctx_ref.device)?;
-        let blur = KawaseBlur::new(ctx_ref)?;
         Some(Self {
             ctx_ref,
             shader,
@@ -728,12 +888,17 @@ impl NebbiaRenderer {
             drops_buf,
             drops_srv,
             sampler,
-            blur,
             cache: Mutex::new(None),
         })
     }
 
-    fn frame_cache(&self, width: u32, height: u32, cover_size: [u32; 2]) -> Option<FrameCache> {
+    fn frame_cache(
+        &self,
+        width: u32,
+        height: u32,
+        cover_size: [u32; 2],
+        wipe_size: [u32; 2],
+    ) -> Option<FrameCache> {
         let device = &self.ctx_ref.device;
         let target = D3D11Target::new(device, width, height)?;
         let sharp = create_tex2d(
@@ -756,13 +921,26 @@ impl NebbiaRenderer {
             None,
         )?;
         let glow_srv = create_srv(device, &glow)?;
+        let wipe = create_tex2d(
+            device,
+            wipe_size[0],
+            wipe_size[1],
+            DXGI_FORMAT_R8_UNORM,
+            D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            D3D11_USAGE_DEFAULT,
+            None,
+        )?;
+        let wipe_srv = create_srv(device, &wipe)?;
         Some(FrameCache {
             target,
             sharp,
             sharp_srv,
             glow,
             glow_srv,
+            wipe,
+            wipe_srv,
             cover_size,
+            wipe_size,
             stamp: None,
         })
     }
@@ -773,6 +951,8 @@ impl NebbiaRenderer {
         height: u32,
         settings: NebbiaSettings,
         cover: Option<NebbiaCover<'_>>,
+        wipe: Option<NebbiaWipe<'_>>,
+        kawase: Option<&KawaseBlur>,
     ) -> Option<Vec<u8>> {
         let limit = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
         if width == 0 || height == 0 || width > limit || height > limit {
@@ -786,45 +966,70 @@ impl NebbiaRenderer {
                 && cover.height <= limit
                 && (cover.width as usize * cover.height as usize * 4) == cover.rgba.len()
         });
+        let wipe = wipe.filter(|w| {
+            w.width > 0
+                && w.height > 0
+                && w.width <= limit
+                && w.height <= limit
+                && (w.width as usize * w.height as usize) == w.mask.len()
+        });
         let cover_size = cover.map_or([1, 1], |cover| [cover.width, cover.height]);
+        let wipe_size = wipe.map_or([1, 1], |w| [w.width, w.height]);
         let mut cache = self.cache.lock().ok()?;
         if cache.as_ref().is_none_or(|frame| {
             frame.target.width != width
                 || frame.target.height != height
                 || frame.cover_size != cover_size
+                || frame.wipe_size != wipe_size
         }) {
-            *cache = Some(self.frame_cache(width, height, cover_size)?);
+            *cache = Some(self.frame_cache(width, height, cover_size, wipe_size)?);
         }
         let frame = cache.as_mut()?;
 
-        let pending_glow = if let Some(c) = cover.filter(|c| frame.stamp != Some(c.stamp)) {
-            let glow = self.blur.render(c.rgba, c.width, c.height, c.stamp)?;
-            frame.stamp = Some(c.stamp);
-            Some((c, glow))
-        } else {
-            None
-        };
+        let pending_cover = cover.filter(|c| frame.stamp != Some(c.stamp));
 
         let finite = |value: f32, fallback: f32| if value.is_finite() { value } else { fallback };
         let time = finite(settings.seconds, 0.0).max(0.0);
         let fog = finite(settings.fog_recovery, 8.0).clamp(3.0, 16.0);
-        let weather = [
-            time,
-            f32::from(cover.is_some()),
-            width as f32 / height as f32,
-            fog,
-        ];
         let energy =
             (finite(settings.bass, 0.0) + 0.45 * finite(settings.onset, 0.0)).clamp(0.0, 1.0);
-        let drop_data = droplets(time, energy);
+        let mut drop_data = [Drop::default(); MAX_TOTAL_DROPS];
+        let ambient = droplets(time, energy);
+        drop_data[..DROP_COUNT].copy_from_slice(&ambient);
+        let extra_count = if let Some(w) = wipe {
+            let n = w.extra_drops.len().min(MAX_TOTAL_DROPS - DROP_COUNT);
+            drop_data[DROP_COUNT..DROP_COUNT + n].copy_from_slice(&w.extra_drops[..n]);
+            n
+        } else {
+            0
+        };
+        let total_drops = (DROP_COUNT + extra_count) as u32;
+        let weather = NebbiaWeatherCb {
+            seconds: time,
+            cover_mix: f32::from(cover.is_some()),
+            aspect: width as f32 / height as f32,
+            fog_recovery: fog,
+            spotlight: wipe.map_or([0.5, 0.42, 0.22, 0.0], |w| w.spotlight),
+            ambient_drops: DROP_COUNT as u32,
+            total_drops,
+            has_wipe: f32::from(wipe.is_some()),
+            _pad: 0.0,
+        };
 
         let guard = self.ctx_ref.ctx.lock().ok()?;
         let ctx = &*guard;
-        if let Some((c, glow)) = pending_glow {
+        if let Some(c) = pending_cover {
             update_tex2d(ctx, &frame.sharp, c.width, c.rgba);
-            update_tex2d(ctx, &frame.glow, glow.width, &glow.rgba);
+            if let Some(blur) = kawase
+                && blur.render_into_texture(ctx, c.rgba, c.width, c.height, &frame.glow)
+            {
+                frame.stamp = Some(c.stamp);
+            }
         }
-        update_buffer(ctx, &self.settings_cb, bytemuck::cast_slice(&weather));
+        if let Some(w) = wipe {
+            update_tex2d_r8(ctx, &frame.wipe, w.width, w.mask);
+        }
+        update_buffer(ctx, &self.settings_cb, bytemuck::bytes_of(&weather));
         update_buffer(ctx, &self.drops_buf, bytemuck::cast_slice(&drop_data));
 
         let uavs = [Some(frame.target.uav.clone())];
@@ -833,6 +1038,7 @@ impl NebbiaRenderer {
             Some(self.drops_srv.clone()),
             Some(frame.sharp_srv.clone()),
             Some(frame.glow_srv.clone()),
+            Some(frame.wipe_srv.clone()),
         ];
         let samplers = [Some(self.sampler.clone())];
         unsafe {
@@ -850,13 +1056,13 @@ impl NebbiaRenderer {
 
 pub struct GpuBackdrop {
     ctx_ref: &'static GpuContext,
-    latent_shader: ID3D11ComputeShader,
+    latent_shader: OnceLock<Option<ID3D11ComputeShader>>,
     latent_cb: ID3D11Buffer,
-    fluted_shader: ID3D11ComputeShader,
+    fluted_shader: OnceLock<Option<ID3D11ComputeShader>>,
     fluted_cb: ID3D11Buffer,
-    cinema_shader: ID3D11ComputeShader,
+    cinema_shader: OnceLock<Option<ID3D11ComputeShader>>,
     cinema_cb: ID3D11Buffer,
-    chrome_shader: ID3D11ComputeShader,
+    chrome_shader: OnceLock<Option<ID3D11ComputeShader>>,
     chrome_cb: ID3D11Buffer,
     sampler: ID3D11SamplerState,
     target: Mutex<Option<D3D11Target>>,
@@ -864,29 +1070,28 @@ pub struct GpuBackdrop {
     nebbia: OnceLock<Option<NebbiaRenderer>>,
 }
 
+static SHARED_BACKDROP: OnceLock<Option<GpuBackdrop>> = OnceLock::new();
+static CINEMA_TRACE: OnceLock<bool> = OnceLock::new();
+
 impl GpuBackdrop {
     pub fn new() -> Option<Self> {
         let ctx_ref = GpuContext::shared()?;
         let device = &ctx_ref.device;
-        let latent_shader = compile_cs(device, include_str!("latent_backdrop.hlsl"), "main")?;
         let latent_cb = create_cbuffer(device, std::mem::size_of::<LatentUniforms>() as u32)?;
-        let fluted_shader = compile_cs(device, include_str!("fluted_glass.hlsl"), "main")?;
         let fluted_cb = create_cbuffer(device, std::mem::size_of::<FlutedGlassUniforms>() as u32)?;
-        let cinema_shader = compile_cs(device, include_str!("cinema_bokeh.hlsl"), "main")?;
         let cinema_cb = create_cbuffer(device, std::mem::size_of::<CinemaBokehUniforms>() as u32)?;
-        let chrome_shader = compile_cs(device, include_str!("liquid_chrome.hlsl"), "main")?;
         let chrome_cb = create_cbuffer(device, std::mem::size_of::<LiquidChromeUniforms>() as u32)?;
         let sampler = create_linear_sampler(device)?;
 
         Some(Self {
             ctx_ref,
-            latent_shader,
+            latent_shader: OnceLock::new(),
             latent_cb,
-            fluted_shader,
+            fluted_shader: OnceLock::new(),
             fluted_cb,
-            cinema_shader,
+            cinema_shader: OnceLock::new(),
             cinema_cb,
-            chrome_shader,
+            chrome_shader: OnceLock::new(),
             chrome_cb,
             sampler,
             target: Mutex::new(None),
@@ -899,8 +1104,31 @@ impl GpuBackdrop {
         if std::env::var_os("FORMA_CPU_MATERIAL").is_some() {
             return None;
         }
-        static BACKDROP: OnceLock<Option<GpuBackdrop>> = OnceLock::new();
-        BACKDROP.get_or_init(GpuBackdrop::new).as_ref()
+        SHARED_BACKDROP.get_or_init(GpuBackdrop::new).as_ref()
+    }
+
+    /// Returns the shared GPU backdrop only if already initialized (never triggers
+    /// cold D3D11 device creation on cleanup paths).
+    pub fn try_get() -> Option<&'static Self> {
+        SHARED_BACKDROP.get().and_then(Option::as_ref)
+    }
+
+    /// Releases cached Nebbia render targets when switching away from Nebbia modes
+    /// so idle VRAM/staging buffers are freed.
+    pub fn release_nebbia(&self) {
+        if let Some(Some(nebbia)) = self.nebbia.get() {
+            if let Ok(mut cache) = nebbia.cache.lock() {
+                *cache = None;
+            }
+        }
+    }
+
+    /// Releases the cached procedural/fluted render target & staging readback
+    /// texture when entering static or Nebbia modes.
+    pub fn release_stage_target(&self) {
+        if let Ok(mut target) = self.target.lock() {
+            *target = None;
+        }
     }
 
     /// Filters an L0 frame to quarter resolution. A stamp must identify the
@@ -919,10 +1147,25 @@ impl GpuBackdrop {
         settings: NebbiaSettings,
         cover: Option<NebbiaCover<'_>>,
     ) -> Option<Vec<u8>> {
+        self.render_nebbia_wiped(width, height, settings, cover, None)
+    }
+
+    pub fn render_nebbia_wiped(
+        &self,
+        width: u32,
+        height: u32,
+        settings: NebbiaSettings,
+        cover: Option<NebbiaCover<'_>>,
+        wipe: Option<NebbiaWipe<'_>>,
+    ) -> Option<Vec<u8>> {
+        let kawase = self
+            .kawase
+            .get_or_init(|| KawaseBlur::new(self.ctx_ref))
+            .as_ref();
         self.nebbia
             .get_or_init(|| NebbiaRenderer::new(self.ctx_ref))
             .as_ref()?
-            .render(width, height, settings, cover)
+            .render(width, height, settings, cover, wipe, kawase)
     }
 
     /// Renders a `Latent` fluid backdrop at `(width, height)` into RGBA8 bytes.
@@ -936,6 +1179,17 @@ impl GpuBackdrop {
         if width == 0 || height == 0 {
             return None;
         }
+        let shader = self
+            .latent_shader
+            .get_or_init(|| {
+                load_cs(
+                    &self.ctx_ref.device,
+                    precompiled::LATENT_CS,
+                    include_str!("latent_backdrop.hlsl"),
+                    "main",
+                )
+            })
+            .as_ref()?;
         let mut guard = self.target.lock().ok()?;
         let recreate = guard
             .as_ref()
@@ -951,7 +1205,7 @@ impl GpuBackdrop {
         let uavs = [Some(target.uav.clone())];
         let cbs = [Some(self.latent_cb.clone())];
         unsafe {
-            ctx.CSSetShader(&self.latent_shader, None);
+            ctx.CSSetShader(shader, None);
             ctx.CSSetUnorderedAccessViews(0, 1, Some(uavs.as_ptr()), None);
             ctx.CSSetConstantBuffers(0, Some(&cbs));
             ctx.Dispatch(width.div_ceil(8), height.div_ceil(8), 1);
@@ -979,6 +1233,17 @@ impl GpuBackdrop {
         {
             return None;
         }
+        let shader = self
+            .fluted_shader
+            .get_or_init(|| {
+                load_cs(
+                    &self.ctx_ref.device,
+                    precompiled::FLUTED_CS,
+                    include_str!("fluted_glass.hlsl"),
+                    "main",
+                )
+            })
+            .as_ref()?;
         let mut guard = self.target.lock().ok()?;
         let recreate = guard
             .as_ref()
@@ -1008,7 +1273,7 @@ impl GpuBackdrop {
         let uavs = [Some(target.uav.clone())];
         let cbs = [Some(self.fluted_cb.clone())];
         unsafe {
-            ctx.CSSetShader(&self.fluted_shader, None);
+            ctx.CSSetShader(shader, None);
             ctx.CSSetShaderResources(0, Some(&srvs));
             ctx.CSSetSamplers(0, Some(&samplers));
             ctx.CSSetUnorderedAccessViews(0, 1, Some(uavs.as_ptr()), None);
@@ -1026,6 +1291,7 @@ impl GpuBackdrop {
         shader: &ID3D11ComputeShader,
         cb: &ID3D11Buffer,
         uniform_bytes: &[u8],
+        non_blocking_readback: bool,
     ) -> Option<Vec<u8>> {
         if width == 0 || height == 0 {
             return None;
@@ -1051,7 +1317,12 @@ impl GpuBackdrop {
             ctx.Dispatch(width.div_ceil(8), height.div_ceil(8), 1);
         }
         unbind_cs(ctx);
-        target.readback(ctx)
+        if non_blocking_readback {
+            drop(ctx_guard);
+            target.readback_cinema(self.ctx_ref)
+        } else {
+            target.readback(ctx)
+        }
     }
 
     /// Renders the original `CinemaBokeh` 35mm darkroom anamorphic bokeh backdrop.
@@ -1061,12 +1332,24 @@ impl GpuBackdrop {
         height: u32,
         uniforms: &CinemaBokehUniforms,
     ) -> Option<Vec<u8>> {
+        let shader = self
+            .cinema_shader
+            .get_or_init(|| {
+                load_cs(
+                    &self.ctx_ref.device,
+                    precompiled::CINEMA_CS,
+                    include_str!("cinema_bokeh.hlsl"),
+                    "main",
+                )
+            })
+            .as_ref()?;
         self.render_procedural(
             width,
             height,
-            &self.cinema_shader,
+            shader,
             &self.cinema_cb,
             bytemuck::bytes_of(uniforms),
+            true,
         )
     }
 
@@ -1077,12 +1360,50 @@ impl GpuBackdrop {
         height: u32,
         uniforms: &LiquidChromeUniforms,
     ) -> Option<Vec<u8>> {
+        let shader = self
+            .chrome_shader
+            .get_or_init(|| {
+                load_cs(
+                    &self.ctx_ref.device,
+                    precompiled::CHROME_CS,
+                    include_str!("liquid_chrome.hlsl"),
+                    "main",
+                )
+            })
+            .as_ref()?;
         self.render_procedural(
             width,
             height,
-            &self.chrome_shader,
+            shader,
             &self.chrome_cb,
             bytemuck::bytes_of(uniforms),
+            false,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cinema_readback_matches_blocking_pixels_after_target_reuse() {
+        let Some(gpu) = GpuContext::shared() else {
+            eprintln!("no D3D11 adapter; skipping");
+            return;
+        };
+        let target = D3D11Target::new(&gpu.device, 161, 91).expect("staging texture");
+        for (color, expected) in [
+            ([1.0, 0.0, 0.0, 1.0], [255, 0, 0, 255]),
+            ([0.0, 0.0, 1.0, 1.0], [0, 0, 255, 255]),
+        ] {
+            let ctx = gpu.ctx.lock().unwrap();
+            unsafe { ctx.ClearUnorderedAccessViewFloat(&target.uav, &color) };
+            let blocking = target.readback(&ctx).expect("blocking reference");
+            drop(ctx);
+            let cinema = target.readback_cinema(gpu).expect("non-blocking readback");
+            assert_eq!(cinema, blocking);
+            assert!(cinema.chunks_exact(4).all(|pixel| pixel == expected));
+        }
     }
 }

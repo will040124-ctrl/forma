@@ -81,39 +81,92 @@ pub fn compute_stereo_meter(interleaved: &[f32], channels: usize) -> StereoMeter
     }
 }
 
+struct FftState {
+    fft: std::sync::Arc<dyn realfft::RealToComplex<f32>>,
+    hann: Vec<f32>,
+    input: Vec<f32>,
+    spectrum: Vec<realfft::num_complex::Complex<f32>>,
+    scratch: Vec<realfft::num_complex::Complex<f32>>,
+    cached_rate: u32,
+    band_lut: [(usize, usize, f32); BANDS],
+}
+
+impl FftState {
+    fn new() -> Self {
+        let mut planner = RealFftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(N);
+        let hann: Vec<f32> = (0..N)
+            .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / (N - 1) as f32).cos())
+            .collect();
+        let input = vec![0.0f32; N];
+        let spectrum = fft.make_output_vec();
+        let scratch = fft.make_scratch_vec();
+        Self {
+            fft,
+            hann,
+            input,
+            spectrum,
+            scratch,
+            cached_rate: 0,
+            band_lut: [(1, 1, 0.0); BANDS],
+        }
+    }
+
+    fn ensure_band_lut(&mut self, sample_rate: u32) {
+        let rate = sample_rate.max(8000);
+        if self.cached_rate == rate {
+            return;
+        }
+        let f_max = (rate as f32 * 0.48).clamp(16_000.0, 22_050.0);
+        let bin_hz = rate as f32 / N as f32;
+        let max_bin = self.spectrum.len().saturating_sub(1);
+        for b in 0..BANDS {
+            let f0 = F_MIN * (f_max / F_MIN).powf(b as f32 / BANDS as f32);
+            let f1 = F_MIN * (f_max / F_MIN).powf((b + 1) as f32 / BANDS as f32);
+            let k0 = ((f0 / bin_hz) as usize).max(1).min(max_bin);
+            let k1 = (((f1 / bin_hz) as usize).max(k0 + 1)).min(max_bin);
+            let f_mid = (f0 * f1).sqrt();
+            let tilt_db = (3.0 * (f_mid / 1000.0).log2()).clamp(-6.0, 9.0);
+            self.band_lut[b] = (k0, k1, tilt_db);
+        }
+        self.cached_rate = rate;
+    }
+}
+
 pub fn compute(mono: &[f32], sample_rate: u32, out: &mut [f32]) {
-    let mut planner = RealFftPlanner::<f32>::new();
-    let fft = planner.plan_fft_forward(N);
-    let mut input = vec![0.0f32; N];
+    static STATE: std::sync::OnceLock<std::sync::Mutex<FftState>> = std::sync::OnceLock::new();
+    let Ok(mut st) = STATE.get_or_init(|| std::sync::Mutex::new(FftState::new())).lock() else {
+        out.iter_mut().for_each(|v| *v = 0.0);
+        return;
+    };
+    st.ensure_band_lut(sample_rate);
     let take = mono.len().min(N);
     let start = mono.len().saturating_sub(N);
-    for (dst, src) in input.iter_mut().zip(&mono[start..start + take]) {
-        *dst = *src;
+    let src = &mono[start..start + take];
+    for i in 0..take {
+        st.input[i] = src[i] * st.hann[i];
     }
-    for (i, v) in input.iter_mut().enumerate() {
-        let w = 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / (N - 1) as f32).cos();
-        *v *= w;
-    }
-    let mut spectrum = fft.make_output_vec();
-    if fft.process(&mut input, &mut spectrum).is_err() {
+    st.input[take..N].fill(0.0);
+    let FftState {
+        fft,
+        input,
+        spectrum,
+        scratch,
+        band_lut,
+        ..
+    } = &mut *st;
+    if fft.process_with_scratch(input, spectrum, scratch).is_err() {
         out.iter_mut().for_each(|v| *v = 0.0);
         return;
     }
-    let f_max = (sample_rate as f32 * 0.48).clamp(16_000.0, 22_050.0);
-    let bin_hz = (sample_rate.max(8000) as f32) / N as f32;
+    let inv_norm = 1.0 / (N as f32 / 4.0);
     for (b, dst) in out.iter_mut().enumerate().take(BANDS) {
-        let f0 = F_MIN * (f_max / F_MIN).powf(b as f32 / BANDS as f32);
-        let f1 = F_MIN * (f_max / F_MIN).powf((b + 1) as f32 / BANDS as f32);
-        let k0 = ((f0 / bin_hz) as usize).max(1);
-        let k1 = (((f1 / bin_hz) as usize).max(k0 + 1)).min(spectrum.len() - 1);
+        let (k0, k1, tilt_db) = band_lut[b];
         let mut acc = 0.0f32;
-        for k in k0..=k1 {
-            let c = spectrum[k];
+        for c in &spectrum[k0..=k1] {
             acc += (c.re * c.re + c.im * c.im).sqrt();
         }
-        let mag = acc / (k1 - k0 + 1) as f32 / (N as f32 / 4.0);
-        let f_mid = (f0 * f1).sqrt();
-        let tilt_db = (3.0 * (f_mid / 1000.0).log2()).clamp(-6.0, 9.0);
+        let mag = (acc / (k1 - k0 + 1) as f32) * inv_norm;
         let db = 20.0 * mag.max(1e-7).log10() + tilt_db;
         *dst = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
     }

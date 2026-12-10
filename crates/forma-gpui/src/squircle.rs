@@ -1,7 +1,13 @@
 use std::sync::Arc;
 
 use forma_geometry::{continuous_rect_corner_exponent, continuous_rect_points};
-use gpui::{Bounds, Corners, Path, PathBuilder, Pixels, RenderImage, Window, point, px, size};
+use gpui::{Bounds, BoxShadow, Corners, Path, PathBuilder, Pixels, RenderImage, Window, point, px, size};
+
+/// Paint a shadow using the same continuous corners as the surface.
+pub fn paint_squircle_shadow(window: &mut Window, bounds: Bounds<Pixels>, radius: f32, smoothness: f32, shadows: &[BoxShadow]) {
+    let radius = radius.clamp(0.0, f32::from(bounds.size.width.min(bounds.size.height)).max(0.0) * 0.5);
+    window.paint_exterior_superellipse_shadows(bounds, px(radius), continuous_rect_corner_exponent(smoothness), shadows);
+}
 
 fn outline(
     bounds: Bounds<Pixels>,
@@ -93,6 +99,60 @@ pub fn paint_squircle_image(
         continuous_rect_corner_exponent(smoothness),
         image,
     )
+}
+
+/// Paints a filled continuous squircle analytically on the GPU via `Quad`
+/// (zero CPU path tessellation or `Path::bin()` overhead).
+pub fn paint_squircle_fill(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    radius: f32,
+    smoothness: f32,
+    background: impl Into<gpui::Background>,
+) {
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    let r = radius.max(0.0).min(w.min(h) * 0.5);
+    window.paint_quad_with_corner_exponent(
+        gpui::quad(
+            bounds,
+            Corners::all(px(r)),
+            background,
+            gpui::Edges::all(px(0.0)),
+            gpui::transparent_black(),
+            gpui::BorderStyle::Solid,
+        ),
+        continuous_rect_corner_exponent(smoothness),
+    );
+}
+
+/// Paints an inner continuous squircle rim stroke analytically on the GPU via `Quad`
+/// (zero `tiny_skia_path::stroke` or `Path::bin()` overhead).
+pub fn paint_squircle_border(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    radius: f32,
+    smoothness: f32,
+    stroke_width: f32,
+    color: impl Into<gpui::Hsla>,
+) {
+    if !stroke_width.is_finite() || stroke_width <= 0.0 {
+        return;
+    }
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    let r = radius.max(0.0).min(w.min(h) * 0.5);
+    window.paint_quad_with_corner_exponent(
+        gpui::quad(
+            bounds,
+            Corners::all(px(r)),
+            gpui::transparent_black(),
+            gpui::Edges::all(px(stroke_width)),
+            color,
+            gpui::BorderStyle::Solid,
+        ),
+        continuous_rect_corner_exponent(smoothness),
+    );
 }
 
 #[cfg(test)]

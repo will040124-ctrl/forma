@@ -43,6 +43,8 @@ pub struct ChipGroup {
     id: ElementId,
     label: String,
     mode: ChipSelection,
+    compact: bool,
+    align_end: bool,
     chips: Vec<Chip>,
 }
 
@@ -52,6 +54,8 @@ impl ChipGroup {
             id,
             label: label.into(),
             mode: ChipSelection::Multiple,
+            compact: false,
+            align_end: false,
             chips,
         }
     }
@@ -61,9 +65,20 @@ impl ChipGroup {
         self
     }
 
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
+    pub fn align_end(mut self, align_end: bool) -> Self {
+        self.align_end = align_end;
+        self
+    }
+
     pub fn into_element(self, palette: ControlPalette, metrics: ControlMetrics) -> Stateful<Div> {
         let elevation = palette.elevation();
         let single = self.mode == ChipSelection::Single;
+        let compact = self.compact;
         let mut group = div()
             .id(self.id.clone())
             .role(if single {
@@ -76,6 +91,9 @@ impl ChipGroup {
             .flex_wrap()
             .items_center()
             .gap(px(4.0));
+        if self.align_end {
+            group = group.justify_end();
+        }
         for (index, chip) in self.chips.into_iter().enumerate() {
             let (bg, hover, border, text) = if chip.selected {
                 (
@@ -88,7 +106,7 @@ impl ChipGroup {
                 (
                     elevation.well_bg,
                     elevation.well_hover,
-                    0,
+                    elevation.hairline,
                     palette.glass_text_muted(),
                 )
             };
@@ -109,16 +127,21 @@ impl ChipGroup {
                 })
                 .tab_index(0)
                 .cursor_pointer()
-                .h(px(26.0))
-                .px(px(8.0))
+                .h(px(if compact { 24.0 } else { 27.0 }))
+                .px(px(if compact { 8.5 } else { 10.0 }))
                 .flex()
                 .items_center()
-                .rounded(px(RadiusScale::CHIP))
+                .rounded(px(if compact { 7.5 } else { RadiusScale::CHIP }))
                 .bg(rgba(bg))
                 .border_1()
                 .border_color(rgba(border))
                 .text_color(rgb(text))
-                .text_size(px(metrics.meta_size))
+                .text_size(px(if compact { 11.5 } else { metrics.meta_size }))
+                .font_weight(if chip.selected {
+                    gpui::FontWeight::MEDIUM
+                } else {
+                    gpui::FontWeight::NORMAL
+                })
                 .hover(move |style| style.bg(rgba(hover)).border_color(rgba(elevation.cap_border)))
                 .active(|style| style.top(px(0.5)).opacity(0.88))
                 .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))

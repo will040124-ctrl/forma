@@ -9,7 +9,7 @@ use gpui::{
 
 use crate::{
     Icon, IconSource,
-    support::{cap_shadow, spring_playback, sub_id},
+    support::{cap_finish, cap_shadow, spring_playback, sub_id, well_finish},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -130,7 +130,7 @@ impl<V: 'static> Tabs<V> {
                 .top_0()
                 .bottom_0()
                 .rounded_full()
-                .bg(rgba(elevation.cap_bg))
+                .bg(cap_finish(rgba(elevation.cap_bg), 0.0))
                 .shadow(cap_shadow(palette))
                 .with_spring(sub_id(&id, "cap-width"), spring(part), move |cap, width| {
                     cap.w(pct(width.max(0.0)))
@@ -142,6 +142,7 @@ impl<V: 'static> Tabs<V> {
             ));
         }
         for (index, label) in self.labels.iter().enumerate() {
+            let is_active = index == active;
             let select = select.clone();
             let focus = focus.clone();
             let mut tab = div()
@@ -153,8 +154,8 @@ impl<V: 'static> Tabs<V> {
                 .gap(px(5.0))
                 .role(Role::Tab)
                 .aria_label(label.clone())
-                .aria_selected(index == active)
-                .px(px(if segmented { 5.0 } else { 10.0 }))
+                .aria_selected(is_active)
+                .px(px(if segmented { 6.0 } else { 10.0 }))
                 .py(px(6.0))
                 .rounded(px(if segmented {
                     999.0
@@ -162,7 +163,12 @@ impl<V: 'static> Tabs<V> {
                     metrics.control_radius
                 }))
                 .text_size(px(metrics.body_size))
-                .text_color(rgb(if index == active {
+                .font_weight(if is_active {
+                    gpui::FontWeight::MEDIUM
+                } else {
+                    gpui::FontWeight::NORMAL
+                })
+                .text_color(rgb(if is_active {
                     palette.text
                 } else if segmented {
                     palette.glass_text_muted()
@@ -170,11 +176,13 @@ impl<V: 'static> Tabs<V> {
                     palette.text_muted
                 }))
                 .hover(move |style| {
-                    style.bg(if segmented {
-                        rgba(elevation.well_hover)
+                    if segmented && is_active {
+                        style
+                    } else if segmented {
+                        style.bg(well_finish(rgba(elevation.well_hover), false))
                     } else {
-                        rgb(palette.card_hover)
-                    })
+                        style.bg(rgb(palette.card_hover))
+                    }
                 })
                 .cursor_pointer()
                 .on_mouse_down(
@@ -192,7 +200,11 @@ impl<V: 'static> Tabs<V> {
             if segmented {
                 tab = tab.flex_1().min_w_0();
             }
-            let lead_color = palette.glass_text_muted();
+            let lead_color = if is_active {
+                palette.text
+            } else {
+                palette.glass_text_muted()
+            };
             tab = match self.leading.get(index).and_then(Option::as_ref) {
                 Some(TabLeading::Dot(color)) => {
                     tab.child(div().size(px(6.0)).rounded_full().bg(rgb(*color)))
@@ -243,7 +255,10 @@ impl<V: 'static> Tabs<V> {
             ))
             .child(row);
         if segmented {
-            return root.p(px(3.0)).bg(rgba(elevation.well_bg));
+            return root
+                .p(px(3.0))
+                .bg(well_finish(rgba(elevation.well_bg), false))
+                .border_color(rgba(elevation.hairline));
         }
         root.pb(px(6.0)).child(
             div()

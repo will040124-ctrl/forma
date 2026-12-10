@@ -22,7 +22,7 @@ use crate::lyric_sources::LyricQuery;
 use crate::lyrics_page::{self, LoadedLyrics};
 
 /// One playable online song, detached from folia's types for the UI.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct OnlineSong {
     pub provider: String,
     pub id: String,
@@ -493,7 +493,8 @@ async fn download_album(
         }
         let title: String = track.title.chars().take(65).map(|c|
             if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
-        let file = format!("{:03} - {}.{ext}", entries.len() + 1, title);
+        let stem = format!("{:03} - {}", entries.len() + 1, title);
+        let file = format!("{stem}.{ext}");
         let local = stage.path().join(&file);
         fs::copy(source, &local)?;
         forma_audio::probe(&local).map_err(|e| format!("《{}》音频无法读取：{e:?}", track.title))?;
@@ -504,6 +505,7 @@ async fn download_album(
             Some(&album.name),
             album_cover_bytes.as_deref(),
         );
+        save_online_lyrics_if_missing(omni, &online.provider, &online.id, stage.path(), &stem).await;
         entries.push(AlbumEntry { id: online.id.clone(), file, title: track.title.clone(),
             artist: track.artist.clone().unwrap_or_default() });
     }
@@ -533,6 +535,33 @@ fn format_lrc_lines(lyrics: &folia_core::Lyrics) -> String {
         out.push_str(&format!("[{mins:02}:{secs:02}.{cs:02}]{}\n", line.text));
     }
     out
+}
+
+async fn save_online_lyrics_if_missing(
+    omni: &folia_omni::Omni,
+    provider: &str,
+    id: &str,
+    dir: &std::path::Path,
+    stem: &str,
+) {
+    let lrc_path = dir.join(format!("{stem}.lrc"));
+    if lrc_path.is_file() {
+        return;
+    }
+    if let Ok(Ok(Some(lyrics))) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        omni.fetch_lyrics(&OnlineId {
+            provider: provider.to_string(),
+            id: id.to_string(),
+        }),
+    )
+    .await
+    {
+        let lrc_text = format_lrc_lines(&lyrics);
+        if !lrc_text.is_empty() {
+            let _ = std::fs::write(lrc_path, lrc_text);
+        }
+    }
 }
 
 async fn download_track(
@@ -601,6 +630,7 @@ async fn download_track(
         None
     };
     if dest.is_file() {
+        save_online_lyrics_if_missing(omni, &song.provider, &song.id, &dir, &stem).await;
         // Backfill missing embedded cover/tags on previously downloaded singles.
         if forma_library::cover_rgba(&dest, 64).is_none()
             && let Some(bytes) = cover_bytes.as_deref()
@@ -643,15 +673,7 @@ async fn download_track(
         let _ = img.to_rgb8().save(dir.join(format!("{stem}.jpg")));
     }
 
-    if let Ok(Ok(Some(lyrics))) = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        omni.fetch_lyrics(&OnlineId { provider: song.provider.clone(), id: song.id.clone() }),
-    ).await {
-        let lrc_text = format_lrc_lines(&lyrics);
-        if !lrc_text.is_empty() {
-            let _ = fs::write(dir.join(format!("{stem}.lrc")), lrc_text);
-        }
-    }
+    save_online_lyrics_if_missing(omni, &song.provider, &song.id, &dir, &stem).await;
 
     Ok(format!("已下载《{}》（{label}）", song.title))
 }

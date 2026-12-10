@@ -1991,6 +1991,7 @@ name = "forma-hifi"
 version = "0.2.0"
 dependencies = [
  "embed-resource",
+ "flate2",
  "folia-core",
  "folia-lyrics",
  "folia-omni",
@@ -2050,6 +2051,15 @@ dependencies = [
 [[package]]
 name = "forma-motion"
 version = "0.1.0"
+
+[[package]]
+name = "forma-showcase"
+version = "0.1.0"
+dependencies = [
+ "forma-ui",
+ "gpui-pre",
+ "gpui-pre-platform",
+]
 
 [[package]]
 name = "forma-spatial"
