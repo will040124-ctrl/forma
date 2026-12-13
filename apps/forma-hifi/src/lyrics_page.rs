@@ -6,6 +6,8 @@ use forma_ui::ControlPalette;
 use gpui::{AnyElement, FontWeight, HighlightStyle, StyledText, TextRun, WrappedLine, div, prelude::*, px, rgb};
 
 mod studio;
+#[cfg(windows)]
+pub(crate) use studio::{reel_prepared, warm_monet_preview, warm_roma_preview};
 pub(crate) use studio::fonts::{LyricFont, StageFonts, display_family};
 
 /* ─────────── styles ─────────── */
@@ -32,10 +34,11 @@ pub enum LyricStyle {
     Roma,
     Monet,
     Album,
+    Mad,
 }
 
 impl LyricStyle {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Scroll,
         Self::Classic,
         Self::Partita,
@@ -55,30 +58,25 @@ impl LyricStyle {
         Self::Roma,
         Self::Monet,
         Self::Album,
+        Self::Mad,
     ];
 
     /// All entry points expose the same set. Old IDs stay readable so
     /// existing installations can transition without losing saved settings.
-    pub const CURATED: [Self; 10] = [
+    pub const CURATED: [Self; 6] = [
         Self::Roma,
         Self::Monet,
         Self::Album,
-        Self::Cut,
-        Self::Scatter,
-        Self::Inversion,
-        Self::Mirror,
-        Self::Strings,
+        Self::Mad,
         Self::Nebbia,
         Self::Scroll,
     ];
 
     pub fn current_scene(self) -> Self {
         match self {
-            Self::Editorial | Self::Tilt => Self::Cut,
-            Self::Claddagh3D | Self::Cadenza => Self::Scatter,
-            Self::NeonEcho => Self::Inversion,
-            Self::Still => Self::Mirror,
-            Self::Depth3D | Self::Partita => Self::Strings,
+            Self::Editorial | Self::Tilt | Self::Cut => Self::Roma,
+            Self::Claddagh3D | Self::Cadenza | Self::NeonEcho | Self::Scatter | Self::Inversion => Self::Album,
+            Self::Still | Self::Depth3D | Self::Partita | Self::Mirror | Self::Strings => Self::Monet,
             Self::Classic => Self::Scroll,
             other => other,
         }
@@ -93,7 +91,7 @@ impl LyricStyle {
     }
 
     pub fn has_performance(self) -> bool {
-        matches!(self, Self::Roma | Self::Monet | Self::Album)
+        matches!(self, Self::Roma | Self::Monet | Self::Album | Self::Mad)
     }
 
     pub fn is_kinetic(self) -> bool {
@@ -119,7 +117,7 @@ impl LyricStyle {
             Self::Album => StageBackdropMode::Spectrum,
             Self::Cut => StageBackdropMode::Newsprint,
             Self::Scatter => StageBackdropMode::Midnight,
-            Self::Inversion => StageBackdropMode::Duotone,
+            Self::Inversion | Self::Mad => StageBackdropMode::Duotone,
             Self::Mirror => StageBackdropMode::Aqua,
             Self::Strings => StageBackdropMode::Resonance,
             Self::Claddagh3D => StageBackdropMode::LiquidChrome,
@@ -135,9 +133,10 @@ impl LyricStyle {
         match self {
             Self::Scroll => "经典流光 · 隐现流体",
             Self::Nebbia => "雾笺雨窗 · 逐笔手写",
-            Self::Roma => "罗马 · 石上天光",
-            Self::Monet => "莫奈 · 风过花园",
-            Self::Album => "专辑取色 · 色谱",
+            Self::Roma => "罗马 · 光认得你",
+            Self::Monet => "莫奈 · 伞下的夏天",
+            Self::Album => "专辑取色 · 漏掉的一拍",
+            Self::Mad => "MAD · 破格",
             Self::Cut => "切镜 · 朱日折光",
             Self::Scatter => "星图 · 金线星尘",
             Self::Inversion => "反相 · 暗房曝光",
@@ -175,6 +174,7 @@ impl LyricStyle {
             Self::Roma => "roma",
             Self::Monet => "monet",
             Self::Album => "album-color",
+            Self::Mad => "mad",
             Self::Cut => "cut",
             Self::Scatter => "scatter",
             Self::Inversion => "inversion",
@@ -188,7 +188,8 @@ impl LyricStyle {
         match self {
             Self::Roma => (0xefe3cc, 0x281e1a, 0x97391e),
             Self::Monet => (0xe0ecd9, 0x192e43, 0x664778),
-            Self::Album => (0x171324, 0xfffafd, 0xefa2bd),
+            Self::Album => (0x172d92, 0xfff6e5, 0xff4125),
+            Self::Mad => (0xd4fa20, 0x101012, 0x101012),
             Self::Cut => (0xf3f0e6, 0x242326, 0xbd311f),
             Self::Scatter => (0x111625, 0xf2f2ff, 0xffdf96),
             Self::Inversion => (0x14121d, 0xfff3db, 0xff603b),
@@ -215,6 +216,7 @@ impl LyricStyle {
             Self::Roma => "罗马",
             Self::Monet => "莫奈",
             Self::Album => "专辑取色",
+            Self::Mad => "MAD",
             Self::Cut => "切镜",
             Self::Scatter => "星图",
             Self::Inversion => "反相",
@@ -316,6 +318,8 @@ pub(crate) fn from_parsed(p: folia_core::Lyrics) -> LoadedLyrics {
 pub struct LyricDisplay {
     /// Full-bleed scenes still keep interactive type clear of the player chrome.
     pub safe_edges: (f32, f32),
+    /// Use the host card's continuous corners. Immersive stages are full bleed.
+    pub corner_radius: f32,
     pub song_id: u64,
     pub album: [u32; 6],
     pub style: LyricStyle,
@@ -1887,7 +1891,7 @@ impl LyricStage {
                 | LyricStyle::Depth3D
                 | LyricStyle::Nebbia | LyricStyle::Cut | LyricStyle::Scatter
                 | LyricStyle::Inversion | LyricStyle::Mirror | LyricStyle::Strings
-                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album => unreachable!(),
+                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album | LyricStyle::Mad => unreachable!(),
             };
             motion.ensure_rows(row_limit);
             let motion = &*motion;
@@ -1919,7 +1923,7 @@ impl LyricStage {
                         | LyricStyle::Depth3D
                         | LyricStyle::Nebbia | LyricStyle::Cut | LyricStyle::Scatter
                 | LyricStyle::Inversion | LyricStyle::Mirror | LyricStyle::Strings
-                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album => unreachable!(),
+                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album | LyricStyle::Mad => unreachable!(),
                     }
                 };
                 let featured = style == LyricStyle::Tilt && featured_row == Some(row);
@@ -2125,7 +2129,7 @@ impl LyricStage {
                 | LyricStyle::Depth3D
                 | LyricStyle::Nebbia | LyricStyle::Cut | LyricStyle::Scatter
                 | LyricStyle::Inversion | LyricStyle::Mirror | LyricStyle::Strings
-                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album => unreachable!(),
+                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album | LyricStyle::Mad => unreachable!(),
             };
             let offset = if leaving { -transition } else { 1.0 - transition };
             let breath = if leaving { 0.0 } else { line_breathing(time, display.audio_energy.0) };
@@ -3677,11 +3681,7 @@ mod tests {
             ("roma", "罗马", "travertine"),
             ("monet", "莫奈", "garden"),
             ("album-color", "专辑取色", "spectrum"),
-            ("cut", "切镜", "newsprint"),
-            ("scatter", "星图", "midnight"),
-            ("inversion", "反相", "duotone"),
-            ("mirror", "水镜", "aqua"),
-            ("strings", "琴弦", "resonance"),
+            ("mad", "MAD", "duotone"),
         ] {
             let style = LyricStyle::from_id(id);
             assert_eq!(style.name_zh(), name);
@@ -3696,7 +3696,7 @@ mod tests {
     #[test]
     fn scene_picker_keeps_reading_and_handwriting_alongside_art_themes() {
         let choices: Vec<_> = LyricStyle::CURATED.into_iter().map(LyricStyle::id).collect();
-        assert_eq!(choices, ["roma", "monet", "album-color", "cut", "scatter", "inversion", "mirror", "strings", "nebbia", "scroll"]);
+        assert_eq!(choices, ["roma", "monet", "album-color", "mad", "nebbia", "scroll"]);
         for s in LyricStyle::ALL {
             assert_eq!(LyricStyle::from_id(s.id()), s);
             assert!(LyricStyle::CURATED.contains(&s.current_scene()));
@@ -3706,7 +3706,7 @@ mod tests {
 
     #[test]
     fn styles_expose_distinct_scenes_and_restore_monet() {
-        assert_eq!(LyricStyle::ALL.len(), 19);
+        assert_eq!(LyricStyle::ALL.len(), 20);
         assert_eq!(LyricStyle::Scroll.id(), "scroll");
         assert_eq!(LyricStyle::Cadenza.id(), "cadenza");
         assert_eq!(LyricStyle::Classic.name_zh(), "流光");
@@ -3735,7 +3735,7 @@ mod tests {
             assert!(!style.scene_label_zh().is_empty());
         }
         // Curated unified scenes map 1-to-1 to distinct companion backdrops.
-        assert_eq!(LyricStyle::CURATED.len(), 10);
+        assert_eq!(LyricStyle::CURATED.len(), 6);
         assert_eq!(LyricStyle::from_id("monet"), LyricStyle::Monet);
         assert!(LyricStyle::CURATED.iter().any(|style| style.id() == "monet"));
         let mut paired = std::collections::HashSet::new();

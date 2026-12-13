@@ -24,4 +24,4 @@
 - **icu_segmenter**（经 folia-lyrics 引入）— Unicode-DFS-2016 / MIT（ICU4X 数据）
 
 仓库其余 crate（`forma-*`、`forma-audio`、`forma-library`）保持 Apache-2.0。
-测试音频与封面为本地合成（`scripts/gen-hifi-testlib.py`），不含第三方版权素材。
+试听包中的原创器乐由 `scripts/monet-score.py` 和 `scripts/reel-score.py` 合成。试听曲的专辑封面由 Forma 的专辑取色场景绘制。

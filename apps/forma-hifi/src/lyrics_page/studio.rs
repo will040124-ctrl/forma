@@ -169,7 +169,23 @@ fn split(line: &LoadedLine, style: LyricStyle) -> Vec<Phrase> {
         }
         words = joined;
     }
+    // The two printed beats of a short sleeve title can be set at
+    // different sizes when the source gives each its own timestamp.
+    if style == LyricStyle::Album
+        && chars.len() == 2
+        && line.words.len() == 2
+        && chars.iter().all(|r| {
+            text[r.clone()]
+                .chars()
+                .all(|ch| matches!(ch,'一'..='鿿'|'ぁ'..='ヿ'))
+        })
+    {
+        words = vec![0..1, 1..2];
+    }
     let max_groups = match style {
+        LyricStyle::Monet if chars.len() <= 3 => 1,
+        LyricStyle::Monet if chars.len() <= 7 => 2,
+        LyricStyle::Roma | LyricStyle::Album | LyricStyle::Mad if chars.len() <= 9 => 2,
         LyricStyle::Scatter => 8,
         LyricStyle::Inversion => 4,
         _ => {
@@ -201,7 +217,14 @@ fn split(line: &LoadedLine, style: LyricStyle) -> Vec<Phrase> {
             } else {
                 0.
             };
-            let size = (b.end - a.start) as f64 + 5.5 * pause + stop;
+            // A five-character line reads naturally as two plus three when
+            // the segmenter permits it. Never split an explicitly timed word.
+            let caesura = if style == LyricStyle::Monet && chars.len() == 5 && a.end == 2 {
+                1.75
+            } else {
+                0.
+            };
+            let size = (b.end - a.start) as f64 + 5.5 * pause + stop + caesura;
             if size < cost {
                 cost = size;
                 join = i;
@@ -545,7 +568,13 @@ use std::{
 
 mod director;
 pub(crate) mod fonts;
+mod monet;
+#[cfg(windows)]
+pub(crate) use monet::native::warm_monet_preview;
 mod paint;
+mod reels;
+#[cfg(windows)]
+pub(crate) use reels::native::{reel_prepared, warm_roma_preview};
 mod timing;
 use timing::Letter;
 #[cfg(all(test, windows))]
@@ -619,8 +648,8 @@ pub(super) struct Cache {
 fn stacked(style: LyricStyle, shot: &Shot, text: &str) -> bool {
     matches!(style,LyricStyle::Cut|LyricStyle::Monet)
         && shot.lines.len() == 1
-        && matches!(shot.motif, 3 | 6)
-        && (4..=16).contains(&text.chars().count())
+        && ((style == LyricStyle::Monet && (2..=7).contains(&text.chars().count()))
+            || (matches!(shot.motif, 3 | 6) && (4..=16).contains(&text.chars().count())))
         && text.chars().all(|c| matches!(c, '々'|'ぁ'..='ゟ'|'ァ'..='ヺ'|'一'..='鿿'|'\u{3400}'..='\u{4dbf}'|'\u{20000}'..='\u{2fa1f}'))
 }
 
@@ -860,10 +889,25 @@ impl Cache {
         let mut pieces = Vec::new();
         for line_ix in shot.lines.clone() {
             let line = &lines[line_ix];
+            // Folia inserts a six-dot line in long gaps. An art scene uses
+            // this interval for the unlettered instrumental shot.
+            if style.has_performance() && line.text == folia_core::INTERLUDE_TEXT {
+                continue;
+            }
             let phrases = split(line, style);
             let focus = emphasis(&phrases, &line.text);
             let zone = zone(style, &shot, line_ix, w, h);
-            let vertical = stacked(style, &shot, &line.text) && zone.h * 3.85 >= zone.w;
+            let on_wind = cfg!(windows)
+                && style == LyricStyle::Monet
+                && phrases.len() <= 2
+                && line.text.chars().count() <= 9
+                && score.is_some_and(|s| {
+                    let garden = s
+                        .garden
+                        .get_or_init(|| monet::Sequence::compile(lines, s.seed));
+                    garden.wind_at(line.start, s.seed)
+                });
+            let vertical = !on_wind && stacked(style, &shot, &line.text) && zone.h * 3.85 >= zone.w;
             let probe:SharedString=line.text.chars()
                 .filter(|c|matches!(c,'々'|'ぁ'..='ヿ'|'\u{3400}'..='\u{9fff}'|'\u{20000}'..='\u{2fa1f}'))
                 .take(160).collect::<String>().into();
@@ -898,7 +942,11 @@ impl Cache {
                     timing::measure(window, text, &plans[i], faces[i])
                 })
                 .collect::<Vec<_>>();
-            let layout = if vertical {
+            let layout = if reels::enabled(style) {
+                reels::layout(style, zone, &widths, focus, shot.motif)
+            } else if on_wind {
+                monet::on_wind(zone, &widths)
+            } else if vertical {
                 columns(zone, &widths, focus, shot.motif)
             } else if shared_line {
                 on_line(style, w, h, &widths, focus, shot.motif)
@@ -1030,7 +1078,20 @@ fn vocal_visibility(lines: &[LoadedLine], range: &Range<usize>, now: f64) -> f32
 impl LyricDisplay {
     pub(crate) fn instrumental(self, w: f32, h: f32, now: f64) -> AnyElement {
         debug_assert!(self.style.has_performance());
-        let frame = director::Frame::instrumental(self.song_id, now, h, self.reduced);
+        let mut frame = director::Frame::instrumental(self.song_id, now, h, self.reduced);
+        if reels::enabled(self.style) {
+            frame.shot.bridge = None;
+            frame.take = Some(reels::Take::instrumental(
+                self.style,
+                frame.shot.seed,
+                now,
+                self.reduced,
+            ));
+        }
+        if cfg!(windows) && self.style == LyricStyle::Monet {
+            frame.shot.bridge = None;
+            frame.garden = Some(monet::Garden::instrumental(self.song_id, now, self.reduced));
+        }
         let inks =
             paint::Inks::new(self.style, self.album[2]).album(self.style, self.album, self.song_id);
         gpui::canvas(
@@ -1071,6 +1132,11 @@ impl LyricStage {
                 .as_deref()
                 .filter(|_| display.romanization),
         ];
+        let mut display = display;
+        if display.style.has_performance() {
+            display.translation &= captions[0].is_some_and(|s| !s.trim().is_empty());
+            display.romanization &= captions[1].is_some_and(|s| !s.trim().is_empty());
+        }
         let caption_rows = usize::from(display.translation && self.has_translation)
             + usize::from(display.romanization && self.has_romanization);
         let style = display.style;
@@ -1119,6 +1185,54 @@ impl LyricStage {
         let page = page_at(active);
         let camera = direction.as_ref().map(|score| {
             let mut shot = score.sample(active, &page, time, display.reduced, display.word_reveal);
+            if reels::enabled(style) {
+                let i = match style {
+                    LyricStyle::Roma => 0,
+                    LyricStyle::Album => 1,
+                    _ => 2,
+                };
+                let sequence = score.films[i]
+                    .get_or_init(|| reels::Sequence::compile(lines, style, shot.seed));
+                let mut frame =
+                    sequence.frame(style, shot, &page, time, display.reduced, w, h, top, body);
+                if caption_rows > 0
+                    && let Some(take) = frame.take.as_mut()
+                {
+                    let light =
+                        take.light_ground(style, reels::Pigments::from_cover(display.album));
+                    take.caption = (top + body) / h * if light { 1. } else { -1. };
+                }
+                return frame;
+            }
+            if cfg!(windows) && style == LyricStyle::Monet {
+                let garden = score
+                    .garden
+                    .get_or_init(|| monet::Sequence::compile(lines, shot.seed));
+                let mut frame = garden.frame(shot, &page, time, display.reduced, w, top, body);
+                if caption_rows > 0
+                    && let Some(ref mut art) = frame.garden
+                {
+                    let width = captions
+                        .iter()
+                        .flatten()
+                        .map(|s| {
+                            s.chars()
+                                .map(|c| if c.is_ascii() { 0.57 } else { 1. })
+                                .sum::<f32>()
+                                * sub
+                        })
+                        .fold(0., f32::max)
+                        .min(w);
+                    let height = (h - south - top - body - 0.032 * h).max(sub * 1.29);
+                    art.caption = [
+                        1. - (south + h * 0.017 + height * 0.5) / h,
+                        (width * 0.54 + sub) / h,
+                        height / h,
+                        frame.shot.vocal,
+                    ];
+                }
+                return frame;
+            }
             if !display.reduced && style != LyricStyle::Mirror {
                 shot.bridge = score.bridge(lines, active, time, style).or(shot.bridge);
             }
@@ -1246,16 +1360,44 @@ impl LyricStage {
             .flatten()
             .filter(|s| !s.trim().is_empty())
         {
-            footer = footer.child(
+            let typeset = |tone| {
                 div()
                     .w_full()
                     .text_center()
-                    .text_color(inks.foreground.opacity(if directed { 0.95 } else { 0.79 }))
+                    .text_color(tone)
                     .line_clamp(2)
                     .line_height(px(sub * 1.29))
                     .text_size(px(sub))
-                    .child(text.to_owned()),
-            );
+                    .child(text.to_owned())
+            };
+            if let Some(take) = camera.and_then(|f| f.take) {
+                footer = footer.child(typeset(gpui::Hsla::from(rgb(if take.caption > 0. {
+                    0x111114
+                } else {
+                    0xfff9e9
+                }))));
+            } else if camera.is_some_and(|f| f.garden.is_some()) {
+                let shadow = gpui::Hsla::from(rgb(0x111628));
+                footer = footer.child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .child(typeset(shadow.opacity(0.85)).absolute().top(px(1.15)))
+                        .child(
+                            typeset(shadow.opacity(0.38))
+                                .absolute()
+                                .left(px(0.72))
+                                .top(px(0.42)),
+                        )
+                        .child(typeset(gpui::Hsla::from(rgb(0xfff9e9))).relative()),
+                );
+            } else {
+                footer = footer.child(typeset(inks.foreground.opacity(if directed {
+                    0.95
+                } else {
+                    0.79
+                })));
+            }
         }
         if !display.reduced
             && let Some(harmony) = super::active_harmony(lines, Some(active), time)

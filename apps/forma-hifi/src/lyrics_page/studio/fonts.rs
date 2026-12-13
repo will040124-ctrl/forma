@@ -219,6 +219,7 @@ fn east_asian_face(
             LyricStyle::Roma => (INSCRIPTION, FontWeight::NORMAL),
             LyricStyle::Monet => (BRUSH, FontWeight::NORMAL),
             LyricStyle::Album => (SLEEVE, FontWeight::NORMAL),
+            LyricStyle::Mad => (SANS, FontWeight::BLACK),
             LyricStyle::Scatter => (FANGSONG, FontWeight::NORMAL),
             LyricStyle::Inversion if hero => (SANS, FontWeight::BOLD),
             LyricStyle::Inversion => (SANS, FontWeight::MEDIUM),
@@ -259,6 +260,7 @@ pub(super) fn typeface(
                 "Times New Roman",
             ],
             LyricStyle::Album => SLEEVE,
+            LyricStyle::Mad => &["Arial Black", "Impact", "Segoe UI Black", "Segoe UI"],
             LyricStyle::Monet | LyricStyle::Mirror => {
                 face.font_style = gpui::FontStyle::Italic;
                 &[
@@ -354,25 +356,34 @@ pub(super) fn typeface(
     face
 }
 
+// These XiaoWei glyphs have reversed counters. DirectWrite fills their
+// entire enclosure even though shaping reports a valid glyph id. Only switch
+// the affected unit, and use the same face for measurement and rasterisation.
+pub(super) fn unit_face<'a>(
+    window: &Window,
+    face: &'a TextStyle,
+    part: &str,
+) -> std::borrow::Cow<'a, TextStyle> {
+    if part.contains(['圃', '圊', '圄', '回', '徊', '崮', '蛔', '痼'])
+        && INSCRIPTION.contains(&face.font_family.as_ref())
+        && let Some(song) = installed_family(families(window.text_system()), SONG)
+    {
+        let mut alternate = face.clone();
+        alternate.font_family = song.into();
+        return std::borrow::Cow::Owned(alternate);
+    }
+    std::borrow::Cow::Borrowed(face)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn only_the_print_and_inversion_scenes_add_weight_to_the_focus() {
+    fn art_scenes_preserve_the_typeface_throughout_a_phrase() {
         for style in LyricStyle::CURATED.into_iter().filter(|s| s.is_kinetic()) {
             let at = |hero| east_asian_face(style, LyricFont::Auto, hero);
-            match style {
-                LyricStyle::Cut => {
-                    assert_eq!(at(false), (GOTHIC, FontWeight::NORMAL));
-                    assert_eq!(at(true), (SONG, FontWeight::SEMIBOLD));
-                }
-                LyricStyle::Inversion => {
-                    assert_eq!(at(false), (SANS, FontWeight::MEDIUM));
-                    assert_eq!(at(true), (SANS, FontWeight::BOLD));
-                }
-                _ => assert_eq!(at(true), at(false)),
-            }
+            assert_eq!(at(true), at(false));
             for choice in [
                 LyricFont::Sans,
                 LyricFont::Song,
@@ -382,7 +393,7 @@ mod tests {
                 for hero in [false, true] {
                     assert_eq!(
                         east_asian_face(style, choice, hero),
-                        east_asian_face(LyricStyle::Cut, choice, hero)
+                        east_asian_face(LyricStyle::Monet, choice, hero)
                     );
                 }
             }
@@ -392,23 +403,28 @@ mod tests {
     #[test]
     fn font_overrides_are_per_scene_and_round_trip_without_touching_ink() {
         let mut fonts = StageFonts::default();
-        fonts.set(LyricStyle::Mirror, LyricFont::Song);
+        fonts.set(LyricStyle::Roma, LyricFont::Song);
         fonts.set(LyricStyle::Nebbia, LyricFont::Song);
-        fonts.set(LyricStyle::Cut, LyricFont::Kai);
-        assert_eq!(fonts.get(LyricStyle::Scatter), LyricFont::Auto);
+        fonts.set(LyricStyle::Album, LyricFont::Kai);
+        assert_eq!(fonts.get(LyricStyle::Monet), LyricFont::Auto);
         let mut encoded = String::new();
         fonts.write_settings(&mut encoded);
-        assert_eq!(encoded, "lyric_font.cut=kai\nlyric_font.mirror=song\n");
+        assert_eq!(
+            encoded,
+            "lyric_font.album-color=kai\nlyric_font.roma=song\n"
+        );
         let mut new = StageFonts::default();
         for line in encoded.lines() {
             let (k, v) = line.split_once('=').unwrap();
             new.read_setting(k, v);
         }
         new.read_setting("lyric_font.other", "song");
-        assert_eq!(new.get(LyricStyle::Cut), LyricFont::Kai);
-        assert_eq!(new.get(LyricStyle::Mirror), LyricFont::Song);
-        new.set(LyricStyle::Cut, LyricFont::Auto);
-        assert_eq!(new.get(LyricStyle::Cut), LyricFont::Auto);
+        new.read_setting("lyric_font.mirror", "song");
+        assert_eq!(new.get(LyricStyle::Monet), LyricFont::Auto);
+        assert_eq!(new.get(LyricStyle::Album), LyricFont::Kai);
+        assert_eq!(new.get(LyricStyle::Roma), LyricFont::Song);
+        new.set(LyricStyle::Album, LyricFont::Auto);
+        assert_eq!(new.get(LyricStyle::Album), LyricFont::Auto);
         assert_eq!(LyricFont::from_id("unsupported"), LyricFont::Auto);
     }
 

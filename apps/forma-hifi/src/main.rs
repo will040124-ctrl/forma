@@ -35,12 +35,53 @@ use state::AppState;
 
 fn main() {
     let started = std::time::Instant::now();
+    let args: Vec<String> = std::env::args().collect();
+    // An opt-in audition uses the normal player, audio engine and sidecar
+    // lookup. Isolate its library, output settings and last-session file.
+    #[cfg(windows)]
+    let preview_style = args.windows(2).find(|v|v[0]=="--preview-style")
+        .and_then(|pair|lyrics_page::LyricStyle::CURATED.into_iter().find(|s|s.id()==pair[1] && s.has_performance()))
+        .unwrap_or(lyrics_page::LyricStyle::Monet);
+    #[cfg(windows)]
+    let (preview, _profile) = if let Some(i) = args.iter().position(|arg| arg == "--preview-lyrics") {
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MessageBoxW};
+        use windows::core::w;
+        let track = args.get(i + 1)
+            .and_then(|file| std::path::absolute(file).ok())
+            .and_then(|path| forma_library::read_track(&path).ok());
+        let profile = tempfile::Builder::new().prefix("forma-preview-").tempdir();
+        let (Some(track), Ok(profile)) = (track, profile) else {
+            // A missing or unreadable clip must never resume the normal library.
+            unsafe {
+                let _ = MessageBoxW(
+                    None,
+                    w!("无法启动试听。请确认音频文件可读取，并检查临时目录是否可写。"),
+                    w!("Forma · 歌词试听"),
+                    MB_ICONWARNING,
+                );
+            }
+            return;
+        };
+        // SAFETY: Windows only, before creating GPUI, workers or audio threads.
+        // These are process-local and kept alive for the entire app lifetime.
+        unsafe {
+            std::env::set_var("APPDATA", profile.path());
+            std::env::set_var("LOCALAPPDATA", profile.path());
+        }
+        match preview_style {
+            lyrics_page::LyricStyle::Monet=>lyrics_page::warm_monet_preview(),
+            lyrics_page::LyricStyle::Roma=>lyrics_page::warm_roma_preview(),
+            _=>{}
+        }
+        (Some(track), Some(profile))
+    } else {
+        (None, None)
+    };
     let dir = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("forma-hifi")
         .join("music");
-    let args: Vec<String> = std::env::args().collect();
     #[cfg(debug_assertions)]
     let capture_dir = args
         .windows(2)
@@ -75,6 +116,11 @@ fn main() {
         })
         .collect();
     gpui_platform::application().run(move |cx| {
+        #[cfg(windows)]
+        if preview.is_some() {
+            // Keep DirectWrite registration outside the first animated frame.
+            lyrics_page::display_family(cx.text_system(), preview_style);
+        }
         #[cfg(debug_assertions)]
         if let Some(dir) = capture_dir {
             desktop_lyrics::run_capture_mode(dir, cx);
@@ -164,6 +210,11 @@ fn main() {
                 true
             });
             let app = cx.entity();
+            #[cfg(windows)]
+            if let Some(track) = preview {
+                s.select_stage_scene(preview_style, cx);
+                s.preview_lyrics(track, window, cx);
+            }
             s.search_input.update(cx, |input, _| {
                 input.bind_change(app, |this, text, _window, cx| {
                     this.search = text.to_string();

@@ -24,8 +24,10 @@ struct Cue {
 
 pub(super) struct Score {
     pub id: u64,
-    seed: u64,
+    pub(super) seed: u64,
     cues: Vec<Cue>,
+    pub(super) garden: std::cell::OnceCell<super::monet::Sequence>,
+    pub(super) films: [std::cell::OnceCell<super::reels::Sequence>; 3],
 }
 
 impl Score {
@@ -103,7 +105,13 @@ impl Score {
                 }
             })
             .collect();
-        Self { id, seed, cues }
+        Self {
+            id,
+            seed,
+            cues,
+            garden: Default::default(),
+            films: Default::default(),
+        }
     }
 }
 
@@ -364,6 +372,8 @@ impl Score {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Frame {
     pub shot: Block,
+    pub garden: Option<super::monet::Garden>,
+    pub take: Option<super::reels::Take>,
     pub zoom: f32,
     pub water: f32,
     pub left: f32,
@@ -478,6 +488,8 @@ impl Frame {
             baseline,
             top,
             bottom: top + body,
+            garden: None,
+            take: None,
             moon: [mx, my],
             radius,
         }
@@ -502,7 +514,7 @@ impl Frame {
         Self::canvas(shot, 0., h)
     }
 
-    fn canvas(shot: Block, top: f32, body: f32) -> Self {
+    pub(super) fn canvas(shot: Block, top: f32, body: f32) -> Self {
         Self {
             shot,
             zoom: 1.,
@@ -511,6 +523,8 @@ impl Frame {
             baseline: 0.,
             top,
             bottom: top + body,
+            garden: None,
+            take: None,
             moon: [0.; 2],
             radius: 0.,
         }

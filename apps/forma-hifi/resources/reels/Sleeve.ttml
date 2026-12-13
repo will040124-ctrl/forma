@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xml:lang="zh-Hans">
+  <body dur="12s">
+    <div>
+      <p begin="0.125s" end="1.910s"><span begin="0.125s" end="0.750s">心</span><span begin="0.750s" end="1.910s">跳</span></p>
+      <p begin="2.000s" end="3.520s"><span begin="2.000s" end="2.250s">漏</span><span begin="2.250s" end="2.750s">了</span><span begin="2.750s" end="3.000s">一</span><span begin="3.000s" end="3.520s">拍</span></p>
+      <p begin="6.125s" end="8.940s"><span begin="6.125s" end="6.500s">整</span><span begin="6.500s" end="7.000s">座</span><span begin="7.000s" end="7.750s">城</span><span begin="7.750s" end="8.940s">市</span></p>
+      <p begin="9.000s" end="11.920s"><span begin="9.000s" end="9.375s">都</span><span begin="9.375s" end="9.750s">飞</span><span begin="9.750s" end="10.250s">了</span><span begin="10.250s" end="10.750s">起</span><span begin="10.750s" end="11.920s">来</span></p>
+    </div>
+  </body>
+</tt>

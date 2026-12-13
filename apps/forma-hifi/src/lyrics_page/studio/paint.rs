@@ -2,6 +2,7 @@
 //! glyph sprite transform is in physical pixels. Masks stay in window space.
 use super::*;
 mod gallery;
+mod lettering;
 mod resonance;
 mod tide;
 use gpui::{

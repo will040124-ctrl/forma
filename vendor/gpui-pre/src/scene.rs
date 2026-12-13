@@ -1308,9 +1308,28 @@ impl From<PolychromeSprite> for Primitive {
     }
 }
 
+/// A native draw pass between two GPUI primitive batches. Implementations must
+/// respect the supplied clip and opacity, retain the current render targets,
+/// viewport and rasterizer, and leave GPUI's b0–1, t0–3 and s0 slots untouched.
+#[cfg(target_os = "windows")]
+pub trait DirectXSurface: std::fmt::Debug {
+    /// Encode the surface in the active Direct3D 11 immediate context.
+    fn draw(
+        &self,
+        device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
+        context: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+        viewport: [u32; 2],
+        surface: &PaintSurface,
+    );
+}
+
 #[derive(Clone, Debug)]
 #[allow(missing_docs)]
 pub struct PaintSurface {
+    #[cfg(target_os = "windows")]
+    pub renderer: Rc<dyn DirectXSurface>,
+    #[cfg(target_os = "windows")]
+    pub opacity: f32,
     pub order: DrawOrder,
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,

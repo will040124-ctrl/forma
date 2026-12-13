@@ -19,7 +19,7 @@ pub(crate) struct Timing {
     start: Instant,
     sink: mpsc::Sender<Mark>,
     playback: Option<(&'static str, Instant)>,
-    cinema_frame: Option<(Instant, bool)>,
+    stage_frame: Option<(Instant, &'static str)>,
 }
 
 impl Timing {
@@ -47,7 +47,7 @@ impl Timing {
             start,
             sink,
             playback: None,
-            cinema_frame: None,
+            stage_frame: None,
         }
     }
 
@@ -55,22 +55,19 @@ impl Timing {
         self.mark(event, Instant::now(), None);
     }
 
-    pub(crate) fn cinema_frame(&mut self, visible: bool, transparent: bool) {
+    /// Wall time between consecutive render callbacks for the same scene.
+    /// A mode change, pause or hidden window must not span two samples.
+    pub(crate) fn stage_frame(&mut self, event: Option<&'static str>) {
         let now = Instant::now();
-        let last = std::mem::replace(
-            &mut self.cinema_frame,
-            visible.then_some((now, transparent)),
-        );
-        if let Some((last, previous_transparency)) = last
-            && visible
-            && previous_transparency == transparent
+        let last = std::mem::replace(&mut self.stage_frame, event.map(|name| (now, name)));
+        if let (Some((last, previous)), Some(name)) = (last, event)
+            && name == previous
         {
-            let event = if transparent {
-                "cinema_transparent_frame"
-            } else {
-                "cinema_opaque_frame"
-            };
-            self.mark(event, now, Some(now.duration_since(last).as_secs_f64() * 1_000.0));
+            self.mark(
+                name,
+                now,
+                Some(now.duration_since(last).as_secs_f64() * 1_000.0),
+            );
         }
     }
 

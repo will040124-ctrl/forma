@@ -1,6 +1,7 @@
 //! Opt-in integration capture. Run filtered to this test on Windows with
 //! FORMA_UI_FRAMES set to an output directory. Never opens user music.
 use super::*;
+mod audition;
 use crate::lyrics_page::{LoadedLine, LoadedLyrics, LyricStage, LyricStyle};
 use gpui::{Bounds, WindowBounds, WindowOptions, point, size};
 
@@ -183,7 +184,7 @@ fn render_player_shell() {
         window
             .update(cx, |s, _, cx| {
                 s.theme_light = true;
-                s.select_stage_scene(LyricStyle::Cut, cx);
+                s.select_stage_scene(LyricStyle::Monet, cx);
                 s.show_player_face(true, cx);
             })
             .unwrap();
@@ -197,7 +198,7 @@ fn render_player_shell() {
             .unwrap();
         window
             .update(cx, |s, win, cx| {
-                s.select_stage_scene(LyricStyle::Scatter, cx);
+                s.select_stage_scene(LyricStyle::Album, cx);
                 s.set_immersive(true, win, cx);
                 s.toggle_scene_picker(win, cx);
             })
@@ -207,11 +208,11 @@ fn render_player_shell() {
             .update(cx, |s, win, cx| {
                 s.toggle_scene_picker(win, cx);
                 s.reduced = false;
-                s.select_stage_scene(LyricStyle::Mirror, cx);
+                s.select_stage_scene(LyricStyle::Monet, cx);
             })
             .unwrap();
         draw(cx, "stage");
-        for scene in [LyricStyle::Roma, LyricStyle::Monet, LyricStyle::Album] {
+        for scene in [LyricStyle::Roma, LyricStyle::Monet, LyricStyle::Album, LyricStyle::Mad] {
             window
                 .update(cx, |s, _, cx| s.select_stage_scene(scene, cx))
                 .unwrap();

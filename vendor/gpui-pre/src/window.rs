@@ -5909,6 +5909,26 @@ impl Window {
         });
     }
 
+    /// Insert a native Direct3D pass at the current z-index during element paint.
+    #[cfg(target_os = "windows")]
+    pub fn paint_directx_surface(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        renderer: std::rc::Rc<dyn crate::DirectXSurface>,
+    ) {
+        self.invalidator.debug_assert_paint();
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        let opacity = self.element_opacity();
+        self.next_frame.scene.insert_primitive(crate::PaintSurface {
+            order: 0,
+            bounds,
+            content_mask,
+            opacity,
+            renderer,
+        });
+    }
+
     /// Removes an image from the sprite atlas.
     pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
         for frame_index in 0..data.frame_count() {

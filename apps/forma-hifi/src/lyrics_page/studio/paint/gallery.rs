@@ -36,6 +36,10 @@ impl Inks {
 impl Canvas<'_> {
     pub(in crate::lyrics_page::studio) fn gallery(&mut self, pieces: &[Piece], frame: Frame) {
         let style = self.display.style;
+        if let Some(take) = frame.take {
+            self.film(pieces, frame, take);
+            return;
+        }
         let moving = !self.display.reduced && self.display.word_reveal;
         let dyes = dye(self.display.album, self.display.song_id);
         let (mut active, mut heat) = (None, 0.);
@@ -59,6 +63,19 @@ impl Canvas<'_> {
                 self.oculus(frame, heat)
             }
             LyricStyle::Roma => self.portico(frame, heat),
+            #[cfg(windows)]
+            LyricStyle::Monet if frame.garden.is_some() => {
+                let bounds = Bounds::new(self.origin, size(px(self.w), px(self.h)));
+                if !super::super::monet::paint(
+                    self.window,
+                    bounds,
+                    self.display.corner_radius,
+                    frame.garden.unwrap(),
+                    self.display.reduced,
+                ) {
+                    self.garden(frame, dyes, active, heat);
+                }
+            }
             LyricStyle::Monet => self.garden(frame, dyes, active, heat),
             LyricStyle::Album
                 if frame.shot.size == ShotSize::Detail
@@ -77,7 +94,10 @@ impl Canvas<'_> {
         {
             self.join(b, dyes);
         }
-        if frame.shot.vocal > 0.001 && (self.display.translation || self.display.romanization) {
+        if frame.garden.is_none()
+            && frame.shot.vocal > 0.001
+            && (self.display.translation || self.display.romanization)
+        {
             let y = (frame.bottom - self.h * 0.075).max(0.);
             let c = match style {
                 LyricStyle::Monet => color(0xfff7df),
@@ -127,7 +147,7 @@ impl Canvas<'_> {
                 } else {
                     life * 0.52
                 };
-                let ink = self.inks.foreground.blend(self.inks.accent.opacity(weight));
+                let mut ink = self.inks.foreground.blend(self.inks.accent.opacity(weight));
                 let mut center = [x, y];
                 let mut angle = 0.;
                 let mut scale = [frame.zoom; 2];
@@ -173,6 +193,38 @@ impl Canvas<'_> {
                                 }
                             }
                         }
+                    }
+                    LyricStyle::Monet if frame.garden.is_some() => {
+                        let pale = frame.garden.unwrap().pale_ink;
+                        let grain =
+                            scatter(frame.shot.seed, g.start.to_bits().rotate_left(11) as u32)
+                                - 0.5;
+                        let progress = if moving { frame.shot.time } else { 0. };
+                        let lean = (0.72 * progress + 0.006 * x).sin();
+                        center[0] -= em * (0.105 * wait + 0.012 * lean);
+                        center[1] += em * (0.057 * wait + 0.041 * grain);
+                        let slope = p.place.angle;
+                        center[0] += frame.zoom * g.x * (slope.cos() - 1.);
+                        center[1] += frame.zoom * g.x * slope.sin();
+                        angle = slope + 0.042 * grain - 0.055 * wait;
+                        scale = [frame.zoom * (1. + 0.082 * grain - 0.053 * wait); 2];
+                        let (base, fresh, relief) = if pale {
+                            (0xfff6da, 0xffedd2, 0x172039)
+                        } else {
+                            (0x252942, 0x38344d, 0xfff2da)
+                        };
+                        ink = color(base).blend(color(fresh).opacity(life));
+                        let depth = em * (0.016 + 0.043 * wait);
+                        self.impression(
+                            g,
+                            p.place.font,
+                            [center[0] - 0.3 * depth, center[1] + depth],
+                            angle,
+                            scale,
+                            color(relief),
+                            alpha * 0.63,
+                            Some(clip),
+                        );
                     }
                     LyricStyle::Monet => {
                         let sign = frame.shot.side;

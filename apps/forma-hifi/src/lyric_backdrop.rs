@@ -1038,8 +1038,15 @@ impl StageBackdropCache {
         self.last_gpu_frame = None;
     }
 
-    pub(crate) fn album_colors(&self) -> [u32; 6] {
-        self.palette6
+    pub(crate) fn album_colors(&self, style: crate::lyrics_page::LyricStyle) -> [u32; 6] {
+        use crate::lyrics_page::LyricStyle;
+        // A grey/black sleeve is still a deliberate palette. Only substitute
+        // a house palette for a genuinely missing cover.
+        match (self.last_cover_key, style) {
+            (0, LyricStyle::Mad) => [0xd2fb21, 0xff4d21, 0x151517, 0xf8f4e9, 0x171719, 0xd2fb21],
+            (0, LyricStyle::Album) => [0x133ca6, 0xf42f17, 0xfff3df, 0x111217, 0x123491, 0x17161b],
+            _ => self.palette6,
+        }
     }
 
     fn stage_palette(&self, now: Instant, reduced: bool) -> [u32; 6] {
@@ -1894,6 +1901,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn fallback_mad_palette_is_only_for_missing_covers() {
+        use crate::lyrics_page::LyricStyle::{Album, Mad};
+        let mut stage = StageBackdropCache::default();
+        assert_eq!(stage.album_colors(Mad)[0], 0xd2fb21);
+        assert_ne!(stage.album_colors(Mad),stage.album_colors(Album));
+        stage.last_cover_key = 37;
+        stage.palette6=[0x181818;6];
+        assert_eq!(stage.album_colors(Mad),stage.palette6);
+        assert_eq!(stage.album_colors(Mad),stage.album_colors(Album));
+        stage.last_cover_key = 0;
+        assert_eq!(stage.album_colors(Mad)[0],0xd2fb21);
     }
 
     #[test]

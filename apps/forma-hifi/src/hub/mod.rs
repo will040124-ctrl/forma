@@ -6381,8 +6381,9 @@ impl AppState {
                 self.lyric_time(),
                 crate::lyrics_page::LyricDisplay {
                     safe_edges: (52., vertical_pad),
+                    corner_radius: canvas_card_radius(w, h),
                     song_id: self.stage_song_id(),
-                    album: self.stage_backdrop.album_colors(),
+                    album: self.stage_backdrop.album_colors(self.lyric_style),
                     font: self.lyric_fonts.get(self.lyric_style),
                     ink_ready: rain_mode && self.stage_backdrop.ink_ready(&stage.lyrics, self.lyric_time()),
                     style: if self.lyric_style == crate::lyrics_page::LyricStyle::Nebbia && self.reduced {
@@ -6401,7 +6402,7 @@ impl AppState {
                 move |time, _, cx| { let _ = seek_lyric.update(cx, |this, cx| this.commit_lyric_seek(time, cx)); },
             ),
             None if instrumental => div().relative().size_full().overflow_hidden()
-                .child(self.instrumental_stage(w, h))
+                .child(self.instrumental_stage(w, h, canvas_card_radius(w, h)))
                 .child(div().absolute().left_0().right_0().bottom(px(12.)).h(px(96.))
                     .child(self.empty_lyrics(lyric_palette, cx)))
                 .into_any_element(),

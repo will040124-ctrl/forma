@@ -1,6 +1,6 @@
 [package]
 name = "forma-hifi"
-version = "0.2.0"
+version = "0.3.0"
 edition.workspace = true
 license = "AGPL-3.0-only"
 
@@ -32,4 +32,4 @@ embed-resource = "3"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
-windows = { version = "0.62.2", features = ["Foundation", "Media", "Storage_Streams", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT"] }
+windows = { version = "0.62.2", features = ["Foundation", "Media", "Storage_Streams", "Win32_Graphics_Dwm", "Win32_Graphics_Direct3D11", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT"] }

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xml:lang="zh-Hans">
+  <body dur="16s">
+    <div>
+      <p begin="0.333s" end="3.823s"><span begin="0.333s" end="0.667s">我</span><span begin="0.667s" end="1.000s">把</span><span begin="1.000s" end="1.333s">名</span><span begin="1.333s" end="2.000s">字</span><span begin="2.000s" end="2.333s">留</span><span begin="2.333s" end="2.667s">在</span><span begin="2.667s" end="3.000s">风</span><span begin="3.000s" end="3.823s">里</span></p>
+      <p begin="4.000s" end="5.967s"><span begin="4.000s" end="4.333s">你</span><span begin="4.333s" end="4.667s">没</span><span begin="4.667s" end="5.000s">有</span><span begin="5.000s" end="5.333s">回</span><span begin="5.333s" end="5.967s">头</span></p>
+      <p begin="8.167s" end="9.455s"><span begin="8.167s" end="9.455s">光</span></p>
+      <p begin="9.667s" end="11.983s"><span begin="9.667s" end="10.333s">却</span><span begin="10.333s" end="10.833s">认</span><span begin="10.833s" end="11.983s">得</span></p>
+      <p begin="12.334s" end="15.736s"><span begin="12.334s" end="12.667s">你</span><span begin="12.667s" end="13.333s">的</span><span begin="13.333s" end="14.000s">肩</span><span begin="14.000s" end="15.736s">膀</span></p>
+    </div>
+  </body>
+</tt>

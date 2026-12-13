@@ -231,6 +231,13 @@ pub(super) fn tracked(text: &str, style: LyricStyle, hero: bool) -> Vec<Unit> {
                         0.016
                     }
                 }
+                LyricStyle::Mad => {
+                    if hero {
+                        -0.054
+                    } else {
+                        -0.012
+                    }
+                }
                 LyricStyle::Album => {
                     if hero {
                         -0.041
@@ -249,6 +256,7 @@ pub(super) fn measure(window: &Window, text: &str, plan: &[Unit], face: &gpui::T
     plan.iter()
         .map(|u| {
             let part = &text[u.bytes.clone()];
+            let face = fonts::unit_face(window, face, part);
             let line = window.text_system().shape_line(
                 part.to_owned().into(),
                 px(48.),
@@ -279,6 +287,7 @@ pub(super) fn shape(
     let mut letters = Vec::with_capacity(plan.len());
     for u in plan {
         let part = &text[u.bytes.clone()];
+        let face = fonts::unit_face(window, face, part);
         let shape = window
             .text_system()
             .shape_text(

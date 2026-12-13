@@ -845,6 +845,21 @@ impl DirectXRenderer {
         if surfaces.is_empty() {
             return Ok(());
         }
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let context = &devices.device_context;
+        let pipeline = &self.pipelines.poly_sprites;
+        for surface in surfaces {
+            unsafe {
+                context.OMSetBlendState(&pipeline.blend_state, None, u32::MAX);
+                context.OMSetDepthStencilState(&pipeline.depth_stencil_state, 0);
+            }
+            surface.renderer.draw(
+                &devices.device,
+                context,
+                [self.width, self.height],
+                surface,
+            );
+        }
         Ok(())
     }
 

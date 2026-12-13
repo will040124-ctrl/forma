@@ -124,6 +124,9 @@ impl GpuContext {
     }
 }
 
+pub mod oil_stage;
+pub mod reels;
+
 mod precompiled {
     include!(concat!(env!("OUT_DIR"), "/shaders_bytes.rs"));
 }
@@ -146,6 +149,13 @@ fn load_cs(
 }
 
 fn compile_cs(device: &ID3D11Device, source: &str, entry: &str) -> Option<ID3D11ComputeShader> {
+    let code = compile_hlsl(source, entry, s!("cs_5_0"))?;
+    let mut shader = None;
+    unsafe { device.CreateComputeShader(&code, None, Some(&mut shader)).ok()? };
+    shader
+}
+
+fn compile_hlsl(source: &str, entry: &str, target: PCSTR) -> Option<Vec<u8>> {
     let entry_c = CString::new(entry).ok()?;
     let mut code: Option<ID3DBlob> = None;
     let mut err: Option<ID3DBlob> = None;
@@ -157,7 +167,7 @@ fn compile_cs(device: &ID3D11Device, source: &str, entry: &str) -> Option<ID3D11
             None,
             None,
             PCSTR(entry_c.as_ptr().cast()),
-            s!("cs_5_0"),
+            target,
             D3DCOMPILE_OPTIMIZATION_LEVEL3,
             0,
             &mut code,
@@ -177,9 +187,7 @@ fn compile_cs(device: &ID3D11Device, source: &str, entry: &str) -> Option<ID3D11
     let bytes = unsafe {
         std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
     };
-    let mut shader: Option<ID3D11ComputeShader> = None;
-    unsafe { device.CreateComputeShader(bytes, None, Some(&mut shader)).ok()? };
-    shader
+    Some(bytes.to_vec())
 }
 
 fn create_cbuffer(device: &ID3D11Device, byte_width: u32) -> Option<ID3D11Buffer> {

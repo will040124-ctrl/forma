@@ -34,6 +34,7 @@ fn scene_sample(style: LyricStyle, monogram: bool, system: &gpui::TextSystem) ->
         LyricStyle::Roma => ("罗", "马", "SimSun", FontWeight::NORMAL),
         LyricStyle::Monet => ("莫", "奈", "KaiTi", FontWeight::NORMAL),
         LyricStyle::Album => ("取", "色", "Microsoft YaHei UI", FontWeight::NORMAL),
+        LyricStyle::Mad => ("M", "AD", "Arial Black", FontWeight::BOLD),
         LyricStyle::Cut => ("切", "镜", "Noto Serif SC", FontWeight::SEMIBOLD),
         LyricStyle::Scatter => ("星", "图", "STFangsong", FontWeight::NORMAL),
         LyricStyle::Inversion => ("反", "相", "Noto Sans SC", FontWeight::BOLD),
@@ -42,7 +43,7 @@ fn scene_sample(style: LyricStyle, monogram: bool, system: &gpui::TextSystem) ->
         LyricStyle::Nebbia => ("雾", "笺", "KaiTi", FontWeight::NORMAL),
         _ => ("滚", "动", "Microsoft YaHei UI", FontWeight::MEDIUM),
     };
-    let family = if style.has_performance() {
+    let family = if style.has_performance() && style != LyricStyle::Mad {
         crate::lyrics_page::display_family(system, style).unwrap_or(family)
     } else { family };
     let size = if monogram { 19. } else if style == LyricStyle::Mirror { 18. } else { 15. };
@@ -436,11 +437,12 @@ impl AppState {
             && (self.current_track().is_some() || self.now_online.is_some())
     }
 
-    pub(crate) fn instrumental_stage(&self, w: f32, h: f32) -> AnyElement {
+    pub(crate) fn instrumental_stage(&self, w: f32, h: f32, corner_radius: f32) -> AnyElement {
         LyricDisplay {
             safe_edges: (0., 0.),
+            corner_radius,
             song_id: self.stage_song_id(),
-            album: self.stage_backdrop.album_colors(),
+            album: self.stage_backdrop.album_colors(self.lyric_style),
             style: self.lyric_style,
             font: self.lyric_fonts.get(self.lyric_style),
             ink_ready: false,
@@ -851,7 +853,7 @@ impl AppState {
         let (width, height) = if full { (view.width.into(), view.height.into()) } else { (width, height) };
         let seek = cx.weak_entity();
         let body = if instrumental {
-            self.instrumental_stage(width, height)
+            self.instrumental_stage(width, height, 0.)
         } else if self.lyrics_view && let Some(lyric) = &self.lyric
         {
             lyric.render(
@@ -862,8 +864,9 @@ impl AppState {
                 self.lyric_time(),
                 LyricDisplay {
                     safe_edges: (top, DOCK_RESERVE + 3.),
+                    corner_radius: 0.,
                     song_id: self.stage_song_id(),
-                    album: self.stage_backdrop.album_colors(),
+                    album: self.stage_backdrop.album_colors(self.lyric_style),
                     font: self.lyric_fonts.get(self.lyric_style),
                     ink_ready: rain && self.stage_backdrop.ink_ready(&lyric.lyrics, self.lyric_time()),
                     style: self.lyric_style,
@@ -1475,7 +1478,7 @@ impl AppState {
                 .aria_label("歌词样式")
                 .flex().flex_col().gap(px(4.)).pb(px(7.))
                 .border_b_1().border_color(gpui::rgba(elevation.hairline));
-            for styles in [&curated[..3], &curated[3..6], &curated[6..]] {
+            for styles in curated.chunks(3) {
                 let mut row = div().w_full().flex().gap(px(4.));
                 for &style in styles {
                     let selected = style == self.lyric_style;

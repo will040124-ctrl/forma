@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xml:lang="zh-Hans">
+  <body dur="30s">
+    <div>
+      <p begin="1.667s" end="4.167s"><span begin="1.667s" end="2.500s">那</span><span begin="2.500s" end="4.167s">天</span></p>
+      <p begin="6.667s" end="10.000s"><span begin="6.667s" end="7.500s">风</span><span begin="7.500s" end="8.333s">把</span><span begin="8.333s" end="8.750s">一</span><span begin="8.750s" end="9.167s">整</span><span begin="9.167s" end="10.000s">个</span></p>
+      <p begin="15.000s" end="20.417s"><span begin="15.000s" end="15.833s">夏</span><span begin="15.833s" end="17.500s">天</span><span begin="17.500s" end="18.333s">吹</span><span begin="18.333s" end="19.167s">成</span><span begin="19.167s" end="20.417s">了</span></p>
+      <p begin="23.333s" end="26.667s"><span begin="23.333s" end="26.667s">你</span></p>
+    </div>
+  </body>
+</tt>

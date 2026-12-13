@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xml:lang="zh-Hans">
+  <body dur="12s">
+    <div>
+      <p begin="0.090s" end="1.500s"><span begin="0.090s" end="0.375s">压</span><span begin="0.375s" end="0.750s">低</span><span begin="0.750s" end="0.938s">重</span><span begin="0.938s" end="1.500s">心</span></p>
+      <p begin="1.500s" end="3.000s"><span begin="1.500s" end="1.875s">向</span><span begin="1.875s" end="2.063s">后</span><span begin="2.063s" end="3.000s">退</span></p>
+      <p begin="3.000s" end="4.510s"><span begin="3.000s" end="3.188s">世</span><span begin="3.188s" end="3.563s">界</span><span begin="3.563s" end="3.750s">在</span><span begin="3.750s" end="3.938s">收</span><span begin="3.938s" end="4.510s">紧</span></p>
+      <p begin="4.510s" end="5.680s"><span begin="4.510s" end="5.680s">停</span></p>
+      <p begin="6.000s" end="7.500s"><span begin="6.000s" end="6.375s">就</span><span begin="6.375s" end="6.750s">现</span><span begin="6.750s" end="7.500s">在</span></p>
+      <p begin="7.500s" end="9.000s"><span begin="7.500s" end="7.875s">破</span><span begin="7.875s" end="9.000s">格</span></p>
+      <p begin="9.000s" end="10.500s"><span begin="9.000s" end="9.375s">把</span><span begin="9.375s" end="9.750s">边</span><span begin="9.750s" end="10.500s">界</span></p>
+      <p begin="10.500s" end="11.990s"><span begin="10.500s" end="10.688s">撞</span><span begin="10.688s" end="10.875s">成</span><span begin="10.875s" end="11.250s">黎</span><span begin="11.250s" end="11.990s">明</span></p>
+    </div>
+  </body>
+</tt>

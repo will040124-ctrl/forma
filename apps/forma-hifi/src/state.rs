@@ -25,6 +25,8 @@ use crate::hub::{self, Expansion, LibKind};
 use crate::local_artwork::LocalArtwork;
 use crate::netease;
 use crate::lyrics_page::LyricStage;
+
+mod stage_clock;
 use crate::lyric_sources::{LyricQuery, LyricSources, SavedLyrics, TrackKey};
 use crate::visual::PeakHold;
 use crate::surface_preferences::{SurfacePreferences, SurfaceTarget};
@@ -471,6 +473,7 @@ pub struct AppState {
     pub(crate) online_buffering: bool,
     online_wait_started: Option<Instant>,
     pub(crate) playback_generation: u64,
+    stage_clock: stage_clock::StageClock,
     active_online_request: Option<u64>,
     online_prefetch: Option<tokio::sync::watch::Sender<Option<OnlineId>>>,
     pub online_play_error: Option<String>,
@@ -821,6 +824,7 @@ impl AppState {
             online_buffering: false,
             online_wait_started: None,
             playback_generation: 0,
+            stage_clock: Default::default(),
             active_online_request: None,
             online_prefetch: None,
             online_play_error: None,
@@ -2165,6 +2169,7 @@ impl AppState {
         style: crate::lyrics_page::LyricStyle,
         cx: &mut Context<Self>,
     ) {
+        let style = style.current_scene();
         self.lyric_style = style;
         let next_backdrop = if style == crate::lyrics_page::LyricStyle::Nebbia
             && self.stage_backdrop_mode == crate::lyric_backdrop::StageBackdropMode::NebbiaCover
@@ -2459,6 +2464,48 @@ impl AppState {
         )
     }
 
+    #[cfg(windows)]
+    pub(crate) fn preview_lyrics(&mut self, track: forma_library::Track, window: &mut Window, cx: &mut Context<Self>) {
+        self.scan_rx = None;
+        self.audio_output.mode = forma_audio::OutputMode::Shared;
+        self.engine.configure_output(self.audio_output.clone());
+        self.engine.command(Command::Volume(0.35));
+        self.apply_library_catalog(LibraryCatalog::new(vec![track]), window, cx);
+        self.set_immersive(true, window, cx);
+        self.select_local_track(0, cx);
+        let generation = self.playback_generation;
+        let song = self.stage_song_id();
+        // The audition can begin on a vocal pickup. Prepare the opening
+        // scene before starting its transport. Never gate ordinary playback.
+        if crate::lyrics_page::reel_prepared(self.lyric_style) {
+            self.start_local_output(0);
+            return;
+        }
+        cx.spawn(async move |weak, cx| {
+            let started = Instant::now();
+            loop {
+                cx.background_executor().timer(Duration::from_millis(12)).await;
+                let done = weak.update(cx, |state, cx| {
+                    if state.playback_generation != generation || state.selected != Some(0)
+                        || state.stage_song_id() != song || state.snap.playing
+                    {
+                        return true;
+                    }
+                    if started.elapsed() < Duration::from_secs(2)
+                        && !crate::lyrics_page::reel_prepared(state.lyric_style)
+                    {
+                        cx.notify();
+                        return false;
+                    }
+                    state.start_local_output(0);
+                    cx.notify();
+                    true
+                });
+                if done.unwrap_or(true) { break; }
+            }
+        }).detach();
+    }
+
     pub fn play_index(&mut self, i: usize, cx: &mut Context<Self>) {
         self.shuffle_played.clear();
         self.play_index_in(i, true, cx);
@@ -2468,28 +2515,38 @@ impl AppState {
         if i >= self.tracks.len() {
             return;
         }
+        self.select_local_track(i, cx);
+        self.start_local_output(i);
+        if open_player {
+            self.goto_play_room(cx);
+        }
+    }
+
+    fn start_local_output(&mut self, i: usize) {
+        let track = &self.tracks[i];
+        if let Some(timing) = &mut self.timing {
+            timing.playback_requested("local_first_output", Instant::now());
+        }
+        self.engine.command(Command::SetTrackReplayGain(track.replay_gain()));
+        if let Some(start) = track.cue_start {
+            self.engine.command(Command::PlayRange {
+                path: track.path.clone(),
+                start,
+                end: track.cue_end,
+            });
+        } else {
+            self.engine.command(Command::Play(track.path.clone()));
+        }
+        self.refresh_playback_successor();
+    }
+
+    fn select_local_track(&mut self, i: usize, cx: &mut Context<Self>) {
         let track = &self.tracks[i];
         let path = track.path.clone();
-        let rg = track.replay_gain();
-        let cue_start = track.cue_start;
-        let cue_end = track.cue_end;
         let query = LyricQuery { title: track.title.clone(), artist: track.artist.clone(), duration: track.duration };
         if !self.online_queue.is_empty() { self.shuffle_played.clear(); }
         self.playback_generation = self.playback_generation.wrapping_add(1);
         self.cancel_online_request();
-        if let Some(timing) = &mut self.timing {
-            timing.playback_requested("local_first_output", Instant::now());
-        }
-        self.engine.command(Command::SetTrackReplayGain(rg));
-        if let Some(start) = cue_start {
-            self.engine.command(Command::PlayRange {
-                path: path.clone(),
-                start,
-                end: cue_end,
-            });
-        } else {
-            self.engine.command(Command::Play(path.clone()));
-        }
         self.selected = Some(i);
         self.online_play_error = None;
         self.lyrics_pending = false;
@@ -2506,10 +2563,6 @@ impl AppState {
         self.last_checkpoint = Some(LastSession::Local(path.clone(), 0.0));
         self.song_palette = NEUTRAL_ART_LIGHT;
         self.prepare_lyric_sources(self.playback_generation, TrackKey::local(&path), query, Some(path), cx);
-        self.refresh_playback_successor();
-        if open_player {
-            self.goto_play_room(cx);
-        }
         cx.notify();
     }
 
@@ -2874,7 +2927,14 @@ impl AppState {
     }
 
     pub(crate) fn lyric_time(&self) -> f64 {
-        self.lyric_time_at(&self.snap)
+        if self.lyric_style.has_performance() && !self.reduced && self.snap.playing
+            && !self.lyric_seek_pending(&self.snap) && self.snapshot_matches_track(&self.snap)
+        {
+            let position = self.stage_clock.position(self.snap.position);
+            self.lyric_time_for_position(position.min(self.snap.duration.max(self.snap.position)))
+        } else {
+            self.lyric_time_at(&self.snap)
+        }
     }
 
     pub(crate) fn snapshot_matches_track(&self, snapshot: &Snapshot) -> bool {
@@ -3049,6 +3109,10 @@ impl AppState {
     }
 
     pub(crate) fn reset_visual_clock(&mut self) {
+        self.stage_clock = Default::default();
+        if let Some(timing) = &mut self.timing {
+            timing.stage_frame(None);
+        }
         self.last = Instant::now();
         self.last_render_animated = false;
         self.ambient_wake = None;
@@ -3220,6 +3284,13 @@ impl AppState {
         let active_visual_stage = self.immersive.stage_visible()
             || self.card_page_progress(2) > 0.05
             || !self.stage_backdrop_mode.is_static();
+        let smooth_stage = active_visual_stage && !self.reduced && self.lyric_style.has_performance()
+            && self.snap.playing && self.snap.output_open && !self.snap.output_reconnecting
+            && !self.snap.stream_waiting && !self.lyric_seek_pending(&self.snap);
+        self.stage_clock.tick(
+            smooth_stage.then_some((self.playback_generation, self.snap.completed_seek)),
+            self.snap.position, f64::from(elapsed),
+        );
         if self.snap.playing {
             if meters_visible || (!self.reduced && active_visual_stage) {
                 animate = true;
@@ -3399,12 +3470,23 @@ impl Render for AppState {
         let palette = self.palette();
         let stage_phase = self.immersive.phase();
         if let Some(timing) = &mut self.timing {
-            timing.cinema_frame(
-                cfg!(windows)
-                    && self.immersive.enabled
-                    && self.stage_backdrop_mode == crate::lyric_backdrop::StageBackdropMode::CinemaBokeh,
-                desktop_visible,
-            );
+            let frame = if !cfg!(windows) || !self.immersive.enabled {
+                None
+            } else if self.stage_backdrop_mode == crate::lyric_backdrop::StageBackdropMode::CinemaBokeh {
+                Some(if desktop_visible { "cinema_transparent_frame" } else { "cinema_opaque_frame" })
+            } else if self.lyric_style.has_performance()
+                && self.lyrics_view && self.snap.playing && !self.reduced
+            {
+                Some(match self.lyric_style {
+                    crate::lyrics_page::LyricStyle::Monet => "monet_frame",
+                    crate::lyrics_page::LyricStyle::Mad => "mad_frame",
+                    crate::lyrics_page::LyricStyle::Roma => "roma_frame",
+                    _ => "sleeve_frame",
+                })
+            } else {
+                None
+            };
+            timing.stage_frame(frame);
         }
         #[cfg(target_os = "windows")]
         if self.caption_appearance != Some(self.theme_light) {
@@ -3691,9 +3773,9 @@ impl Default for Settings {
             desktop_lyrics_two_line: true,
             desktop_lyrics_font_scale: 1.0,
             desktop_lyrics_theme: crate::desktop_lyrics::DesktopLyricsTheme::default(),
-            lyric_style: crate::lyrics_page::LyricStyle::Cut,
+            lyric_style: crate::lyrics_page::LyricStyle::Monet,
             lyric_fonts: Default::default(),
-            stage_backdrop_mode: crate::lyrics_page::LyricStyle::Cut.paired_backdrop(),
+            stage_backdrop_mode: crate::lyrics_page::LyricStyle::Monet.paired_backdrop(),
             show_translation: true,
             show_romanization: false,
             word_reveal: true,

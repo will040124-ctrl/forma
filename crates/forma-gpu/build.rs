@@ -25,6 +25,12 @@ fn compile_shaders() {
         ("CINEMA_CS", "cinema_bokeh.hlsl", "main"),
         ("CHROME_CS", "liquid_chrome.hlsl", "main"),
         ("NEBBIA_CS", "nebbia_glass.hlsl", "main"),
+        ("OIL_VS", "oil_stage.hlsl", "oil_vs"),
+        ("OIL_PS", "oil_stage.hlsl", "oil_ps"),
+        ("REEL_VS", "reels/stage.hlsl", "stage_vs"),
+        ("PORTICO_PS", "reels/portico.hlsl", "stage_ps"),
+        ("SLEEVE_PS", "reels/sleeve.hlsl", "stage_ps"),
+        ("MAD_PS", "reels/mad.hlsl", "stage_ps"),
     ];
 
     for (_, file, _) in shaders {
@@ -36,7 +42,15 @@ fn compile_shaders() {
     let mut rs = fs::File::create(&rs_path).expect("create shaders_bytes.rs");
 
     for (const_name, file, entry) in shaders {
-        let hlsl_path = src_dir.join(file);
+        let mut hlsl_path = src_dir.join(file);
+        if *entry == "stage_ps" {
+            // Use the very same source as the runtime fallback, which has no
+            // filesystem include handler when launched from a portable ZIP.
+            let shared = fs::read_to_string(src_dir.join("reels/stage.hlsl")).unwrap();
+            let film = fs::read_to_string(&hlsl_path).unwrap();
+            hlsl_path = out_dir.join(format!("{const_name}.hlsl"));
+            fs::write(&hlsl_path, format!("{shared}\n{film}")).unwrap();
+        }
         let cso_name = format!("{}.cso", const_name.to_ascii_lowercase());
         let cso_path = out_dir.join(&cso_name);
         let mut compiled = false;
@@ -46,7 +60,13 @@ fn compile_shaders() {
                 .args([
                     "/nologo",
                     "/T",
-                    "cs_5_0",
+                    if const_name.ends_with("_VS") {
+                        "vs_5_0"
+                    } else if const_name.ends_with("_PS") {
+                        "ps_5_0"
+                    } else {
+                        "cs_5_0"
+                    },
                     "/O3",
                     "/E",
                     entry,
