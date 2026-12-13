@@ -14,7 +14,7 @@ use forma_library::{
 };
 use forma_ui::{
     Button, ButtonVariant, ControlPalette, Dialog, GlassSheet, GlassTier, Icon, IconKind,
-    IconSource, Image, RadiusScale, SurfaceMaterial, TabLeading, Tabs, TabsVariant, TextInput,
+    IconSource, RadiusScale, SurfaceMaterial, TabLeading, Tabs, TabsVariant, TextInput,
 };
 use gpui::{
     div, prelude::*, px, rgb, rgba, AnyElement, ClickEvent, Context, ElementId, Entity,
@@ -1296,27 +1296,7 @@ impl AppState {
                 .child(field)
         };
 
-        let cover_box: AnyElement = if let Some(img) = cover_preview {
-            Image::new(img, 84.0, 84.0)
-                .with_corner_radius(10.0)
-                .into_element()
-                .into_any_element()
-        } else {
-            div()
-                .size(px(84.0))
-                .rounded(px(10.0))
-                .bg(rgba(palette.elevation().well_bg))
-                .border_1()
-                .border_color(rgba(palette.elevation().cap_border))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    Icon::new(IconSource::builtin(IconKind::Disc), 28.0, palette.text_muted)
-                        .into_element(),
-                )
-                .into_any_element()
-        };
+        let cover_box = Self::collection_artwork(cover_preview, 84.0, palette);
 
         let top_row = div()
             .w_full()
@@ -1324,7 +1304,7 @@ impl AppState {
             .items_center()
             .gap(px(12.0))
             .p(px(10.0))
-            .rounded(px(10.0))
+            .rounded(px(RadiusScale::TILE))
             .bg(rgba(palette.elevation().well_bg))
             .border_1()
             .border_color(rgba(palette.elevation().hairline))
@@ -1806,7 +1786,7 @@ impl AppState {
                 div()
                     .w_full()
                     .p(px(10.0))
-                    .rounded(px(10.0))
+                    .rounded(px(RadiusScale::TILE))
                     .bg(rgba(palette.elevation().well_bg))
                     .border_1()
                     .border_color(rgba(palette.elevation().cap_border))
@@ -1972,7 +1952,7 @@ impl AppState {
                 let mut card = div()
                     .w_full()
                     .p(px(10.0))
-                    .rounded(px(10.0))
+                    .rounded(px(RadiusScale::TILE))
                     .bg(rgba(palette.elevation().well_bg))
                     .border_1()
                     .border_color(rgba(palette.elevation().hairline))
@@ -2013,7 +1993,7 @@ impl AppState {
                             .w_full()
                             .px(px(8.0))
                             .py(px(6.0))
-                            .rounded(px(7.0))
+                            .rounded(px(RadiusScale::CONTROL))
                             .bg(rgba(palette.elevation().cap_bg))
                             .border_1()
                             .border_color(if item.keep_recommended {
@@ -2162,7 +2142,7 @@ impl AppState {
                     .w_full()
                     .px(px(10.0))
                     .py(px(8.0))
-                    .rounded(px(8.0))
+                    .rounded(px(RadiusScale::CONTROL))
                     .cursor_pointer()
                     .bg(if is_fav {
                         color_alpha(0xe24a4a, 0x1a)
@@ -2221,7 +2201,7 @@ impl AppState {
                     .w_full()
                     .px(px(10.0))
                     .py(px(8.0))
-                    .rounded(px(8.0))
+                    .rounded(px(RadiusScale::CONTROL))
                     .cursor_pointer()
                     .bg(if contains {
                         color_alpha(palette.accent, 0x1a)
@@ -2458,7 +2438,7 @@ impl AppState {
         let mut path_list = div()
             .w_full()
             .p(px(10.0))
-            .rounded(px(8.0))
+            .rounded(px(RadiusScale::TILE))
             .bg(rgba(palette.elevation().well_bg))
             .border_1()
             .border_color(rgba(palette.elevation().hairline))

@@ -110,7 +110,7 @@ pub use text::{Divider, DividerAxis, Text, TextKind};
 pub use text_deck::TextDeck;
 pub use text_input::TextInput;
 pub use text_morph::{TextAnchor, TextMorph, crossfade_weights};
-pub use timeline::{MediaScrubber, Timeline, timeline_value_at};
+pub use timeline::{MediaScrubber, ScrubInspector, ScrubPoint, Timeline, timeline_value_at};
 pub use toast::{Toast, ToastState};
 pub use toggle::{PillSwitch, Toggle};
 pub use tooltip::Tooltip;

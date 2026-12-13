@@ -163,75 +163,15 @@ fn paint_glass_region_tinted(
         paint_squircle_shadow(window, bounds, radius, smoothness, &[contact, ambient]);
     }
 
-    // 2. Live Dual-Kawase blurred backdrop + curved-rim optical lens refraction band.
+    // A single mapping keeps the backdrop continuous all the way to the edge.
     let sampled = profile.samples_backdrop
         && backdrop.is_some_and(|frame| {
-            let overlap = bounds.intersect(&stage);
-            if overlap.size.width <= px(0.0) || overlap.size.height <= px(0.0) {
-                return false;
-            }
-            let lip = match tier {
-                GlassTier::Dock => 6.5,
-                GlassTier::Card => 5.5,
-                _ => 4.5,
+            let (scale, max_shift) = match tier {
+                GlassTier::Dock => (1.085, 6.5),
+                GlassTier::Card => (1.060, 5.5),
+                _ => (1.048, 4.5),
             };
-            if bw > lip * 4.0 && bh > lip * 4.0 {
-                // Outer curved glass bezel: magnified & displaced sample creates
-                // authentic Liquid Glass rim refraction where wallpaper lines bend.
-                let cx = f32::from(bounds.origin.x) + bw * 0.5;
-                let cy = f32::from(bounds.origin.y) + bh * 0.5;
-                let refract_scale = match tier {
-                    GlassTier::Dock => 1.085,
-                    GlassTier::Card => 1.060,
-                    _ => 1.048,
-                };
-                let sx = f32::from(stage.origin.x);
-                let sy = f32::from(stage.origin.y);
-                let sw = f32::from(stage.size.width);
-                let sh = f32::from(stage.size.height);
-                let refracted_stage = Bounds {
-                    origin: Point {
-                        x: px(cx + (sx - cx) * refract_scale),
-                        y: px(cy + (sy - cy) * refract_scale - 3.0),
-                    },
-                    size: gpui::size(px(sw * refract_scale), px(sh * refract_scale)),
-                };
-                let _ = paint_squircle_image(
-                    window,
-                    bounds,
-                    refracted_stage,
-                    radius,
-                    smoothness,
-                    frame.image.clone(),
-                );
-                let inner_bounds = Bounds {
-                    origin: Point {
-                        x: bounds.origin.x + px(lip),
-                        y: bounds.origin.y + px(lip),
-                    },
-                    size: gpui::size(px(bw - lip * 2.0), px(bh - lip * 2.0)),
-                };
-                let inner_radius = (radius - lip).max(2.0);
-                paint_squircle_image(
-                    window,
-                    inner_bounds,
-                    stage,
-                    inner_radius,
-                    smoothness,
-                    frame.image.clone(),
-                )
-                .is_ok()
-            } else {
-                paint_squircle_image(
-                    window,
-                    bounds,
-                    stage,
-                    radius,
-                    smoothness,
-                    frame.image.clone(),
-                )
-                .is_ok()
-            }
+            paint_refracted_backdrop(window, bounds, stage, radius, frame, scale, max_shift)
         });
 
     // 3. Crystalline optical body fill: sheer & airy glass (never opaque brushed metal!).
@@ -324,7 +264,75 @@ fn paint_glass_region_tinted(
             linear_color_stop(clear_white, 0.16),
         ),
     );
+}
 
-    // Clean borderless superellipse edge (no harsh white rim stroke).
-    let _ = (bw, bh);
+/// Bound the displacement at the long edge so a wide dock stays aligned with
+/// the wallpaper. The point under the center of the plate never moves.
+fn refracted_stage(
+    bounds: Bounds<Pixels>,
+    stage: Bounds<Pixels>,
+    scale: f32,
+    max_shift: f32,
+) -> Bounds<Pixels> {
+    let half_span = f32::from(bounds.size.width.max(bounds.size.height)) * 0.5;
+    let zoom = (scale - 1.0).clamp(0.0, max_shift.max(0.0) / half_span.max(1.0));
+    let center = bounds.center();
+    Bounds {
+        origin: Point {
+            x: stage.origin.x + (stage.origin.x - center.x) * zoom,
+            y: stage.origin.y + (stage.origin.y - center.y) * zoom,
+        },
+        size: gpui::size(
+            stage.size.width * (1.0 + zoom),
+            stage.size.height * (1.0 + zoom),
+        ),
+    }
+}
+
+pub(crate) fn paint_refracted_backdrop(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    stage: Bounds<Pixels>,
+    radius: f32,
+    frame: &GlassBackdropFrame,
+    scale: f32,
+    max_shift: f32,
+) -> bool {
+    let overlap = bounds.intersect(&stage);
+    if overlap.size.width <= px(0.0) || overlap.size.height <= px(0.0) {
+        return false;
+    }
+    paint_squircle_image(
+        window,
+        bounds,
+        refracted_stage(bounds, stage, scale, max_shift),
+        radius,
+        CONTINUOUS_RECT_SMOOTHNESS,
+        frame.image.clone(),
+    )
+    .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, size};
+
+    #[test]
+    fn dock_refraction_preserves_center_and_limits_displacement() {
+        let dock = Bounds::new(point(px(120.), px(700.)), size(px(920.), px(76.)));
+        let stage = Bounds::new(point(px(-10.), px(22.)), size(px(1200.), px(800.)));
+        let mapped = refracted_stage(dock, stage, 1.132, 12.);
+        let zoom = f32::from(mapped.size.width) / f32::from(stage.size.width);
+        let center = dock.center();
+        for (a, b, c) in [
+            (stage.origin.x, mapped.origin.x, center.x),
+            (stage.origin.y, mapped.origin.y, center.y),
+        ] {
+            assert!((f32::from(b + (c - a) * zoom - c)).abs() < 0.001);
+        }
+        assert!((1.0..1.132).contains(&zoom));
+        assert!((zoom - 1.) * 460. <= 12.001);
+        assert_eq!(refracted_stage(dock, stage, 1., 12.), stage);
+    }
 }

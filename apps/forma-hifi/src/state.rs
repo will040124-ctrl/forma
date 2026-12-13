@@ -379,10 +379,8 @@ pub struct AppState {
     pub eq_visual_gains: Vec<MotionValue>,
     pub eq_visual_preamp: MotionValue,
     pub play_breath: MotionValue,
-    pub prev_cover: Option<Arc<RenderImage>>,
-    active_cover_ref: Option<Arc<RenderImage>>,
-    cover_key: u64,
-    pub cover_mix: MotionValue,
+    pub play_motion: crate::playback_motion::PlaybackMotion,
+    pub seek_ui: crate::seek_preview::SeekPreview,
     pub toast: ToastState,
     pub toast_accent: u32,
     pub like_pop_gen: u64,
@@ -413,6 +411,7 @@ pub struct AppState {
     pub(crate) play_morph: Option<hub::PlayMorph>,
     pub(crate) play_closing: bool,
     pub hub_play_handoff: Option<hub::PlayHandoff>,
+    pub play_return: Option<hub::PlayHandoff>,
     /// Playlist (index into online_home.lists) opened deeper inside the
     /// collection card.
     pub hub_playlist: Option<usize>,
@@ -449,6 +448,7 @@ pub struct AppState {
     pub hub_drag_vel: [f32; 2],
     pub hub_drag_last: Option<Instant>,
     pub workspace_preset: hub::WorkspacePreset,
+    pub workspace_motion: hub::WorkspaceMotion,
     pub workspace_layout: hub::WorkspaceLayoutConfig,
     pub hub_edit_mode: bool,
     pub hub_edit_drag: Option<usize>,
@@ -497,6 +497,7 @@ pub struct AppState {
     pub audio_energy: (f32, f32),
     pub(crate) audio_envelope: crate::lyric_backdrop::AudioEnvelope,
     pub lyric_style: crate::lyrics_page::LyricStyle,
+    pub(crate) lyric_fonts: crate::lyrics_page::StageFonts,
     pub(crate) stage_backdrop_mode: crate::lyric_backdrop::StageBackdropMode,
     pub(crate) stage_backdrop: crate::lyric_backdrop::StageBackdropCache,
     pub(crate) wallpaper_backdrop: crate::lyric_backdrop::WallpaperBackdrop,
@@ -594,6 +595,7 @@ impl AppState {
 
         let netease = Some(netease::spawn(library_dir.join(".forma-online")));
         let cfg = load_settings();
+        let workspace_layout = hub::WorkspaceLayoutConfig::load();
         if cfg.lyric_style == crate::lyrics_page::LyricStyle::Nebbia {
             crate::nebbia_ink::warm_strokes();
         }
@@ -670,7 +672,7 @@ impl AppState {
             theme_light: cfg.light,
             backdrop_path: cfg.backdrop.clone(),
             backdrop_image: None,
-            hub_acoustic_mode: false,
+            hub_acoustic_mode: workspace_layout.active == hub::WorkspacePreset::Studio,
             backdrop_error: None,
             desktop_backdrop: cfg!(windows) && cfg.desktop_backdrop,
             video_backdrop_save_resources: cfg.video_backdrop_save_resources,
@@ -690,8 +692,8 @@ impl AppState {
             focus: FocusBank::new(),
             snap,
             playhead: MotionValue::new(0.0, MotionPreset::Precision),
-            page_mix: MotionValue::new(0.0, MotionPreset::Natural).with_bounded_spring(),
-            pl_mix: MotionValue::new(0.0, MotionPreset::Focus).with_bounded_spring(),
+            page_mix: hub::navigation::transition(0.0),
+            pl_mix: hub::navigation::transition(0.0),
             bands: vec![0.0; BANDS],
             peaks: PeakHold::new(BANDS),
             meter: forma_audio::StereoMeter::default(),
@@ -702,7 +704,7 @@ impl AppState {
             autoeq_error: None,
             tap: Vec::new(),
             lyrics_view: false,
-            lyrics_mix: MotionValue::new(0.0, MotionPreset::Focus).with_bounded_spring(),
+            lyrics_mix: hub::navigation::transition(0.0),
             lyric: None,
             progress_drag: Rc::new(Cell::new(false)),
             full_seek_preview: Rc::new(Cell::new(None)),
@@ -719,14 +721,12 @@ impl AppState {
             eq_visual_preamp: MotionValue::new(cfg.dsp.preamp_db, MotionPreset::Snappy)
                 .with_bounded_spring(),
             play_breath: MotionValue::new(0.0, MotionPreset::Gentle).with_bounded_spring(),
-            prev_cover: None,
-            active_cover_ref: None,
-            cover_key: 0,
-            cover_mix: MotionValue::new(1.0, MotionPreset::Gentle).with_bounded_spring(),
+            play_motion: Default::default(),
+            seek_ui: Default::default(),
             toast: ToastState::new(),
             toast_accent: 0x2fb36d,
             like_pop_gen: 0,
-            collection_reveal: MotionValue::new(1.0, MotionPreset::Snappy).with_bounded_spring(),
+            collection_reveal: hub::navigation::transition(1.0),
             last: Instant::now(),
             frame_cadence: 1.0 / 60.0,
             last_render_animated: false,
@@ -743,7 +743,8 @@ impl AppState {
             hub_focus: cx.focus_handle(),
             hub_canvas: {
                 let mut canvas = SpatialCanvas::new([1104.0, 604.0], 0.8, [0.0, 0.0], hub::ZMIN, 2.6);
-                canvas.zoom = MotionPreset::Natural.spring_from(canvas.zoom.position);
+                canvas.zoom = hub::navigation::PRESET.spring_from(canvas.zoom.position);
+                canvas.center = canvas.center.map(|axis| hub::navigation::PRESET.spring_from(axis.position));
                 canvas.with_bounded_springs()
             },
             hub_card_focus: None,
@@ -754,11 +755,12 @@ impl AppState {
             play_morph: None,
             play_closing: false,
             hub_play_handoff: None,
+            play_return: None,
             hub_playlist: None,
             hub_album: None,
             hub_detail_closing: false,
             recommendation_leave: None,
-            recommendation_mix: MotionValue::new(1.0, MotionPreset::Focus).with_bounded_spring(),
+            recommendation_mix: hub::navigation::transition(1.0),
             hub_card_path: None,
             album_tracks_scroll: gpui::UniformListScrollHandle::new(),
             recommendation_tracks_scroll: gpui::UniformListScrollHandle::new(),
@@ -770,7 +772,7 @@ impl AppState {
             hub_compact_shelf_scroll: gpui::ScrollHandle::new(),
             hub_settings_scroll: gpui::ScrollHandle::new(),
             hub_stack: Vec::new(),
-            hub_in: [MotionValue::new(1.0, MotionPreset::Natural); hub::ENTITY_COUNT],
+            hub_in: [hub::navigation::transition(1.0); hub::ENTITY_COUNT],
             hub_in_off: [[0.0, 0.0]; hub::ENTITY_COUNT],
             hub_in_delay: [0.0; hub::ENTITY_COUNT],
             hub_lib_kind: LibKind::Songs,
@@ -784,9 +786,9 @@ impl AppState {
             },
             hub_fitted: false,
             hub_slots: vec![[
-                MotionValue::new(0.0, MotionPreset::Natural),
-                MotionValue::new(0.0, MotionPreset::Natural),
-                MotionValue::new(0.0, MotionPreset::Natural),
+                hub::navigation::transition(0.0),
+                hub::navigation::transition(0.0),
+                hub::navigation::transition(0.0),
             ]; slots],
             hub_slot_tx: vec![0.0; slots],
             hub_slot_ty: vec![0.0; slots],
@@ -797,8 +799,9 @@ impl AppState {
             hub_drag_moved: 0.0,
             hub_drag_vel: [0.0, 0.0],
             hub_drag_last: None,
-            workspace_preset: hub::WorkspacePreset::Listening,
-            workspace_layout: hub::WorkspaceLayoutConfig::default(),
+            workspace_preset: workspace_layout.active,
+            workspace_motion: hub::WorkspaceMotion::new(workspace_layout.active),
+            workspace_layout,
             hub_edit_mode: false,
             hub_edit_drag: None,
             online_home: None,
@@ -834,7 +837,7 @@ impl AppState {
             show_translation: cfg.show_translation,
             show_romanization: cfg.show_romanization,
             word_reveal: cfg.word_reveal,
-            login_mix: MotionValue::new(0.0, MotionPreset::Focus).with_bounded_spring(),
+            login_mix: hub::navigation::transition(0.0),
             settings_open: false,
             dialog_focus_pending: false,
             last_save: Instant::now(),
@@ -844,6 +847,7 @@ impl AppState {
             audio_energy: (0.0, 0.0),
             audio_envelope: crate::lyric_backdrop::AudioEnvelope::default(),
             lyric_style: cfg.lyric_style,
+            lyric_fonts: cfg.lyric_fonts,
             stage_backdrop_mode: cfg.stage_backdrop_mode,
             stage_backdrop: crate::lyric_backdrop::StageBackdropCache::default(),
             wallpaper_backdrop: Default::default(),
@@ -866,10 +870,10 @@ impl AppState {
             search_origin: None,
             search_card_motion: None,
             search_from_library: false,
-            search_mix: MotionValue::new(0.0, MotionPreset::Focus).with_bounded_spring(),
-            result_mix: MotionValue::new(0.0, MotionPreset::Focus).with_bounded_spring(),
-            local_result_mix: MotionValue::new(0.0, MotionPreset::Focus).with_bounded_spring(),
-            online_result_mix: MotionValue::new(0.0, MotionPreset::Focus).with_bounded_spring(),
+            search_mix: hub::navigation::transition(0.0),
+            result_mix: hub::navigation::transition(0.0),
+            local_result_mix: hub::navigation::transition(0.0),
+            online_result_mix: hub::navigation::transition(0.0),
             result_query: String::new(),
             search_update_pending: false,
             search_focus_pending: false,
@@ -1094,7 +1098,7 @@ impl AppState {
             self.stage_backdrop.frame()
         } else if self.backdrop_path.is_some() || self.backdrop_image.is_some() {
             self.wallpaper_backdrop.frame()
-        } else if self.hub_playback_exposes_desktop() {
+        } else if self.hub_playback_exposes_desktop() || self.stage_backdrop_mode.is_kinetic() {
             None
         } else {
             self.stage_backdrop.frame()
@@ -1296,6 +1300,15 @@ impl AppState {
     }
 
     pub(crate) fn step_playback(&mut self, delta: i64, cx: &mut Context<Self>) {
+        let prior = self.stage_song_id();
+        self.step_queue(delta, cx);
+        let song = self.stage_song_id();
+        if song != prior {
+            self.play_motion.stepped(song, delta);
+        }
+    }
+
+    fn step_queue(&mut self, delta: i64, cx: &mut Context<Self>) {
         if delta > 0 && self.play_next_manual(cx) {
             return;
         }
@@ -1754,6 +1767,21 @@ impl AppState {
     }
 
     /// Load the automatic lyric source when the current track still needs it.
+    pub(crate) fn set_lyrics_view(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.lyrics_view = visible;
+        self.lyrics_mix.set_reduced(self.reduced);
+        self.lyrics_mix.retarget(if visible { 1.0 } else { 0.0 });
+        if self.immersive.sheet_tab < 2 {
+            self.immersive.sheet_tab = usize::from(visible);
+        }
+        if !visible {
+            self.lyric_browse = None;
+        } else if self.lyric.is_none() {
+            self.request_lyrics(cx);
+        }
+        cx.notify();
+    }
+
     pub fn request_lyrics(&mut self, cx: &mut Context<Self>) {
         let sources = &self.lyric_sources;
         if !sources.ready || sources.automatic.is_some() || self.lyrics_pending || self.pending_online.is_some() {
@@ -2149,9 +2177,7 @@ impl AppState {
         if style == crate::lyrics_page::LyricStyle::Nebbia {
             crate::nebbia_ink::warm_strokes();
         }
-        self.lyrics_view = true;
-        self.lyrics_mix.retarget(1.0);
-        self.request_lyrics(cx);
+        self.set_lyrics_view(true, cx);
         self.save_settings();
         cx.notify();
     }
@@ -2201,6 +2227,7 @@ impl AppState {
         if self.search_open {
             self.search_changed(cx);
         }
+        self.invalidate_collection_return();
         self.hub_album = None;
         self.hub_detail_closing = false;
         self.hub_lib_sel = None;
@@ -2387,15 +2414,21 @@ impl AppState {
     }
 
     pub fn palette(&self) -> ControlPalette {
-        self.immersive.palette(
-            base_palette(self.theme_light),
-            self.displayed_art_light()[2],
-            self.theme_light,
-        )
+        let base = base_palette(self.theme_light);
+        let palette = if self.immersive.enabled && self.lyrics_view {
+            self.stage_backdrop_mode.lyric_palette(base)
+        } else {
+            base
+        };
+        self.immersive.palette(palette, self.displayed_art_light()[2], !palette.is_dark())
     }
 
     pub fn metrics(&self) -> ControlMetrics {
-        ControlMetrics::DEFAULT
+        ControlMetrics {
+            card_radius: forma_ui::RadiusScale::TILE,
+            control_radius: forma_ui::RadiusScale::CONTROL,
+            ..ControlMetrics::DEFAULT
+        }
     }
 
     pub fn stage_song_id(&self) -> u64 {
@@ -2407,7 +2440,7 @@ impl AppState {
             ("online", song.provider.as_deref().unwrap_or_default(),
                 song.id.as_deref().unwrap_or(&song.title)).hash(&mut hash);
         } else if let Some(track) = self.current_track() {
-            ("local", &track.path).hash(&mut hash);
+            ("local", &track.path, track.cue_start.map(f64::to_bits)).hash(&mut hash);
         } else {
             return 0;
         }
@@ -2873,7 +2906,7 @@ impl AppState {
         self.lyric_time_for_position(playback_time)
     }
 
-    fn lyric_time_for_position(&self, position: f64) -> f64 {
+    pub(crate) fn lyric_time_for_position(&self, position: f64) -> f64 {
         position - f64::from(self.lyric_sources.preferences.offset_ms) / 1000.0
     }
 
@@ -3006,6 +3039,7 @@ impl AppState {
         self.album_shelf = Arc::new(albums);
         self.artist_shelf = Arc::new(artists);
         self.folder_shelf = Arc::new(folders);
+        self.invalidate_collection_return();
         self.hub_album = None;
         self.invalidate_local_artwork(window);
         if self.hub_stack.iter().any(|e| e.room == hub::Room::Library && e.entity.is_none()) {
@@ -3047,21 +3081,7 @@ impl AppState {
         }
         let now = Instant::now();
         let elapsed = now.duration_since(self.last).as_secs_f32();
-        // After a pause, reuse the recent active cadence. A fixed 1/45 cap is
-        // four frames on a 180 Hz display, so the first step would move the
-        // card tens of pixels at once and read as a jolt.
-        // Decorative repaints run at a lower cadence and must not seed the springs.
-        let stalled = !self.last_render_animated || elapsed > 0.05;
-        let dt = if stalled {
-            self.frame_cadence
-        } else {
-            elapsed.min(1.0 / 45.0)
-        };
-        if !stalled {
-            self.frame_cadence = (self.frame_cadence * 0.85
-                + elapsed.min(0.05) * 0.15)
-                .clamp(1.0 / 240.0, 0.05);
-        }
+        let dt = hub::navigation::frame_step(elapsed, self.last_render_animated, &mut self.frame_cadence);
         self.last = now;
         if self.lyric_browse.is_some_and(|(_, since)| since.elapsed() >= Duration::from_secs(4)) {
             self.lyric_browse = None;
@@ -3111,58 +3131,8 @@ impl AppState {
             if remaining == 0.0 || self.reduced { self.commit_search(cx); }
             animate = true;
         }
-        if self.hub_tick(dt, cx) {
-            animate = true;
-        }
-
-        // Play/pause breathing scale & cover crossfade
-        self.play_breath.set_reduced(self.reduced);
-        self.play_breath.retarget(if self.snap.playing { 1.0 } else { 0.0 });
-        if self.play_breath.step(dt) {
-            animate = true;
-        }
-
-        let cur_song = self.stage_song_id();
-        let cur_cover = self.active_play_cover();
-        if cur_song != self.cover_key {
-            if self.active_cover_ref.is_some()
-                && cur_cover
-                    .as_ref()
-                    .zip(self.active_cover_ref.as_ref())
-                    .is_none_or(|(a, b)| !Arc::ptr_eq(a, b))
-            {
-                self.prev_cover = self.active_cover_ref.take();
-                self.cover_mix.set_reduced(self.reduced);
-                if self.reduced {
-                    self.cover_mix.jump_to(1.0);
-                } else {
-                    self.cover_mix.jump_to(0.0);
-                    self.cover_mix.retarget(1.0);
-                }
-            }
-            self.cover_key = cur_song;
-        } else if cur_cover
-            .as_ref()
-            .is_some_and(|c| self.active_cover_ref.as_ref().is_none_or(|old| !Arc::ptr_eq(c, old)))
-        {
-            if self.active_cover_ref.is_some() {
-                self.prev_cover = self.active_cover_ref.take();
-            }
-            self.cover_mix.set_reduced(self.reduced);
-            if self.reduced {
-                self.cover_mix.jump_to(1.0);
-            } else {
-                self.cover_mix.jump_to(0.0);
-                self.cover_mix.retarget(1.0);
-            }
-        }
-        self.active_cover_ref = cur_cover;
-        self.cover_mix.set_reduced(self.reduced);
-        if self.cover_mix.step(dt) {
-            animate = true;
-        } else if self.cover_mix.is_settled() {
-            self.prev_cover = None;
-        }
+        animate |= self.hub_tick(dt, cx);
+        animate |= self.immersive.tick(dt, self.reduced);
 
         // Fluid EQ fader & preamp morphing
         for mv in &mut self.eq_visual_gains {
@@ -3357,6 +3327,15 @@ impl AppState {
                 animate = true;
             }
         });
+        self.play_breath.set_reduced(self.reduced);
+        self.play_breath.retarget(if self.snap.playing { 1.0 } else { 0.0 });
+        animate |= self.play_breath.step(dt);
+        let song = self.stage_song_id();
+        let cover = self.active_play_cover();
+        animate |= self.play_motion.update(
+            song, cover, self.snap.playing, self.hub_acoustic_mode, self.reduced, dt,
+        );
+        self.update_seek_preview(song, window, cx);
         let visible = window.is_visible();
         self.last_render_animated = visible && animate;
         if visible && !self.reduced {
@@ -3418,8 +3397,7 @@ impl Render for AppState {
             self.desktop_backdrop_applied = desktop_visible;
         }
         let palette = self.palette();
-        self.immersive.set_reduced(self.reduced);
-        let stage_phase = self.immersive.tick(window);
+        let stage_phase = self.immersive.phase();
         if let Some(timing) = &mut self.timing {
             timing.cinema_frame(
                 cfg!(windows)
@@ -3480,7 +3458,14 @@ impl Render for AppState {
                 0.70
             },
         );
-        let stage_alpha = lyric_scene_opacity(stage_phase, has_wallpaper, desktop_opacity);
+        // Keep the type composition inside the player instead of also tinting the
+        // workspace. Leave the rest of the user's canvas and wallpaper intact.
+        let kinetic = self.stage_backdrop_mode.is_kinetic();
+        let stage_alpha = if kinetic {
+            stage_phase
+        } else {
+            lyric_scene_opacity(stage_phase, has_wallpaper, desktop_opacity)
+        };
         if stage_alpha > 0.002 || play_card_lyrics > 0.002 {
             let song_id = self.stage_song_id();
             let art = self.displayed_art_light();
@@ -3494,6 +3479,14 @@ impl Render for AppState {
             } else {
                 None
             };
+            let card_size = (nebbia_writing && stage_phase < 0.5 && play_card_lyrics > 0.002)
+                .then(|| self.play_card_size());
+            if kinetic {
+                self.stage_backdrop.light = crate::lyric_backdrop::atmosphere::Light::at(
+                    self.lyric.as_ref().map(|stage| stage.lyrics.as_ref()),
+                    self.lyric_time(), self.reduced,
+                );
+            }
             let stage_el = self.stage_backdrop.render_stage_element(
                 self.stage_backdrop_mode,
                 song_id,
@@ -3506,6 +3499,7 @@ impl Render for AppState {
                 self.reduced,
                 stage_phase,
                 gpui::px(0.0),
+                card_size,
                 nebbia_lyrics,
                 window,
             );
@@ -3560,6 +3554,7 @@ impl Render for AppState {
                     window,
                     palette,
                     normal_desktop,
+                    self.workspace_switcher(cx),
                 ));
                 root
             })
@@ -3575,6 +3570,9 @@ impl Render for AppState {
         if stage_phase > 0.0 || self.immersive.enabled {
             root = root.child(div().id("immersive-workspace").absolute().inset_0().opacity(stage_phase).occlude()
                 .child(self.render_immersive_scene(window, cx)));
+        }
+        if let Some(hint) = self.seek_hint() {
+            root = root.child(hint);
         }
         let overlay_top = if self.immersive.stage_visible() { 0.0 } else { self.content_top };
         root = root
@@ -3653,6 +3651,7 @@ pub fn saved_library_dir() -> Option<PathBuf> {
 struct Settings {
     audio_output: forma_audio::OutputPreferences,
     lyric_style: crate::lyrics_page::LyricStyle,
+    lyric_fonts: crate::lyrics_page::StageFonts,
     stage_backdrop_mode: crate::lyric_backdrop::StageBackdropMode,
     show_translation: bool,
     show_romanization: bool,
@@ -3692,8 +3691,9 @@ impl Default for Settings {
             desktop_lyrics_two_line: true,
             desktop_lyrics_font_scale: 1.0,
             desktop_lyrics_theme: crate::desktop_lyrics::DesktopLyricsTheme::default(),
-            lyric_style: Default::default(),
-            stage_backdrop_mode: Default::default(),
+            lyric_style: crate::lyrics_page::LyricStyle::Cut,
+            lyric_fonts: Default::default(),
+            stage_backdrop_mode: crate::lyrics_page::LyricStyle::Cut.paired_backdrop(),
             show_translation: true,
             show_romanization: false,
             word_reveal: true,
@@ -3767,8 +3767,9 @@ fn load_settings() -> Settings {
                 s.desktop_lyrics_theme = crate::desktop_lyrics::DesktopLyricsTheme::from_id(v.trim());
             }
             "lyric_style" => {
-                s.lyric_style = crate::lyrics_page::LyricStyle::from_id(v.trim());
+                s.lyric_style = crate::lyrics_page::LyricStyle::from_id(v.trim()).current_scene();
             }
+            key if key.starts_with("lyric_font.") => s.lyric_fonts.read_setting(key, v.trim()),
             "stage_backdrop" => {
                 s.stage_backdrop_mode = crate::lyric_backdrop::StageBackdropMode::from_id(v.trim());
             }
@@ -3860,6 +3861,7 @@ impl AppState {
                 u8::from(self.dsp.rg_prevent_clipping),
                 self.dsp.dsd_mode.id(),
             );
+            self.lyric_fonts.write_settings(&mut text);
             self.surfaces.write_settings(&mut text);
             {
                 let mut saved = LAST_SAVED.lock().unwrap_or_else(|e| e.into_inner());
@@ -4093,6 +4095,57 @@ mod tests {
             assert_eq!(lyric_scene_opacity(phase, false, Some(0.8)), phase * 0.8);
             assert_eq!(lyric_scene_opacity(phase, false, None), 1.0);
         }
+    }
+
+    #[gpui::test]
+    fn workspace_switch_can_reverse_and_restore_without_animation(cx: &mut TestAppContext) {
+        use hub::WorkspacePreset::*;
+        let app = cx.new(|cx| AppState::new(cx, testlib()));
+        app.update(cx, |s, cx| {
+            s.hub_tick(0.016, cx);
+            s.set_workspace_preset(Studio, cx);
+            for _ in 0..6 { s.hub_tick(0.016, cx); }
+            assert!(s.hub_acoustic_mode);
+            s.set_workspace_preset(Focus, cx);
+            for _ in 0..4 { s.hub_tick(0.016, cx); }
+            assert!(!s.hub_acoustic_mode);
+            assert_eq!(s.workspace_layout.active, Focus);
+            s.reduced = true;
+            s.set_workspace_preset(Listening, cx);
+            s.hub_tick(0.016, cx);
+            assert_eq!(s.workspace_preset, Listening);
+            assert_eq!(s.workspace_layout.active, Listening);
+        });
+    }
+
+    #[gpui::test]
+    fn album_handoff_reverses_and_returns_to_the_same_detail(cx: &mut TestAppContext) {
+        let app = cx.new(|cx| AppState::new(cx, testlib()));
+        app.update(cx, |s, cx| {
+            s.hub_tick(0.016, cx);
+            s.hub_album = Some(2);
+            s.hub_card_focus = Some(1);
+            s.hub_page_target = Some(1);
+            s.hub_page_open = true;
+            s.page_mix.jump_to(1.0);
+            s.pl_mix.jump_to(1.0);
+            s.goto_play_room(cx);
+            for _ in 0..5 { s.hub_tick(0.016, cx); }
+            assert!(s.navigate_back(cx));
+            for _ in 0..100 { s.hub_tick(0.016, cx); }
+            assert_eq!(s.hub_album, Some(2));
+            s.goto_play_room(cx);
+            for _ in 0..100 { s.hub_tick(0.016, cx); }
+            assert_eq!(s.hub_page_target, Some(2));
+            assert!(s.play_return.is_some());
+            assert!(s.navigate_back(cx));
+            for _ in 0..100 { s.hub_tick(0.016, cx); }
+            assert_eq!(s.hub_album, Some(2));
+            assert_eq!(s.hub_page_target, Some(1));
+            assert!(s.hub_play_handoff.is_none());
+            assert!(s.play_return.is_none());
+            assert_eq!(s.pl_mix.value(), 1.0);
+        });
     }
 
     #[gpui::test]

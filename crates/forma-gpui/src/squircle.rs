@@ -3,9 +3,15 @@ use std::sync::Arc;
 use forma_geometry::{continuous_rect_corner_exponent, continuous_rect_points};
 use gpui::{Bounds, BoxShadow, Corners, Path, PathBuilder, Pixels, RenderImage, Window, point, px, size};
 
+// The image, fill, border and shadow must agree even on a shrinking plate.
+pub(crate) fn fitted_radius(bounds: Bounds<Pixels>, radius: f32) -> f32 {
+    let side = f32::from(bounds.size.width.min(bounds.size.height)).max(0.0);
+    radius.max(0.0).min(side * 0.5)
+}
+
 /// Paint a shadow using the same continuous corners as the surface.
 pub fn paint_squircle_shadow(window: &mut Window, bounds: Bounds<Pixels>, radius: f32, smoothness: f32, shadows: &[BoxShadow]) {
-    let radius = radius.clamp(0.0, f32::from(bounds.size.width.min(bounds.size.height)).max(0.0) * 0.5);
+    let radius = fitted_radius(bounds, radius);
     window.paint_exterior_superellipse_shadows(bounds, px(radius), continuous_rect_corner_exponent(smoothness), shadows);
 }
 
@@ -17,7 +23,7 @@ fn outline(
 ) -> Option<Path> {
     let w = f32::from(bounds.size.width);
     let h = f32::from(bounds.size.height);
-    let r = radius.max(0.0).min(w.min(h) * 0.5);
+    let r = fitted_radius(bounds, radius);
     let samples = (r * 0.65).ceil().clamp(12.0, 48.0) as usize;
     let points = continuous_rect_points(w, h, r, smoothness, samples);
     let mut vertices = points
@@ -62,9 +68,7 @@ pub fn squircle_inner_stroke_path(
     stroke_width: f32,
 ) -> Option<Path> {
     let inset = px(stroke_width * 0.5);
-    let r = radius
-        .max(0.0)
-        .min(f32::from(bounds.size.width.min(bounds.size.height)) * 0.5);
+    let r = fitted_radius(bounds, radius);
     squircle_stroke_path(
         Bounds {
             origin: bounds.origin + point(inset, inset),
@@ -92,10 +96,11 @@ pub fn paint_squircle_image(
     if image.frame_count() == 0 {
         return Ok(());
     }
+    let radius = fitted_radius(bounds, radius);
     window.paint_image_with_corner_exponent(
         bounds,
         image_bounds,
-        Corners::all(px(radius.max(0.0))),
+        Corners::all(px(radius)),
         continuous_rect_corner_exponent(smoothness),
         image,
     )
@@ -110,9 +115,7 @@ pub fn paint_squircle_fill(
     smoothness: f32,
     background: impl Into<gpui::Background>,
 ) {
-    let w = f32::from(bounds.size.width);
-    let h = f32::from(bounds.size.height);
-    let r = radius.max(0.0).min(w.min(h) * 0.5);
+    let r = fitted_radius(bounds, radius);
     window.paint_quad_with_corner_exponent(
         gpui::quad(
             bounds,
@@ -139,9 +142,7 @@ pub fn paint_squircle_border(
     if !stroke_width.is_finite() || stroke_width <= 0.0 {
         return;
     }
-    let w = f32::from(bounds.size.width);
-    let h = f32::from(bounds.size.height);
-    let r = radius.max(0.0).min(w.min(h) * 0.5);
+    let r = fitted_radius(bounds, radius);
     window.paint_quad_with_corner_exponent(
         gpui::quad(
             bounds,
@@ -158,6 +159,14 @@ pub fn paint_squircle_border(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fits_corners_to_the_short_side_during_collapse() {
+        let bounds = Bounds::new(point(px(5.), px(3.)), size(px(440.), px(26.)));
+        assert_eq!(fitted_radius(bounds, 28.), 13.);
+        assert_eq!(fitted_radius(bounds, 10.), 10.);
+        assert_eq!(fitted_radius(bounds, -2.), 0.);
+    }
 
     #[test]
     fn builds_fill_and_strokes_for_a_wide_dock() {

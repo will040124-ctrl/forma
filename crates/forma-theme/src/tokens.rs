@@ -42,8 +42,8 @@ impl RadiusScale {
     pub const CHIP: f32 = 8.0;
     pub const CONTROL: f32 = 10.0;
     pub const TILE: f32 = 14.0;
-    pub const SHEET: f32 = 24.0;
-    pub const DOCK: f32 = 22.0;
+    pub const SHEET: f32 = 28.0;
+    pub const DOCK: f32 = Self::SHEET;
     pub const PILL: f32 = 999.0;
 }
 

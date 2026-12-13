@@ -9,9 +9,8 @@ use forma_ui::{
     Button, ButtonVariant, Chip, ChipGroup, ChipSelection,
     ControlMetrics, ControlPalette, Dialog, Icon, IconKind, IconSource, Image, ListControl,
     ListItem, PillSwitch, TabLeading, CONTINUOUS_RECT_SMOOTHNESS, GlassSheet,
-    GlassTier, MotionPreset, MotionValue, RadiusScale, SurfaceMaterial, SurfaceMaterialConfig,
+    GlassTier, MotionValue, RadiusScale, SurfaceMaterial, SurfaceMaterialConfig,
     Tabs, TabsVariant, TactileSlider, VirtualList, continuous_rect_sdf, paint_squircle_image,
-    squircle_inner_stroke_path,
 };
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,25 +31,86 @@ use crate::state::{AppState, QueueTrack};
 use crate::surface_preferences::SurfaceTarget;
 use crate::visual::{clock, db_from_linear, meter_ratio, EqCurve, Goniometer, PlayingBars, Spectrum};
 
+#[cfg(all(windows, test))]
+mod native_preview;
+
 pub const SPACE_INSET: f32 = 16.0;
+
+const FILTER_HEIGHT: f32 = 27.;
+const FILTER_RADIUS: f32 = FILTER_HEIGHT * 0.5;
+
+pub(crate) fn collection_filter_chip(
+    id: String, label: &str, selected: bool, compact_tabs: bool, palette: ControlPalette,
+) -> gpui::Stateful<gpui::Div> {
+    let elev = palette.elevation();
+    div()
+        .id(ElementId::Name(id.into()))
+        .role(gpui::Role::CheckBox)
+        .aria_label(label.to_owned())
+        .tab_index(0)
+        .cursor_pointer()
+        .aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
+        .h(px(FILTER_HEIGHT)).min_w(px(FILTER_HEIGHT)).flex_none()
+        .px(px(if compact_tabs { 9.0 } else { 11.5 }))
+        .whitespace_nowrap()
+        .justify_center()
+        .flex()
+        .items_center()
+        .rounded(px(FILTER_RADIUS))
+        .bg(rgba(if selected { elev.cap_bg } else { elev.well_bg }))
+        .border_1()
+        .border_color(rgba(if selected { elev.cap_border } else { elev.hairline }))
+        .text_size(px(11.5))
+        .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+        .text_color(rgb(if selected { palette.text } else { palette.glass_text_muted() }))
+        .hover(move |s| s.bg(rgba(if selected { elev.cap_hover } else { elev.well_hover })))
+        .focus_visible(move |s| s.border_color(rgb(palette.focus_ring)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(label.to_owned())
+}
+
+#[test]
+fn library_filters_have_semicircular_ends() {
+    assert_eq!(FILTER_RADIUS * 2., FILTER_HEIGHT);
+}
+
+// Keep the same outer corners until a shrinking card no longer has room.
 fn canvas_card_radius(width: f32, height: f32) -> f32 {
-    let side = width.min(height).max(0.0);
-    (side * 0.12).clamp(25.0, 52.0).min(side * 0.43)
+    RadiusScale::SHEET.min(width.min(height).max(0.0) * 0.46)
 }
 
 pub(crate) fn cover_corner_radius(side: f32) -> f32 {
     let side = side.max(0.0);
-    (side * 0.145).clamp(5.0, 52.0).min(side * 0.5)
+    (side * 0.16).clamp(12.0, RadiusScale::SHEET).min(side * 0.30)
 }
 
 #[test]
-fn canvas_corner_profiles_keep_clearance_at_small_and_large_sizes() {
-    assert!(canvas_card_radius(552.0, 800.0) > 45.0);
-    assert!((20.0..32.0).contains(&canvas_card_radius(552.0, 64.0)));
-    assert!(canvas_card_radius(5.0, 80.0) < 2.5);
-    assert!(cover_corner_radius(226.0) > 30.0);
-    assert!((5.0..8.0).contains(&cover_corner_radius(40.0)));
+fn panel_and_artwork_corners_stay_consistent_across_sizes() {
+    for (w, h) in [(552.0, 800.0), (552.0, 64.0), (920.0, 77.0)] {
+        assert_eq!(canvas_card_radius(w, h), RadiusScale::DOCK);
+    }
+    assert_eq!(cover_corner_radius(40.0), cover_corner_radius(44.0));
+    assert_eq!(cover_corner_radius(226.0), RadiusScale::SHEET);
+    for side in [0., 5., 16., 32., 40., 76., 150., 380.] {
+        let panel = canvas_card_radius(side, 500.);
+        assert!(panel <= side * 0.5);
+        assert!(cover_corner_radius(side) <= panel);
+    }
 }
+
+fn continuous_background(radius: f32, fill: impl Into<gpui::Background>) -> impl IntoElement {
+    let fill = fill.into();
+    gpui::canvas(|_, _, _| (), move |bounds, (), window, _| {
+        forma_ui::paint_squircle_fill(window, bounds, radius, CONTINUOUS_RECT_SMOOTHNESS, fill);
+    }).absolute().inset_0()
+}
+
+fn artwork_placeholder(side: f32, fill: impl Into<gpui::Background>) -> gpui::Div {
+    div().relative().size(px(side)).flex_none()
+        .child(continuous_background(cover_corner_radius(side), fill))
+        .flex().items_center().justify_center()
+}
+
 pub const BAR_H: f32 = 56.0;
 pub const BAR_GAP: f32 = 8.0;
 /// World rectangles for the queue, library, playback, settings, recommendations and search.
@@ -61,9 +121,15 @@ pub(crate) const SEARCH_CARD_FOCUS: &str = "hub.search.card";
 pub(crate) const LIBRARY_SEARCH_FOCUS: &str = "hub:library:search";
 const OVERVIEW_CENTER: [f32; 2] = [0.0, 0.0];
 
+mod album_transition;
 mod command_palette;
+mod collection_layout;
+use collection_layout::{CollectionLayout, DetailLayout};
+pub(crate) mod navigation;
+use album_transition::AlbumTransition;
 pub mod layout;
 mod workspace_bar;
+pub(crate) use workspace_bar::WorkspaceMotion;
 
 pub use layout::{WorkspaceLayoutConfig, WorkspacePreset};
 use layout::HubLayout;
@@ -136,7 +202,6 @@ const PILL_MAX: f32 = 88.0;
 const PILL_GAP: f32 = 6.0;
 pub const MAX_SLOTS: usize = 24;
 
-const CARD_RADIUS: f32 = 12.0;
 const TRACK_ROW_HEIGHT: f32 = 39.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -264,7 +329,17 @@ fn search_handoff_opacities(reveal: f32) -> (f32, f32, f32) {
     (trigger, handoff, collapsed_label)
 }
 
+/// The page underneath a temporary visit to the player. Its scroll handle
+/// stays with the original view, independently of the shared artwork.
+#[derive(Clone, Copy)]
+struct PlaybackOrigin {
+    page: usize,
+    detail: Option<usize>,
+}
+
 pub(crate) struct PlayHandoff {
+    album: Option<AlbumTransition>,
+    resume: Option<PlaybackOrigin>,
     progress: MotionValue,
     source: Option<usize>,
     source_rect: [f32; 4],
@@ -277,6 +352,13 @@ pub(crate) struct PlayHandoff {
 }
 
 impl PlayHandoff {
+    // Crossfade two full pages in place. A page that is still expanding keeps
+    // its in-flight geometry until the player takes over.
+    fn full_page(&self, index: usize) -> bool {
+        self.resume.is_some() && (self.source_progress >= 0.99 || self.album.is_some())
+            && (index == 2 || self.source == Some(index))
+    }
+
     fn value(&self) -> f32 {
         self.progress.value().clamp(0.0, 1.0)
     }
@@ -922,7 +1004,21 @@ impl AppState {
     }
 
     fn hub_layout(&self, viewport: [f32; 2]) -> HubLayout {
-        HubLayout::for_viewport_with(viewport, self.workspace_preset, &self.workspace_layout)
+        self.workspace_motion.apply(HubLayout::for_viewport_with(
+            viewport, self.workspace_preset, &self.workspace_layout,
+        ))
+    }
+
+    pub(crate) fn invalidate_collection_return(&mut self) {
+        // A rescan may have reordered the collection while the player was open.
+        for handoff in [&mut self.play_return, &mut self.hub_play_handoff].into_iter().flatten() {
+            if let Some(origin) = &mut handoff.resume
+                && origin.page == 1
+            {
+                origin.detail = None;
+                handoff.album = None;
+            }
+        }
     }
 
     fn entity_visible(&self, index: usize) -> bool {
@@ -953,11 +1049,14 @@ impl AppState {
 
     pub fn hub_tick(&mut self, dt: f32, cx: &mut Context<Self>) -> bool {
         let (sw, sh) = self.space_size();
+        let previous_workspace = self.workspace_preset;
+        let workspace_moving = self.workspace_tick(dt, cx);
+        let workspace_changed = previous_workspace != self.workspace_preset;
         let old_viewport = self.hub_canvas.viewport;
         let viewport_changed = old_viewport != [sw, sh];
         let page_target = if self.hub_page_open { 1.0 } else { 0.0 };
         let page_changed = page_target != self.page_mix.target();
-        let rebase = viewport_changed
+        let rebase = (viewport_changed || workspace_changed)
             && (!self.page_mix.is_settled() || (self.hub_returning && self.hub_card_path.is_some()));
         // Sample the last visible geometry before changing the projection.
         let old_cards = (self.hub_play_handoff.is_none() && (page_changed || rebase))
@@ -1001,7 +1100,7 @@ impl AppState {
         } else {
             self.hub_canvas.step(dt)
         };
-        let mut active = camera_moving || viewport_changed;
+        let mut active = camera_moving || viewport_changed || workspace_moving;
         for motion in [&mut self.page_mix, &mut self.pl_mix, &mut self.lyrics_mix, &mut self.recommendation_mix] {
             if motion.is_reduced() != self.reduced {
                 motion.set_reduced(self.reduced);
@@ -1015,7 +1114,9 @@ impl AppState {
         active |= self.stage_flow.update(stage_song, dt, self.reduced);
 
         for i in 0..ENTITY_COUNT {
+            self.hub_in[i].set_reduced(self.reduced);
             if self.hub_in_delay[i] > 0.0 {
+                if self.reduced { self.hub_in_delay[i] = 0.0; }
                 self.hub_in_delay[i] -= dt;
                 if self.hub_in_delay[i] <= 0.0 {
                     self.hub_in[i].retarget(1.0);
@@ -1028,6 +1129,7 @@ impl AppState {
         }
 
         for e in &mut self.hub_stack {
+            e.prog.set_reduced(self.reduced);
             if e.prog.step(dt) {
                 active = true;
             }
@@ -1060,6 +1162,14 @@ impl AppState {
             }
         }
 
+        if self.hub_play_handoff.as_ref().is_some_and(|h| h.album.is_some()) {
+            let current = self.stage_song_id();
+            if let Some(album) = self.hub_play_handoff.as_mut().and_then(|h| h.album.as_mut())
+                && (album.song != current || self.lyrics_view)
+            {
+                album.artwork = None;
+            }
+        }
         if let Some(handoff) = &mut self.hub_play_handoff {
             if handoff.progress.is_reduced() != self.reduced {
                 handoff.progress.set_reduced(self.reduced);
@@ -1068,8 +1178,9 @@ impl AppState {
             if handoff.progress.is_settled() {
                 let forward = handoff.progress.target() > 0.5;
                 let returned_to_canvas = !forward && handoff.source.is_none() && !self.hub_page_open;
-                self.hub_play_handoff = None;
+                let completed = self.hub_play_handoff.take();
                 if forward {
+                    self.play_return = completed.filter(|h| h.resume.is_some());
                     self.hub_card_path = None;
                     self.hub_page_target = Some(2);
                     self.hub_page_open = true;
@@ -1099,7 +1210,7 @@ impl AppState {
                         let to = if play_open {
                             self.page_rect()
                         } else {
-                            self.play_overview_target()
+                            self.projected_card_at_camera_target(2)
                         };
                         if (page_target - reveal).abs() > 1e-4 {
                             self.play_morph =
@@ -1176,7 +1287,7 @@ impl AppState {
 
         for i in 0..MAX_SLOTS {
             if self.hub_slot_pending[i] {
-                self.hub_slot_delay[i] -= dt;
+                self.hub_slot_delay[i] = if self.reduced { 0.0 } else { self.hub_slot_delay[i] - dt };
                 if self.hub_slot_delay[i] <= 0.0 {
                     self.hub_slot_pending[i] = false;
                     let (tx, ty, to) = (
@@ -1191,6 +1302,7 @@ impl AppState {
                 }
             }
             for s in &mut self.hub_slots[i] {
+                s.set_reduced(self.reduced);
                 if s.step(dt) {
                     active = true;
                 }
@@ -1252,7 +1364,8 @@ impl AppState {
             self.hub_close_top(cx);
             return true;
         }
-        if self.hub_album.is_some() || self.hub_playlist.is_some() {
+        // A second Back belongs to the parent even while the drawer is leaving.
+        if !self.hub_detail_closing && (self.hub_album.is_some() || self.hub_playlist.is_some()) {
             self.close_collection_detail(cx);
             return true;
         }
@@ -1392,6 +1505,9 @@ impl AppState {
 
     pub(crate) fn card_page_progress(&self, index: usize) -> f32 {
         if let Some(handoff) = &self.hub_play_handoff {
+            if handoff.full_page(index) {
+                return 1.0;
+            }
             if index == 2 {
                 return handoff.value();
             }
@@ -1473,13 +1589,13 @@ impl AppState {
         if self.hub_page_open && self.page_owner() == Some(index) {
             return;
         }
-        if index != 2 {
-        }
         if self.page_owner() == Some(2) && index != 2 && self.page_progress() > 0.001 {
             self.play_closing = true;
         }
         if index == 2 {
             self.play_closing = false;
+        } else {
+            self.play_return = None;
         }
         self.remember_page_origin(index);
         if index == 3 {
@@ -1498,6 +1614,8 @@ impl AppState {
     fn activate_canvas_card(&mut self, index: usize, cx: &mut Context<Self>) {
         if index == SEARCH {
             self.open_search_from(false, cx);
+        } else if index == 2 {
+            self.show_player_face(false, cx);
         } else {
             // Single-click direct open: inner controls stop propagation so they
             // remain directly interactive in overview; clicking the card surface
@@ -1507,6 +1625,30 @@ impl AppState {
     }
 
     fn unfocus(&mut self, cx: &mut Context<Self>) {
+        if self.page_owner() == Some(2)
+            && let Some(mut route) = self.play_return.take()
+            && let Some(origin) = route.resume
+        {
+            if let Some(album) = route.album.as_mut()
+                && (album.song != self.stage_song_id() || self.lyrics_view)
+            {
+                album.artwork = None;
+            }
+            self.hub_album = origin.detail.filter(|_| origin.page == 1);
+            self.hub_playlist = origin.detail.filter(|_| origin.page == RECOMMENDATIONS);
+            self.hub_page_target = Some(origin.page);
+            self.hub_card_focus = Some(origin.page);
+            self.hub_page_wheel_zoom = PAGE_FOCUS_ZOOM;
+            self.hub_detail_closing = false;
+            self.pl_mix.jump_to(if origin.detail.is_some() { 1.0 } else { 0.0 });
+            route.source_progress = 1.0;
+            route.play_opacity = 0.0;
+            route.camera_center = self.hub_layout(self.hub_canvas.viewport).card_center(origin.page);
+            route.camera_zoom = PAGE_FOCUS_ZOOM;
+            self.hub_play_handoff = Some(route);
+            self.redirect_play_handoff(false, cx);
+            return;
+        }
         if self.page_owner() == Some(2) && self.page_progress() > 0.001 {
             self.play_closing = true;
         }
@@ -1540,14 +1682,19 @@ impl AppState {
             }
             return;
         }
-        // Once the card has zoomed into its page, clicks inside it belong to the
-        // page controls, not to the camera.
-        if self.hub_card_focus.is_some()
-            || self.page_owner().is_some()
-        {
-            if self.page_progress() > 0.05 && self.inside_page(local) {
-                return;
+        // An exiting page can be pulled back in by clicking its visible surface.
+        if self.hub_returning {
+            if let Some(owner) = self.hit_entity(local)
+                && self.page_owner() == Some(owner)
+                && self.entity_visible(owner)
+            {
+                self.hub_detail_closing = false;
+                self.open_canvas_page(owner, cx);
             }
+            return;
+        }
+        if self.hub_page_open && self.page_progress() > 0.05 && self.inside_page(local) {
+            return;
         }
         if let Some(i) = self.hit_entity(local) {
             self.activate_canvas_card(i, cx);
@@ -1556,7 +1703,37 @@ impl AppState {
         }
     }
 
+    /// Selecting a face never restarts the track or replaces the queue. When
+    /// entering from another page, reuse its existing return route.
+    pub(crate) fn show_player_face(&mut self, lyrics: bool, cx: &mut Context<Self>) {
+        self.set_lyrics_view(lyrics, cx);
+        if self.immersive.enabled {
+            return;
+        }
+        if self.hub_play_handoff.is_some()
+            || (self.page_owner().is_some_and(|owner| owner != 2) && self.page_progress() > 0.0)
+        {
+            self.start_play_handoff(true, cx);
+        } else {
+            self.open_canvas_page(2, cx);
+        }
+    }
+
+    pub(crate) fn toggle_player_lyrics(&mut self, cx: &mut Context<Self>) {
+        self.show_player_face(!self.player_showing_lyrics(), cx);
+    }
+
+    fn player_showing_lyrics(&self) -> bool {
+        self.lyrics_view && (self.immersive.enabled
+            || (self.hub_page_open && self.page_owner() == Some(2))
+            || self.hub_play_handoff.as_ref().is_some_and(|h| h.progress.target() == 1.0))
+    }
+
     pub(crate) fn goto_play_room(&mut self, cx: &mut Context<Self>) {
+        self.start_play_handoff(false, cx);
+    }
+
+    fn start_play_handoff(&mut self, shortcut: bool, cx: &mut Context<Self>) {
         self.hub_stack.clear();
         self.play_morph = None;
         self.play_closing = false;
@@ -1570,7 +1747,7 @@ impl AppState {
         }
         self.remember_page_origin(self.page_owner().unwrap_or(2));
         let source = self.page_owner().filter(|_| self.page_progress() > 0.0);
-        let mut progress = MotionValue::new(0.0, MotionPreset::Natural).with_bounded_spring();
+        let mut progress = navigation::transition(0.0);
         progress.set_reduced(self.reduced);
         let play_opacity = self.entity_fade(2);
         let mut play_rect = self.visual_card_rect(2);
@@ -1589,12 +1766,32 @@ impl AppState {
                 page_y + page_h - play_rect[3],
             );
         }
+        let album = (source == Some(1) && self.hub_album.is_some()
+            && self.collection_view == CollectionView::Albums
+            && self.pl_mix.value() > 0.96 && !self.hub_detail_closing)
+            .then(|| {
+                let art = if self.lyrics_view || self.reduced { None } else { self.active_play_cover() };
+                AlbumTransition::new(self.stage_song_id(), art)
+            });
+        let resume = source
+            .filter(|_| album.is_some() || (shortcut && self.hub_page_open))
+            .map(|page| PlaybackOrigin {
+                page,
+                detail: match page {
+                    _ if self.hub_detail_closing => None,
+                    1 => self.hub_album,
+                    RECOMMENDATIONS => self.hub_playlist,
+                    _ => None,
+                },
+            });
         self.hub_play_handoff = Some(PlayHandoff {
+            album,
+            resume,
             progress,
             source,
             source_rect: source.map_or([0.0; 4], |i| self.visual_card_rect(i)),
             source_target_rect: source.map_or([0.0; 4], |i| {
-                Self::projected_card(i, forma_ui::Camera::new(self.hub_canvas.viewport, ZMAX * 0.86, [12.0, 0.0]))
+                self.projected_card_for(i, forma_ui::Camera::new(self.hub_canvas.viewport, ZMAX * 0.86, [12.0, 0.0]))
             }),
             source_progress: self.page_progress(),
             play_rect,
@@ -1623,7 +1820,7 @@ impl AppState {
             return;
         }
         let origin = self.entity_screen_rect(i, 1.0);
-        let mut prog = MotionValue::new(0.0, MotionPreset::Focus);
+        let mut prog = navigation::transition(0.0);
         prog.retarget(1.0);
         let room = room_kind(i);
         self.hub_stack.push(Expansion {
@@ -1730,7 +1927,7 @@ impl AppState {
             tw,
             th,
         ];
-        let mut prog = MotionValue::new(0.0, MotionPreset::Focus);
+        let mut prog = navigation::transition(0.0);
         prog.retarget(1.0);
         self.hub_lib_sel = Some(idx);
         self.hub_stack.push(Expansion {
@@ -1999,7 +2196,7 @@ impl AppState {
             .w_full()
             .flex_1()
             .min_h(px(160.0))
-            .rounded(px(8.0))
+            .rounded(px(RadiusScale::CHIP))
             .overflow_hidden()
             .track_focus(&self.hub_focus)
             .child(zoom_capture)
@@ -2026,6 +2223,7 @@ impl AppState {
                     return;
                 }
                 this.hub_key(key, cx);
+                if matches!(key, "escape" | "backspace") { cx.stop_propagation(); }
             }))
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                 if this.wheel_scroll_surface(ev.position).is_none() {
@@ -2190,29 +2388,18 @@ impl AppState {
             self.hub_canvas.viewport, self.hub_canvas.zoom.target,
             [self.hub_canvas.center[0].target, self.hub_canvas.center[1].target],
         );
-        self.projected_card_for(index, camera)
-    }
-
-    fn play_overview_target(&self) -> [f32; 4] {
-        let camera = forma_ui::Camera::new(
-            self.hub_canvas.viewport,
-            self.hub_canvas.zoom.target,
-            [
-                self.hub_canvas.center[0].target,
-                self.hub_canvas.center[1].target,
-            ],
+        // During a workspace change the visible layout is itself moving.
+        // Land on the final slot, never on a snapshot of that intermediate layout.
+        let layout = HubLayout::for_viewport_with(
+            camera.viewport, self.workspace_preset, &self.workspace_layout,
         );
-        self.projected_card_for(2, camera)
-    }
-
-    fn projected_card_for(&self, index: usize, camera: forma_ui::Camera) -> [f32; 4] {
-        let [x, y, w, h] = self.hub_layout(camera.viewport).cards[index];
+        let [x, y, w, h] = layout.cards[index];
         let [x, y] = camera.world_to_screen([x, y]);
         [x, y, w * camera.zoom, h * camera.zoom]
     }
 
-    fn projected_card(index: usize, camera: forma_ui::Camera) -> [f32; 4] {
-        let [x, y, w, h] = HubLayout::for_viewport(camera.viewport).cards[index];
+    fn projected_card_for(&self, index: usize, camera: forma_ui::Camera) -> [f32; 4] {
+        let [x, y, w, h] = self.hub_layout(camera.viewport).cards[index];
         let [x, y] = camera.world_to_screen([x, y]);
         [x, y, w * camera.zoom, h * camera.zoom]
     }
@@ -2224,6 +2411,9 @@ impl AppState {
         rect[1] += self.hub_in_off[i][1] * (1.0 - entrance);
         if let Some(handoff) = &self.hub_play_handoff {
             let t = handoff.value();
+            if handoff.full_page(i) {
+                return self.page_rect();
+            }
             if i == 2 {
                 return forma_ui::AnchoredRectMorph::new(handoff.play_rect, self.page_rect()).sample(t);
             }
@@ -2297,7 +2487,8 @@ impl AppState {
     fn render_canvas_home(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut cards = Vec::with_capacity(ENTITY_COUNT * 2);
         for index in canvas_draw_order(self.canvas_front_card()) {
-            let visible = self.entity_visible(index) || self.page_owner() == Some(index);
+            let visible = self.workspace_motion.opacity(index, self.entity_visible(index)) > 0.001
+                || self.page_owner() == Some(index);
             if !visible || self.entity_fade(index) <= 0.0 {
                 continue;
             }
@@ -2324,7 +2515,21 @@ impl AppState {
                 _ => unreachable!("known canvas card"),
             });
         }
+        if let Some(handoff) = &self.hub_play_handoff
+            && let Some(album) = &handoff.album
+            && let Some(layer) = album.layer(handoff.value())
+        {
+            cards.push(layer);
+        }
+        if self.hub_play_handoff.is_some() {
+            // Prevent click-through to the fading drawer's destructive actions.
+            cards.push(div().absolute().inset_0().occlude().into_any_element());
+        }
         cards
+    }
+
+    fn shared_album_art(&self) -> Option<&AlbumTransition> {
+        self.hub_play_handoff.as_ref()?.album.as_ref().filter(|a| a.artwork.is_some())
     }
 
     pub(crate) fn displayed_art_light(&self) -> [u32; 3] {
@@ -2332,7 +2537,10 @@ impl AppState {
     }
 
     fn canvas_card_opacity(&self, index: usize) -> f32 {
-        let opacity = self.hub_in[index].value().clamp(0.0, 1.0) * self.entity_fade(index);
+        let visibility = if self.page_owner() == Some(index) { 1.0 } else {
+            self.workspace_motion.opacity(index, self.entity_visible(index))
+        };
+        let opacity = visibility * self.hub_in[index].value().clamp(0.0, 1.0) * self.entity_fade(index);
         if index == SEARCH && !self.search_from_library {
             opacity * search_handoff_opacities(self.search_mix.value()).0
         } else {
@@ -2384,12 +2592,49 @@ impl AppState {
         {
             self.online_covers.get("now").cloned()
         } else {
-            self.selected.and_then(|i| self.cover_of(i))
+            self.selected.and_then(|i| self.cover_of(i)).or_else(|| {
+                let route = self.hub_play_handoff.as_ref().or(self.play_return.as_ref())?;
+                let album = route.album.as_ref()?;
+                if album.song == self.stage_song_id() { album.artwork.clone() } else { None }
+            })
         }
+    }
+
+    pub(crate) fn play_card_size(&self) -> (f32, f32) {
+        let [_, _, w, h] = self.visual_card_rect(2);
+        (w, h)
     }
 
     pub(crate) fn play_card_lyrics_mix(&self) -> f32 {
         self.lyrics_mix.value() * smooth_progress(self.card_page_progress(2), 0.35, 1.0)
+    }
+
+    fn player_face_button(
+        &self, expanded: bool, icon_only: bool, cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let to_lyrics = !expanded || !self.lyrics_view;
+        let (label, glyph) = if to_lyrics { ("歌词", IconKind::Lyrics) } else { ("封面", IconKind::Disc) };
+        let id = if expanded { "hub:player:face" } else { "hub:player:lyrics" };
+        let button = Button::new(id.into(), label).pill()
+            .variant(if expanded { ButtonVariant::Recessed } else { ButtonVariant::Ghost });
+        let button = if icon_only {
+            button.with_icon(IconSource::builtin(glyph), 14.).square(true)
+        } else {
+            button.leading_icon(IconSource::builtin(glyph), 13.)
+        };
+        button.on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.hub_focus.focus(window, cx);
+                this.show_player_face(to_lyrics, cx);
+            }))
+            .into_element(
+                if expanded && self.lyrics_view { self.stage_backdrop_mode.lyric_palette(self.palette()) }
+                else { self.palette() },
+                self.metrics(),
+            )
+            .aria_keyshortcuts("L")
+            .when(!expanded, |b| b.h(px(28.)).px(px(8.)).py_0().text_size(px(11.)))
+            .when(icon_only, |b| b.size(px(28.)).p_0())
     }
 
     fn render_play_entity(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -2422,7 +2667,9 @@ impl AppState {
                         crate::lyric_backdrop::StageBackdropMode::NebbiaCover
                             | crate::lyric_backdrop::StageBackdropMode::NebbiaNight
                     );
-                let background_opacity = if nebbia_writing {
+                let background_opacity = if self.stage_backdrop_mode.is_kinetic() {
+                    1.0
+                } else if nebbia_writing {
                     if self.hub_playback_exposes_desktop() { 0.94 } else { 1.0 }
                 } else if self.hub_playback_exposes_desktop() {
                     if self.theme_light { 0.52 } else { 0.60 }
@@ -2440,21 +2687,36 @@ impl AppState {
                 );
             }
         }
-        let acoustic_view = self.hub_acoustic_mode && page < 0.20;
-        let show_toggle = page < 0.20;
-        let body = if acoustic_view {
-            self.render_glass_acoustic_console(w, h, cx)
-        } else {
-            self.render_play_room(w, h, page, window, cx)
-        };
-        let toggle = show_toggle.then(|| self.render_acoustic_toggle_button(cx));
-        frame
-            .child(body)
-            .when_some(toggle, |frame, btn| frame.child(btn))
-            .into_any_element()
+        // Keep the toggle stationary while both faces move within the card.
+        // Page expansion also drives this transition in reverse.
+        let toggle = 1.0 - smooth_progress(page, 0.02, 0.22);
+        let mix = self.play_motion.acoustic.value() * (1.0 - smooth_progress(page, 0.0, 0.35));
+        let room = 1.0 - smooth_progress(mix, 0.0, 0.68);
+        let meters = smooth_progress(mix, 0.32, 1.0);
+        if room > 0.0 {
+            frame = frame.child(
+                div().absolute().inset_0().top(px(-10.0 * (1.0 - room))).opacity(room)
+                    .child(self.render_play_room(w, h, page, window, cx)),
+            );
+        }
+        if meters > 0.0 {
+            frame = frame.child(
+                div().absolute().left_0().top(px(12.0 * (1.0 - meters))).size_full().opacity(meters)
+                    .child(self.render_glass_acoustic_console(w, h, cx)),
+            );
+        }
+        if toggle > 0.0 {
+            frame = frame.child(div().absolute().inset_0().opacity(toggle)
+                .child(div().absolute().top(px(14.0))
+                    .when(self.hub_acoustic_mode, |d| d.right(px(80.0)))
+                    .when(!self.hub_acoustic_mode, |d| d.left(px(10.0)))
+                    .child(self.player_face_button(false, w < 245., cx)))
+                .child(self.render_acoustic_toggle_button(cx)));
+        }
+        frame.into_any_element()
     }
 
-    fn collection_artwork(
+    pub(crate) fn collection_artwork(
         cover: Option<std::sync::Arc<gpui::RenderImage>>,
         size: f32,
         palette: ControlPalette,
@@ -2485,6 +2747,17 @@ impl AppState {
                 .child(Icon::new(IconSource::builtin(IconKind::Disc), (side * 0.44).min(148.0), palette.text_muted)
                     .alpha(0.52).into_element()))
         })
+    }
+
+    fn reset_collection_filters(&mut self, cx: &mut Context<Self>) {
+        self.quality_filter = QualityFilter::All;
+        self.codec_filter = None;
+        self.rate_filter = None;
+        self.hub_album = None;
+        self.hub_detail_closing = false;
+        self.hub_shelf_scroll = gpui::ScrollHandle::new();
+        self.trigger_collection_reveal();
+        cx.notify();
     }
 
     fn render_collection_entity(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -2525,7 +2798,13 @@ impl AppState {
         let palette = self.palette();
         let detail = if self.hub_album.is_some() { self.pl_mix.value().clamp(0.0, 1.0) } else { 0.0 };
         let expanded_bar = page > 0.5;
-        let filter_bar_h = if expanded_bar { 76.0 * smooth_progress(page, 0.5, 0.92) } else { 0.0 };
+        let [_, _, page_w, page_h] = self.page_rect();
+        let layout = CollectionLayout::new(w, h, page_h, page, detail);
+        let expanded = CollectionLayout::new(page_w, page_h, page_h, 1.0, 0.0);
+        let opened = CollectionLayout::new(page_w, page_h, page_h, 1.0, 1.0);
+        let drawer_layout = DetailLayout::new(opened.shelf_width, opened.shelf_height);
+        let grid = expanded.page_grid();
+        let show_controls = expanded_bar && layout.controls > 0.01;
 
         struct ShelfTile {
             title: String,
@@ -2784,43 +3063,34 @@ impl AppState {
                 .collect(),
         };
 
-        let pad = (w * 0.06).clamp(10.0, 24.0);
-        let available = (w - 2.0 * pad).max(1.0);
+        let available = layout.shelf_width;
         let shelf_width = available;
-        let page_rect = self.page_rect();
-        let final_pad = (page_rect[2] * 0.06).clamp(10.0, 24.0);
-        let final_available = page_rect[2] - 2.0 * final_pad;
-        let wide_columns = (((final_available + 12.0) / 166.0).floor() as usize / 2 * 2).clamp(2, 6);
-        let heading_height = lerp(44.0, 54.0, page);
-        let shelf_height = (h - 2.65 * pad - heading_height - filter_bar_h).max(0.0);
+        let shelf_height = layout.shelf_height;
+        let wide_columns = grid.columns;
         // The compact end of the shelf morph uses the return pose. Recomputing
         // it from each intermediate frame made covers accelerate and drift.
         let (compact_w, compact_h) = if page > 0.0 {
             let (center, zoom) = self.page_return_pose();
             let camera = forma_ui::Camera::new(self.hub_canvas.viewport, zoom, center);
-            let [_, _, width, height] = Self::projected_card(1, camera);
+            let [_, _, width, height] = self.projected_card_for(1, camera);
             (width, height)
         } else {
             (w, h)
         };
-        let compact_pad = (compact_w * 0.06).clamp(10.0, 24.0);
-        let compact_tile = ((compact_w - 2.0 * compact_pad - 8.0) * 0.5)
-            .min(compact_h - 2.65 * compact_pad - 44.0 - 48.0).clamp(1.0, 228.0);
-        let wide_tile = ((final_available - (wide_columns - 1) as f32 * 12.0)
-            / wide_columns as f32).clamp(1.0, 228.0);
-        // Album meta (year + track count) only occupies space in the expanded
-        // shelf, so compact rows keep their original pitch.
+        let compact = CollectionLayout::new(compact_w, compact_h, page_h, 0.0, 0.0);
+        let compact_tile = ((compact.shelf_width - 8.0) * 0.5)
+            .min(compact.shelf_height - 48.0).clamp(1.0, 228.0);
         let meta_h = 16.0;
-        // Move into distinct columns before rows merge. Reversing the same
-        // progress makes rows separate before covers move back into two columns.
+        // Move sleeves apart before merging rows. Keep the same path on return.
         let (column_mix, row_mix) = if wide_columns == 2 { (page, page) } else {
             (smooth_progress(page, 0.05, 0.66), smooth_progress(page, 0.66, 1.0))
         };
-        let size = lerp(compact_tile, wide_tile, column_mix);
-        let row_pitch = size + lerp(54.0, 60.0 + meta_h, column_mix);
+        let list_mix = if grid.list { smooth_progress(page, 0.48, 0.92) } else { 0.0 };
+        let size = lerp(compact_tile, grid.cover, column_mix);
+        let row_pitch = lerp(compact_tile + 54.0, grid.row, column_mix);
         let tile_x = |i: usize| lerp(
             (i % 2) as f32 * (compact_tile + 8.0),
-            (i % wide_columns) as f32 * (wide_tile + 12.0),
+            (i % wide_columns) as f32 * grid.pitch,
             column_mix,
         );
         let tile_y = |i: usize| lerp((i / 2) as f32, (i / wide_columns) as f32, row_mix) * row_pitch;
@@ -2833,27 +3103,25 @@ impl AppState {
         } else {
             None
         };
-        let compact_view = (compact_h - 2.65 * compact_pad - 44.0).max(0.0);
-        let expanded_view = (page_rect[3] - 2.65 * final_pad - 54.0 - 76.0).max(0.0);
+        let compact_view = compact.shelf_height;
+        let expanded_view = expanded.shelf_height;
         let compact_content = limit.div_ceil(2) as f32 * (compact_tile + 54.0);
-        let expanded_content = limit.div_ceil(wide_columns) as f32 * (wide_tile + 60.0 + meta_h);
+        let expanded_content = limit.div_ceil(wide_columns) as f32 * grid.row;
         let compact_scroll = (-f32::from(self.hub_compact_shelf_scroll.offset().y))
             .clamp(0.0, (compact_content - compact_view).max(0.0));
         let expanded_scroll = (-f32::from(self.hub_shelf_scroll.offset().y))
             .clamp(0.0, (expanded_content - expanded_view).max(0.0));
         let rows = if limit == 0 { 40.0 } else { tile_y(limit - 1) + row_pitch };
-        let scroll_top = lerp(compact_scroll, expanded_scroll, page).min((rows - shelf_height).max(0.0));
+        // Hold the scroll origin while the drawer frees up the toolbar space.
+        let shelf_view = if detail > 0.0 { expanded_view } else { shelf_height };
+        let scroll_top = lerp(compact_scroll, expanded_scroll, page).min((rows - shelf_view).max(0.0));
         let visible_top = (scroll_top - row_pitch).max(0.0);
         let visible_bottom = scroll_top + shelf_height + row_pitch;
         let selected_rect = self.hub_album.filter(|&i| i < limit).map(|i| [
-            tile_x(i), tile_y(i) - scroll_top, size, size + 42.0 + meta_h * page,
+            tile_x(i), tile_y(i) - scroll_top, size, size + (42.0 + meta_h * page) * (1.0 - list_mix),
         ]);
-        let shelf_interactive = self.page_mix.is_settled()
-            && self.pl_mix.is_settled()
-            && self.hub_play_handoff.is_none()
-            && !self.hub_returning
-            && self.hub_canvas.zoom.is_settled(0.0005, 0.01)
-            && self.hub_canvas.center.iter().all(|axis| axis.is_settled(0.02, 0.5));
+        let shelf_interactive = detail < 0.04 && self.hub_play_handoff.is_none()
+            && !self.hub_returning;
 
         let mut visible_rank = 0usize;
         let stagger_active = expanded_bar && !self.collection_reveal.is_settled() && detail < 0.05;
@@ -2874,24 +3142,21 @@ impl AppState {
             } else {
                 (base_top, 1.0)
             };
+            // Fade a sleeve in as it scrolls into the compact shelf. A thin
+            // slice of the next cover would otherwise look like a stray border.
+            let exposed = shelf_height - (shelf_y - scroll_top);
+            let tile_opacity = tile_opacity * lerp(smooth_progress(exposed, 18., 50.), 1., page);
+            let shelf_interactive = shelf_interactive && tile_opacity > 0.05;
             visible_rank += 1;
             let cover = self.album_cover_of(&item.indices);
             let selected = self.hub_album == Some(i) && !self.hub_detail_closing;
             let title = item.title.as_str();
             let artwork_el: AnyElement = if item.is_favorites && cover.is_none() {
-                div()
-                    .w(px(size))
-                    .h(px(size))
-                    .rounded(px(10.0))
-                    .overflow_hidden()
-                    .bg(linear_gradient(
-                        140.0,
-                        linear_color_stop(rgb(0x9b2c3d), 0.0),
-                        linear_color_stop(rgb(0x4a1623), 1.0),
-                    ))
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                artwork_placeholder(size, linear_gradient(
+                    140.0,
+                    linear_color_stop(rgb(0x9b2c3d), 0.0),
+                    linear_color_stop(rgb(0x4a1623), 1.0),
+                ))
                     .child(
                         Icon::new(
                             IconSource::builtin(IconKind::HeartFilled),
@@ -2902,19 +3167,11 @@ impl AppState {
                     )
                     .into_any_element()
             } else if item.local_playlist_id.is_some() && cover.is_none() {
-                div()
-                    .w(px(size))
-                    .h(px(size))
-                    .rounded(px(10.0))
-                    .overflow_hidden()
-                    .bg(linear_gradient(
-                        145.0,
-                        linear_color_stop(rgb(0x2d4a43), 0.0),
-                        linear_color_stop(rgb(0x182926), 1.0),
-                    ))
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                artwork_placeholder(size, linear_gradient(
+                    145.0,
+                    linear_color_stop(rgb(0x2d4a43), 0.0),
+                    linear_color_stop(rgb(0x182926), 1.0),
+                ))
                     .child(
                         Icon::new(
                             IconSource::builtin(IconKind::Playlist),
@@ -2925,12 +3182,7 @@ impl AppState {
                     )
                     .into_any_element()
             } else if item.is_folder && cover.is_none() {
-                div()
-                    .w(px(size)).h(px(size)).rounded(px(10.0))
-                    .bg(rgba(palette.elevation().well_bg))
-                    .border_1()
-                    .border_color(rgba(palette.elevation().cap_border))
-                    .flex().items_center().justify_center()
+                artwork_placeholder(size, rgba(palette.elevation().well_bg))
                     .child(Icon::new(folder_icon(), (size * 0.30).clamp(18.0, 42.0), palette.text_muted).into_element())
                     .into_any_element()
             } else if let Some(sidx) = item.smart_idx {
@@ -2949,7 +3201,7 @@ impl AppState {
                                     .bottom(px(6.0))
                                     .px(px(6.0))
                                     .py(px(2.0))
-                                    .rounded(px(5.0))
+                                    .rounded(px(RadiusScale::CHIP))
                                     .bg(rgba(0x101318b8))
                                     .font_family("Consolas")
                                     .text_size(px(9.5))
@@ -2960,21 +3212,12 @@ impl AppState {
                         })
                         .into_any_element()
                 } else {
-                    div()
-                        .relative()
-                        .w(px(size))
-                        .h(px(size))
-                        .rounded(px(10.0))
-                        .overflow_hidden()
-                        .bg(linear_gradient(
-                            145.0,
-                            linear_color_stop(rgb(c_top), 0.0),
-                            linear_color_stop(rgb(c_bot), 1.0),
-                        ))
-                        .flex()
+                    artwork_placeholder(size, linear_gradient(
+                        145.0,
+                        linear_color_stop(rgb(c_top), 0.0),
+                        linear_color_stop(rgb(c_bot), 1.0),
+                    ))
                         .flex_col()
-                        .items_center()
-                        .justify_center()
                         .gap(px(4.0))
                         .child(
                             div()
@@ -2999,26 +3242,46 @@ impl AppState {
             } else {
                 Self::collection_artwork(cover, size, palette)
             };
-            let badge_el = item.badge.filter(|_| page > 0.55 && size >= 96.0).map(|tag| {
+            let badge_el = item.badge.filter(|_| page > 0.55 && !grid.list && size >= 96.0).map(|tag| {
                 let bg = if tag == "Hi-Res" { palette.accent } else { palette.card };
                 let fg = if tag == "Hi-Res" { 0xffffff } else { palette.text };
                 div()
                     .absolute().right(px(6.0)).top(px(6.0))
-                    .px(px(5.0)).py(px(2.0)).rounded(px(4.0))
+                    .px(px(5.0)).py(px(2.0)).rounded(px(RadiusScale::CHIP))
                     .bg(rgb(bg)).text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(fg)).opacity(smooth_progress(page, 0.55, 0.9))
                     .child(tag)
             });
+            let list = list_mix > 0.5;
+            let tile_width = if list { grid.pitch - 12.0 } else { size };
+            let captions = div().flex().flex_col().min_w_0().gap(px(if list { 2.0 } else { 4.0 }))
+                .when(list, |d| d.flex_1())
+                .when(!list, |d| d.w_full())
+                .opacity(if list { 2.0 * list_mix - 1.0 } else { 1.0 - 2.0 * list_mix })
+                .child(div().w_full().truncate().text_size(px(if list { 14.0 } else { (size * 0.11).clamp(10.0, 14.0) }))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(if selected { palette.accent } else { palette.text })).child(title.to_owned()))
+                .child(div().w_full().truncate().text_size(px(11.0))
+                    .opacity(if list { 1.0 } else { ((size - 68.0) / 24.0).clamp(0.0, 1.0) })
+                    .text_color(rgb(palette.text_muted)).child(item.sub.clone()))
+                .child(div().w_full().overflow_hidden().truncate()
+                    .h(px(meta_h * page)).opacity(page)
+                    .text_size(px(10.5)).text_color(rgb(palette.text_muted))
+                    .child(item.meta.clone()));
             shelf = shelf.child(
                 div().id(ElementId::Name(format!("hub:album:{i}").into()))
-                    .absolute().left(px(left)).top(px(top)).w(px(size)).min_w_0().flex_none().flex().flex_col().gap(px(4.0))
+                    .absolute().left(px(left)).top(px(top)).w(px(tile_width)).min_w_0().flex_none().flex()
+                    .when(list, |d| d.items_center().gap(px(12.0)))
+                    .when(!list, |d| d.flex_col().gap(px(4.0)))
                     .opacity(tile_opacity)
                     .rounded(px(RadiusScale::TILE))
                     .when(shelf_interactive, |tile| tile.role(gpui::Role::Button)
                         .aria_label(title.to_owned()).tab_index(0).cursor_pointer()
                         .hover(move |s| s.bg(rgba(palette.elevation().well_hover))))
-                    .when(shelf_interactive, |tile| tile.on_click(cx.listener(move |this, _, _, cx| {
+                    .when(shelf_interactive, |tile| tile.on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
+                        // The selected tile leaves the focus tree during expansion.
+                        this.hub_focus.focus(window, cx);
                         if this.hub_album == Some(i) && !this.hub_detail_closing {
                             this.close_collection_detail(cx);
                             return;
@@ -3032,17 +3295,8 @@ impl AppState {
                         this.open_canvas_page(1, cx);
                         cx.notify();
                     })))
-                    .child(div().relative().w(px(size)).h(px(size)).child(artwork_el).children(badge_el))
-                    .child(div().w_full().truncate().text_size(px((size * 0.11).clamp(10.0, 14.0)))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(if selected { palette.accent } else { palette.text })).child(title.to_owned()))
-                    .child(div().w_full().truncate().text_size(px(11.0))
-                        .opacity(((size - 68.0) / 24.0).clamp(0.0, 1.0))
-                        .text_color(rgb(palette.text_muted)).child(item.sub.clone()))
-                    .child(div().w_full().overflow_hidden().truncate()
-                        .h(px(meta_h * page)).opacity(page)
-                        .text_size(px(10.5)).text_color(rgb(palette.text_muted))
-                        .child(item.meta.clone())),
+                    .child(div().relative().size(px(size)).flex_none().child(artwork_el).children(badge_el))
+                    .child(captions),
             );
         }
         shelf = shelf.h(px(rows));
@@ -3055,12 +3309,7 @@ impl AppState {
                         .pill()
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
-                            this.quality_filter = QualityFilter::All;
-                            this.codec_filter = None;
-                            this.rate_filter = None;
-                            this.hub_album = None;
-                            this.trigger_collection_reveal();
-                            cx.notify();
+                            this.reset_collection_filters(cx);
                         }))
                         .into_element(palette, self.metrics()),
                 );
@@ -3125,6 +3374,7 @@ impl AppState {
             } else {
                 uniform_list("hub:album:tracks", detail_indices.len(),
                     cx.processor(move |this, visible: Range<usize>, _, cx| {
+                        let album_art = this.album_cover_of(&detail_indices);
                         visible.filter_map(|row| {
                             let index = *detail_indices.get(row)?;
                             Some(this.canvas_local_track_row(
@@ -3132,6 +3382,8 @@ impl AppState {
                                 index,
                                 disc_count,
                                 show_album_subtitle,
+                                album_art.clone(),
+                                drawer_layout.tracks_width,
                                 playlist_ctx.as_ref().map(|(id, len)| (id.as_str(), *len)),
                                 cx,
                             ))
@@ -3142,6 +3394,14 @@ impl AppState {
                     .flex_1().min_h_0().w_full().into_any_element()
             };
             let metrics = self.metrics();
+            let action = |id: &'static str, label: &'static str, icon, size, min_width| {
+                let button = Button::new(id.into(), label);
+                if drawer_layout.actions_width < min_width {
+                    button.with_icon(IconSource::builtin(icon), 15.0).square(true)
+                } else {
+                    button.leading_icon(IconSource::builtin(icon), size)
+                }
+            };
             let mut extra_actions: Vec<AnyElement> = if item.indices.is_empty() {
                 Vec::new()
             } else {
@@ -3149,8 +3409,7 @@ impl AppState {
                 let shuf_idx = item.indices.clone();
                 let queue_idx = item.indices.clone();
                 vec![
-                    Button::new("hub:detail:play-all".into(), "播放全部")
-                        .leading_icon(IconSource::builtin(IconKind::Play), 13.0)
+                    action("hub:detail:play-all", "播放全部", IconKind::Play, 13.0, 0.0)
                         .variant(ButtonVariant::Primary)
                         .pill()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -3159,8 +3418,7 @@ impl AppState {
                         }))
                         .into_element(palette, metrics)
                         .into_any_element(),
-                    Button::new("hub:detail:shuffle".into(), "随机")
-                        .leading_icon(IconSource::builtin(IconKind::Shuffle), 13.5)
+                    action("hub:detail:shuffle", "随机", IconKind::Shuffle, 13.5, 370.0)
                         .variant(ButtonVariant::Secondary)
                         .pill()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -3169,8 +3427,7 @@ impl AppState {
                         }))
                         .into_element(palette, metrics)
                         .into_any_element(),
-                    Button::new("hub:detail:queue-all".into(), "全部排队")
-                        .leading_icon(IconSource::builtin(IconKind::Queue), 13.5)
+                    action("hub:detail:queue-all", "全部排队", IconKind::Queue, 13.5, 475.0)
                         .variant(ButtonVariant::Ghost)
                         .pill()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -3187,8 +3444,7 @@ impl AppState {
                 let del_idx = item.indices.clone();
                 let del_title = item.title.clone();
                 extra_actions.push(
-                    Button::new("hub:detail:edit-tags".into(), "编辑专辑标签")
-                        .leading_icon(IconSource::builtin(IconKind::Tag), 13.0)
+                    action("hub:detail:edit-tags", "编辑专辑标签", IconKind::Tag, 13.0, 650.0)
                         .variant(ButtonVariant::Secondary)
                         .pill()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -3199,8 +3455,7 @@ impl AppState {
                         .into_any_element(),
                 );
                 extra_actions.push(
-                    Button::new("hub:detail:scan-rg".into(), "扫描响度")
-                        .leading_icon(IconSource::builtin(IconKind::WaveScan), 13.0)
+                    action("hub:detail:scan-rg", "扫描响度", IconKind::WaveScan, 13.0, 650.0)
                         .variant(ButtonVariant::Ghost)
                         .pill()
                         .disabled(self.library_mgr.loudness_job.is_some())
@@ -3212,8 +3467,7 @@ impl AppState {
                         .into_any_element(),
                 );
                 extra_actions.push(
-                    Button::new("hub:detail:delete-album".into(), "删除专辑")
-                        .leading_icon(IconSource::builtin(IconKind::Trash), 13.0)
+                    action("hub:detail:delete-album", "删除专辑", IconKind::Trash, 13.0, 650.0)
                         .variant(ButtonVariant::Ghost)
                         .pill()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -3233,8 +3487,7 @@ impl AppState {
                 let export_id = pl_id.clone();
                 let delete_id = pl_id;
                 extra_actions.push(
-                    Button::new("hub:detail:pl-rename".into(), "重命名")
-                        .leading_icon(IconSource::builtin(IconKind::Tag), 12.5)
+                    action("hub:detail:pl-rename", "重命名", IconKind::Tag, 12.5, 650.0)
                         .variant(ButtonVariant::Secondary)
                         .pill()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -3245,8 +3498,7 @@ impl AppState {
                         .into_any_element(),
                 );
                 extra_actions.push(
-                    Button::new("hub:detail:pl-export".into(), "导出 M3U8")
-                        .leading_icon(IconSource::builtin(IconKind::External), 12.5)
+                    action("hub:detail:pl-export", "导出 M3U8", IconKind::External, 12.5, 650.0)
                         .variant(ButtonVariant::Ghost)
                         .pill()
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -3257,8 +3509,7 @@ impl AppState {
                         .into_any_element(),
                 );
                 extra_actions.push(
-                    Button::new("hub:detail:pl-delete".into(), "删除歌单")
-                        .leading_icon(IconSource::builtin(IconKind::Trash), 12.5)
+                    action("hub:detail:pl-delete", "删除歌单", IconKind::Trash, 12.5, 650.0)
                         .variant(ButtonVariant::Ghost)
                         .pill()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -3270,21 +3521,31 @@ impl AppState {
                 );
             }
             let subtitle = format!("{} · {}", item.sub, item.meta);
-            let drawer = self.canvas_detail(&item.title, &subtitle, rows, extra_actions, cx);
+            let drawer = self.canvas_detail(
+                &item.title, &subtitle, rows, extra_actions,
+                drawer_layout.stacked.then_some(drawer_layout.cover), cx,
+            );
             if let Some(origin) = selected_rect {
                 let [x,y,w,h] = forma_ui::AnchoredRectMorph::new(origin, [0.0,0.0,available,shelf_height]).sample(detail);
                 let cover = self.album_cover_of(&item.indices);
-                let final_side = (available * 0.28).min(shelf_height * 0.55).min(280.0);
-                let side = lerp(origin[2], final_side, detail);
-                let inset = lerp(0.0, 12.0, detail);
+                let side = lerp(origin[2], drawer_layout.cover, detail);
+                let inset = drawer_layout.inset * detail;
+                let left = if drawer_layout.stacked { 0.0 } else { side + inset * 2.0 };
                 body = body.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
-                    .overflow_hidden().rounded(px(8.0))
-                    .bg(color_alpha(palette.card, (255.0 * detail) as u32))
+                    .overflow_hidden()
+                    .child(continuous_background(
+                        lerp(cover_corner_radius(origin[2]), RadiusScale::SHEET, detail),
+                        color_alpha(palette.card, (255.0 * detail) as u32),
+                    ))
                     .child(div().absolute().left(px(inset)).top(px(inset))
-                        .child(Self::collection_artwork(cover, side, palette)))
-                    .child(div().absolute().left(px(side + inset * 2.0)).top_0()
-                        .w(px((available - final_side - 24.0).max(1.0))).h(px(shelf_height))
-                        .opacity(smooth_progress(detail, 0.12, 0.8)).child(drawer)));
+                        .child(if let Some(transfer) = self.shared_album_art() {
+                            transfer.album_slot(side).into_any_element()
+                        } else {
+                            Self::collection_artwork(cover, side, palette)
+                        }))
+                    .child(div().absolute().left(px(left)).top_0()
+                        .w(px((available - left).max(1.0))).h(px(shelf_height))
+                        .opacity(smooth_progress(detail, 0.26, 0.9)).child(drawer)));
             }
         }
         let metrics = self.metrics();
@@ -3295,7 +3556,10 @@ impl AppState {
             CollectionView::LocalPlaylists => 3,
             CollectionView::SmartPlaylists => 4,
         };
-        let view_tabs = expanded_bar.then(|| {
+        let local_actions = active_view == CollectionView::LocalPlaylists;
+        let compact_tabs = expanded.shelf_width < 660.0 || (local_actions && expanded.shelf_width < 805.0);
+        let tab_width = if compact_tabs { 358.0 } else { 464.0 };
+        let view_tabs = show_controls.then(|| {
             let focus = self.focus.get("hub:collection:views", cx);
             Tabs::<Self>::new(
                 ElementId::Name("hub:collection:views".into()),
@@ -3327,44 +3591,26 @@ impl AppState {
                 },
             )
             .variant(TabsVariant::Segmented)
-            .leading(vec![
+            .leading(if compact_tabs { Vec::new() } else { vec![
                 Some(TabLeading::Icon(IconSource::builtin(IconKind::Disc))),
                 Some(TabLeading::Icon(IconSource::builtin(IconKind::Artist))),
                 Some(TabLeading::Icon(IconSource::builtin(IconKind::Folder))),
                 Some(TabLeading::Icon(IconSource::builtin(IconKind::Playlist))),
                 Some(TabLeading::Icon(IconSource::builtin(IconKind::Sparkles))),
-            ])
+            ] })
             .reduced_motion(self.reduced)
             .into_element(palette, metrics, cx)
+            .w(px(tab_width)).flex_none()
         });
-        let filter_row = expanded_bar.then(|| {
+        let filter_row = show_controls.then(|| {
             let elev = palette.elevation();
             let chip_view = |id: String, label: &str, selected: bool, focus: gpui::FocusHandle| {
-                div()
-                    .id(ElementId::Name(id.into()))
-                    .role(gpui::Role::CheckBox)
-                    .aria_label(label.to_owned())
-                    .tab_index(0)
-                    .track_focus(&focus)
-                    .cursor_pointer()
-                    .h(px(27.0))
-                    .px(px(10.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(RadiusScale::CHIP))
-                    .bg(rgba(if selected { elev.cap_bg } else { elev.well_bg }))
-                    .border_1()
-                    .border_color(rgba(if selected { elev.cap_border } else { elev.hairline }))
-                    .text_size(px(11.5))
-                    .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                    .text_color(rgb(if selected { palette.text } else { palette.glass_text_muted() }))
-                    .hover(move |s| s.bg(rgba(if selected { elev.cap_hover } else { elev.well_hover })))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(label.to_owned())
+                collection_filter_chip(id, label, selected, compact_tabs, palette).track_focus(&focus)
             };
             let v_sep = || div().h(px(14.0)).w(px(1.0)).mx(px(2.0)).bg(rgba(elev.hairline));
 
-            let mut chips = div().flex().items_center().gap(px(4.0)).overflow_hidden();
+            let mut chips = div().id("hub:library:filters")
+                .w_full().flex().items_center().gap(px(4.0)).overflow_x_scroll();
             for (q, label) in [
                 (QualityFilter::All, "全部"),
                 (QualityFilter::HiRes, "Hi-Res"),
@@ -3441,7 +3687,20 @@ impl AppState {
                     );
                 }
             }
-            chips
+            // Keep reset reachable beside the scrollable filters, including
+            // when the playlist actions consume the entire row above.
+            div().w_full().flex().items_center().gap(px(6.)).child(chips.min_w_0())
+                .when(has_filters, |row| {
+                    row.child(Button::new("hub:filter:clear".into(), "清除筛选")
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.reset_collection_filters(cx);
+                        }))
+                        .into_element(palette, metrics)
+                        .flex_none().h(px(FILTER_HEIGHT)).rounded(px(FILTER_RADIUS))
+                        .py_0().px(px(9.)).text_size(px(11.5)))
+                })
         });
 
         let heading_desc = match active_view {
@@ -3471,13 +3730,22 @@ impl AppState {
         div()
             .w(px(w))
             .h(px(h))
-            .p(px(pad))
+            .px(px(layout.pad_x))
+            .py(px(layout.pad_y))
             .flex()
             .flex_col()
-            .gap(px(pad * 0.65))
-            .child(
-                div().flex().items_center().justify_between().h(px(heading_height)).flex_none().overflow_hidden()
-                    .child(self.canvas_heading(IconKind::Disc, "音乐收藏", heading_desc, w, page))
+            .when(layout.heading > 0.01, |card| card.child(
+                div().flex().items_center().justify_between().h(px(layout.heading)).flex_none().overflow_hidden()
+                    .mb(px(layout.heading_gap)).opacity(layout.heading_opacity)
+                    .child(if layout.compact_heading {
+                        div().flex().items_center().gap(px(8.0))
+                            .child(Icon::builtin(IconKind::Disc, 17.0, palette.text).into_element())
+                            .child(div().text_size(px(19.0)).font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(palette.text)).child("音乐收藏"))
+                            .child(div().text_size(px(11.0)).text_color(rgb(palette.text_muted)).child(heading_desc))
+                    } else {
+                        self.canvas_heading(IconKind::Disc, "音乐收藏", heading_desc, w, page)
+                    })
                     .when(page > 0.5, |header| header.child(
                         div()
                             .opacity(smooth_progress(page, 0.5, 0.92))
@@ -3501,12 +3769,12 @@ impl AppState {
                             )
                             .child(self.library_search_trigger(cx)),
                     )),
-            )
-            .when(expanded_bar, |card| {
+            ))
+            .when(show_controls, |card| {
                 let total_filtered_tracks: usize = items.iter().map(|it| it.indices.len()).sum();
                 card.child(
-                    div().h(px(filter_bar_h)).flex_none().overflow_hidden()
-                        .opacity(smooth_progress(page, 0.55, 0.92))
+                    div().h(px(layout.controls)).mb(px(layout.controls_gap)).flex_none().overflow_hidden()
+                        .opacity(layout.controls_opacity)
                         .flex().flex_col().gap(px(6.0))
                         .child(
                             div().flex().items_center().justify_between().gap(px(8.0))
@@ -3515,7 +3783,7 @@ impl AppState {
                                     div().flex().items_center().gap(px(6.0))
                                         .when(active_view == CollectionView::LocalPlaylists, |row| {
                                             row.child(
-                                                Button::new("hub:pl:new".into(), "新建歌单")
+                                                Button::new("hub:pl:new".into(), if compact_tabs { "新建" } else { "新建歌单" })
                                                     .leading_icon(IconSource::builtin(IconKind::Plus), 12.0)
                                                     .variant(ButtonVariant::Primary)
                                                     .pill()
@@ -3526,7 +3794,7 @@ impl AppState {
                                                     .into_element(palette, metrics),
                                             )
                                             .child(
-                                                Button::new("hub:pl:import".into(), "导入 M3U8")
+                                                Button::new("hub:pl:import".into(), if compact_tabs { "导入" } else { "导入 M3U8" })
                                                     .leading_icon(IconSource::builtin(IconKind::Download), 12.5)
                                                     .variant(ButtonVariant::Secondary)
                                                     .pill()
@@ -3537,26 +3805,9 @@ impl AppState {
                                                     .into_element(palette, metrics),
                                             )
                                         })
-                                        .child(
-                                            div().text_size(px(11.0)).text_color(rgb(palette.text_muted))
-                                                .child(format!("共 {} 项 · {} 首", items.len(), total_filtered_tracks)),
-                                        )
-                                        .when(has_filters, |row| {
-                                            row.child(
-                                                Button::new("hub:filter:clear".into(), "清除")
-                                                    .variant(ButtonVariant::Ghost).pill()
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        this.quality_filter = QualityFilter::All;
-                                                        this.codec_filter = None;
-                                                        this.rate_filter = None;
-                                                        this.hub_album = None;
-                                                        this.hub_detail_closing = false;
-                                                        this.trigger_collection_reveal();
-                                                        cx.notify();
-                                                    }))
-                                                    .into_element(palette, metrics),
-                                            )
+                                        .when(expanded.shelf_width > tab_width + if local_actions { 408.0 } else { 184.0 }, |row| {
+                                            row.child(div().text_size(px(11.0)).text_color(rgb(palette.text_muted))
+                                                .child(format!("共 {} 项 · {} 首", items.len(), total_filtered_tracks)))
                                         }),
                                 ),
                         )
@@ -3594,7 +3845,7 @@ impl AppState {
         };
         div().id(ElementId::Name(format!("hub:canvas:track:{index}").into()))
             .flex().items_center().w_full().h(px(TRACK_ROW_HEIGHT)).gap(px(10.0)).px(px(8.0))
-            .rounded(px(5.0)).cursor_pointer().hover(move |s| s.bg(rgb(palette.card_hover)))
+            .rounded(px(RadiusScale::CONTROL)).cursor_pointer().hover(move |s| s.bg(rgb(palette.card_hover)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 match &action {
@@ -3644,6 +3895,8 @@ impl AppState {
         track_index: usize,
         disc_count: usize,
         show_album: bool,
+        album_art: Option<std::sync::Arc<gpui::RenderImage>>,
+        tracks_width: f32,
         playlist_ctx: Option<(&str, usize)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -3665,6 +3918,8 @@ impl AppState {
             track.artist.clone()
         };
         let spec_txt = track_spec_tag(track);
+        let tight = tracks_width < if playlist_ctx.is_some() { 720.0 } else { 575.0 };
+        let sub_txt = if tight { format!("{sub_txt} · {spec_txt}") } else { sub_txt };
         let hires = track.is_hires();
         let dur_txt = clock(track.duration);
         let q_track = QueueTrack::Local(track.path.clone(), track.cue_start);
@@ -3676,15 +3931,27 @@ impl AppState {
             .items_center()
             .w_full()
             .h(px(46.0))
-            .gap(px(8.0))
+            .gap(px(if tight { 3.0 } else { 8.0 }))
             .px(px(8.0))
-            .rounded(px(7.0))
+            .rounded(px(RadiusScale::CONTROL))
             .cursor_pointer()
             .when(is_playing, |r| r.bg(color_alpha(palette.accent, 0x1a)))
             .hover(move |s| s.bg(rgb(palette.card_hover)))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.play_index(track_index, cx);
+                if this.hub_play_handoff.is_none() {
+                    // The album's focusable children leave the tree during the handoff.
+                    this.hub_focus.focus(window, cx);
+                    this.play_index(track_index, cx);
+                    // The selected file may be cold even though the sleeve in
+                    // the drawer is already decoded (e.g. track 12 of an album).
+                    if !this.lyrics_view && !this.reduced
+                        && let Some(transfer) = this.hub_play_handoff.as_mut().and_then(|h| h.album.as_mut())
+                        && let Some(art) = &album_art
+                    {
+                        transfer.artwork = Some(art.clone());
+                    }
+                }
             }))
             .child(
                 div()
@@ -3729,12 +3996,12 @@ impl AppState {
                             .child(sub_txt),
                     ),
             )
-            .child(
+            .when(!tight, |row| row.child(
                 div()
                     .flex_none()
                     .px(px(6.0))
                     .py(px(2.0))
-                    .rounded(px(5.0))
+                    .rounded(px(RadiusScale::CHIP))
                     .bg(if hires {
                         color_alpha(palette.accent, 0x22)
                     } else {
@@ -3744,7 +4011,7 @@ impl AppState {
                     .text_size(px(9.5))
                     .text_color(rgb(if hires { palette.accent } else { palette.text_muted }))
                     .child(spec_txt),
-            )
+            ))
             .child(
                 div()
                     .flex_none()
@@ -3780,6 +4047,7 @@ impl AppState {
                     this.toggle_local_favorite(track_index, cx);
                 }))
                 .into_element(palette, metrics)
+                .when(tight, |btn| btn.size(px(30.0)))
                 .flex_none(),
             )
             .child(
@@ -3796,6 +4064,7 @@ impl AppState {
                     this.open_playlist_picker(track_index, cx);
                 }))
                 .into_element(palette, metrics)
+                .when(tight, |btn| btn.size(px(30.0)))
                 .flex_none(),
             )
             .child(
@@ -3812,6 +4081,7 @@ impl AppState {
                     this.open_tag_editor_for_track(track_index, cx);
                 }))
                 .into_element(palette, metrics)
+                .when(tight, |btn| btn.size(px(30.0)))
                 .flex_none(),
             )
             .child(
@@ -3828,6 +4098,7 @@ impl AppState {
                     this.request_delete_tracks(vec![track_index], "删除本地曲目", cx);
                 }))
                 .into_element(palette, metrics)
+                .when(tight, |btn| btn.size(px(30.0)))
                 .flex_none(),
             )
             .when_some(playlist_reorder, |el, (pl_id, total_len)| {
@@ -3848,6 +4119,7 @@ impl AppState {
                             }
                         }))
                         .into_element(palette, metrics)
+                        .when(tight, |btn| btn.size(px(30.0)))
                         .flex_none(),
                 )
                 .child(
@@ -3864,6 +4136,7 @@ impl AppState {
                             }
                         }))
                         .into_element(palette, metrics)
+                        .when(tight, |btn| btn.size(px(30.0)))
                         .flex_none(),
                 )
                 .child(
@@ -3877,6 +4150,7 @@ impl AppState {
                             this.remove_track_from_playlist_at(&rem_id, row, cx);
                         }))
                         .into_element(palette, metrics)
+                        .when(tight, |btn| btn.size(px(30.0)))
                         .flex_none(),
                 )
             })
@@ -3903,17 +4177,20 @@ impl AppState {
         subtitle: &str,
         rows: AnyElement,
         extra_actions: Vec<AnyElement>,
+        header_cover: Option<f32>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = self.palette();
         let focus = self.focus.get("hub:detail:back", cx);
-        let back_btn = Button::new("hub:detail:back".into(), "收起")
+        let stacked = header_cover.is_some();
+        let back_btn = Button::new("hub:detail:back".into(), if stacked { "返回曲库" } else { "收起" })
             .leading_icon(IconSource::builtin(IconKind::ChevronLeft), 13.0)
             .variant(ButtonVariant::Ghost)
             .pill()
             .focus(&focus)
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
+                this.hub_focus.focus(window, cx);
                 this.close_collection_detail(cx);
             }))
             .into_element(palette, self.metrics());
@@ -3936,16 +4213,22 @@ impl AppState {
             actions_bar = actions_bar.child(act);
         }
 
-        div().size_full().flex().flex_col().gap(px(10.0)).p(px(14.0))
-            .rounded(px(8.0)).bg(rgb(palette.card))
-            .child(div().flex().items_start().justify_between().gap(px(8.0))
-                .child(div().min_w_0().flex_1().flex().flex_col().gap(px(4.0))
-                    .child(div().text_size(px(20.0)).truncate().font_weight(FontWeight::SEMIBOLD)
+        let header = div().w_full().flex_none().flex().flex_col()
+            .gap(px(if stacked { 6.0 } else { 10.0 }))
+            .when_some(header_cover, |head, side| head.h(px(side)).pl(px(side + 12.0)))
+            .child(div().flex().items_center().justify_between().gap(px(8.0))
+                .child(div().min_w_0().flex_1().flex().flex_col().gap(px(2.0))
+                    .child(div().text_size(px(if stacked { 17.0 } else { 20.0 }))
+                        .line_height(px(if stacked { 22.0 } else { 26.0 }))
+                        .truncate().font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(palette.text)).child(title.to_owned()))
-                    .child(div().text_size(px(11.0)).truncate().text_color(rgb(palette.text_muted))
-                        .child(subtitle.to_owned())))
+                    .child(div().text_size(px(11.0)).line_height(px(15.0)).truncate()
+                        .text_color(rgb(palette.text_muted)).child(subtitle.to_owned())))
                 .child(back_btn))
-            .when(has_actions, |panel| panel.child(actions_bar))
+            .when(has_actions, |panel| panel.child(actions_bar));
+        div().size_full().flex().flex_col().gap(px(if stacked { 8.0 } else { 10.0 }))
+            .p(px(if stacked { 10.0 } else { 14.0 }))
+            .child(header)
             .child(rows)
             .into_any_element()
     }
@@ -3962,10 +4245,7 @@ impl AppState {
         let artwork = lerp((w * 0.16).clamp(22.0, lerp(23.0, 52.0, preview_density)), 54.0, progress);
         let row_gap = lerp(3.0, 6.0, preview_density);
         let show_counts = h >= 111.0;
-        let list_interactive = self.page_mix.is_settled()
-            && self.pl_mix.is_settled()
-            && self.hub_play_handoff.is_none()
-            && !self.hub_returning;
+        let list_interactive = self.hub_play_handoff.is_none() && !self.hub_returning;
         let mut lists = div().flex().flex_col().gap(px(row_gap));
         if let Some(home) = self.online_home.as_ref().filter(|home| !home.lists.is_empty()) {
             for (i, list) in home.lists.iter().enumerate() {
@@ -3975,12 +4255,13 @@ impl AppState {
                 lists = lists.child(
                     div().id(ElementId::Name(format!("hub:recommendation:{i}").into()))
                         .flex().items_center().gap(px(9.0)).min_w_0().cursor_pointer()
-                        .rounded(px(7.0))
+                        .rounded(px(RadiusScale::CONTROL))
                         .when(self.hub_playlist == Some(i) && !self.hub_detail_closing, |row| row.bg(rgb(palette.card)))
                         .when(list_interactive, |row| row.hover(move |style| style.bg(rgb(palette.card_hover))))
                         .when(list_interactive, |row| {
-                            row.on_click(cx.listener(move |this, _, _, cx| {
+                            row.on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
+                                this.hub_focus.focus(window, cx);
                                 this.select_recommendation(i, cx);
                             }))
                         })
@@ -4075,9 +4356,10 @@ impl AppState {
                         .into_any_element(),
                 ]
             };
-            let drawer = self.canvas_detail(&title, &format!("{} 首", self.online_songs.len()), rows, online_actions, cx);
+            let drawer = self.canvas_detail(&title, &format!("{} 首", self.online_songs.len()), rows, online_actions, None, cx);
             body = body.child(div().w(px(side * detail)).overflow_hidden().opacity(detail)
-                .child(div().relative().w(px(side)).h_full().rounded(px(8.0)).bg(rgb(palette.card)).overflow_hidden()
+                .child(div().relative().w(px(side)).h_full().overflow_hidden()
+                    .child(continuous_background(RadiusScale::SHEET, rgb(palette.card)))
                     .when_some(outgoing, |frame, content| frame.child(
                         div().absolute().inset_0().p(px(14.0)).opacity(1.0 - mix)
                             .text_color(rgb(palette.text)).child(content),
@@ -4237,7 +4519,7 @@ impl AppState {
                 .gap(px(8.0))
                 .h(px(row_height))
                 .px(px(6.0))
-                .rounded(px(4.0))
+                .rounded(px(RadiusScale::CONTROL))
                 .opacity(row_op)
                 .cursor_pointer()
                 .hover(move |style| style.bg(rgb(palette.card_hover)))
@@ -4440,14 +4722,7 @@ impl AppState {
                     self.selected.and_then(|t| self.cover_of(t))
                 };
                 if let Some(img) = thumb_img {
-                    foot = foot.child(
-                        div()
-                            .w(px(thumb))
-                            .h(px(thumb))
-                            .flex_none()
-                            .rounded(px(6.0 * s))
-                            .child(Image::new(img, thumb, thumb).with_corner_radius(6.0).into_element()),
-                    );
+                    foot = foot.child(Self::collection_artwork(Some(img), thumb, palette));
                 }
                 let dur = self.transport_duration();
                 let ratio = if dur > 0.0 { (self.snap.position / dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
@@ -4560,14 +4835,7 @@ impl AppState {
                     self.selected.and_then(|t| self.cover_of(t))
                 };
                 if let Some(img) = thumb_img {
-                    foot = foot.child(
-                        div()
-                            .w(px(thumb))
-                            .h(px(thumb))
-                            .flex_none()
-                            .rounded(px(6.0 * s))
-                            .child(Image::new(img, thumb, thumb).with_corner_radius(6.0).into_element()),
-                    );
+                    foot = foot.child(Self::collection_artwork(Some(img), thumb, palette));
                 }
                 let dur = self.transport_duration();
                 let ratio = if dur > 0.0 { (self.snap.position / dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
@@ -4675,11 +4943,10 @@ impl AppState {
             .top(px(icon[1]))
             .w(px(icon[2]))
             .h(px(icon[3]))
-            .rounded(px(CARD_RADIUS))
+            .rounded(px(RadiusScale::TILE))
             .overflow_hidden()
             .opacity(dim)
             .child(GlassSheet::new("hub:room:identity:material".into(), GlassTier::Card)
-                .radius(CARD_RADIUS)
                 .material(SurfaceMaterial::CeramicMatte)
                 .background(palette))
             .child(if top || e.entity.is_none() {
@@ -4702,13 +4969,12 @@ impl AppState {
             .top(px(panel[1]))
             .w(px(panel_w))
             .h(px(panel_h))
-            .rounded(px(8.0))
+            .rounded(px(RadiusScale::SHEET))
             .overflow_hidden()
             .opacity((0.35 + 0.65 * prog) * dim)
             .flex()
             .flex_col()
             .child(GlassSheet::new("hub:room:material".into(), GlassTier::Sheet)
-                .radius(8.0)
                 .material(SurfaceMaterial::CeramicMatte)
                 .background(palette))
             .child(
@@ -5023,23 +5289,8 @@ impl AppState {
         };
         let size = 96.0;
         let img: AnyElement = match cover {
-            Some(img) => div()
-                .w(px(size))
-                .h(px(size))
-                .flex_none()
-                .rounded(px(8.0))
-                .overflow_hidden()
-                .child(Image::new(img, size, size).with_corner_radius(6.0).into_element())
-                .into_any_element(),
-            None => div()
-                .w(px(size))
-                .h(px(size))
-                .flex_none()
-                .rounded(px(8.0))
-                .bg(rgba(0x1a1d2210))
-                .flex()
-                .items_center()
-                .justify_center()
+            Some(img) => Self::collection_artwork(Some(img), size, *palette),
+            None => artwork_placeholder(size, rgba(0x1a1d2210))
                 .text_size(px(24.0))
                 .text_color(rgb(palette.text_muted))
                 .child(title.chars().next().unwrap_or('♪').to_string())
@@ -5161,22 +5412,8 @@ impl AppState {
                     let i = ci * cols + j;
                     let cover = self.online_covers.get(&l.cover_key).cloned();
                     let img: AnyElement = match cover {
-                        Some(img) => div()
-                            .w(px(tw))
-                            .h(px(tw))
-                            .rounded(px(10.0))
-                            .flex_none()
-                            .child(Image::new(img, tw, tw).with_corner_radius(6.0).into_element())
-                            .into_any_element(),
-                        None => div()
-                            .w(px(tw))
-                            .h(px(tw))
-                            .flex_none()
-                            .rounded(px(10.0))
-                            .bg(rgb(palette.card))
-                            .flex()
-                            .items_center()
-                            .justify_center()
+                        Some(img) => Self::collection_artwork(Some(img), tw, palette),
+                        None => artwork_placeholder(tw, rgb(palette.card))
                             .text_size(px((tw * 0.30).max(14.0)))
                             .text_color(rgb(palette.text))
                             .child(l.name.chars().next().unwrap_or('云').to_string())
@@ -5255,22 +5492,8 @@ impl AppState {
                 let track = *track;
                 let cover = self.cover_of(track);
                 let img: AnyElement = match cover {
-                    Some(img) => div()
-                        .w(px(rec_w))
-                        .h(px(rec_w))
-                        .flex_none()
-                        .rounded(px(10.0))
-                        .child(Image::new(img, rec_w, rec_w).with_corner_radius(6.0).into_element())
-                        .into_any_element(),
-                    None => div()
-                        .w(px(rec_w))
-                        .h(px(rec_w))
-                        .flex_none()
-                        .rounded(px(10.0))
-                        .bg(rgb(palette.card))
-                        .flex()
-                        .items_center()
-                        .justify_center()
+                    Some(img) => Self::collection_artwork(Some(img), rec_w, palette),
+                    None => artwork_placeholder(rec_w, rgb(palette.card))
                         .text_size(px((rec_w * 0.30).max(12.0)))
                         .text_color(rgb(palette.text))
                         .child(title.chars().next().unwrap_or('云').to_string())
@@ -5324,7 +5547,7 @@ impl AppState {
                         .gap(px(8.0))
                         .h(px(28.0))
                         .px(px(6.0))
-                        .rounded(px(6.0))
+                        .rounded(px(RadiusScale::CONTROL))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.play_online(s2.clone(), cx)
                         }))
@@ -5374,7 +5597,7 @@ impl AppState {
                         .gap(px(8.0))
                         .h(px(28.0))
                         .px(px(6.0))
-                        .rounded(px(6.0))
+                        .rounded(px(RadiusScale::CONTROL))
                         .on_click(cx.listener(move |this, _, _, cx| this.play_index(i, cx)))
                         .child(
                             div()
@@ -5467,7 +5690,7 @@ impl AppState {
                     .gap(px(8.0))
                     .h(px(30.0))
                     .px(px(8.0))
-                    .rounded(px(7.0))
+                    .rounded(px(RadiusScale::CONTROL))
                     .on_click(cx.listener(|this, _, _, cx| this.open_login(cx)))
                     .child(
                         div()
@@ -5581,22 +5804,8 @@ impl AppState {
             };
             let cover_w = (tw - 16.0).min(th - 52.0).clamp(56.0, 130.0);
             let img: AnyElement = match cover {
-                Some(img) => div()
-                    .w(px(cover_w))
-                    .h(px(cover_w))
-                    .flex_none()
-                    .rounded(px(8.0))
-                    .child(Image::new(img, cover_w, cover_w).with_corner_radius(6.0).into_element())
-                    .into_any_element(),
-                None => div()
-                    .w(px(cover_w))
-                    .h(px(cover_w))
-                    .flex_none()
-                    .rounded(px(8.0))
-                    .bg(rgba(0x1a1d2210))
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                Some(img) => Self::collection_artwork(Some(img), cover_w, palette),
+                None => artwork_placeholder(cover_w, rgba(0x1a1d2210))
                     .text_size(px((cover_w * 0.38).max(12.0)))
                     .text_color(rgb(palette.text_muted))
                     .child(if glyph {
@@ -5614,7 +5823,7 @@ impl AppState {
                 .top(px(GRID_TOP + sy))
                 .w(px(tw))
                 .h(px(th))
-                .rounded(px(6.0))
+                .rounded(px(RadiusScale::TILE))
                 .p(px(8.0))
                 .flex()
                 .flex_col()
@@ -5673,7 +5882,7 @@ impl AppState {
                     .top(px(0.0))
                     .w(px(pw))
                     .h(px(34.0))
-                    .rounded(px(7.0))
+                    .rounded(px(RadiusScale::CONTROL))
                     .bg(if i == active {
                         rgba(0x1a1d2212)
                     } else {
@@ -5741,22 +5950,8 @@ impl AppState {
             };
             let cover_w = (tw - 16.0).min(th - 52.0).clamp(56.0, 130.0);
             let img: AnyElement = match cover {
-                Some(img) => div()
-                    .w(px(cover_w))
-                    .h(px(cover_w))
-                    .flex_none()
-                    .rounded(px(8.0))
-                    .child(Image::new(img, cover_w, cover_w).with_corner_radius(6.0).into_element())
-                    .into_any_element(),
-                None => div()
-                    .w(px(cover_w))
-                    .h(px(cover_w))
-                    .flex_none()
-                    .rounded(px(8.0))
-                    .bg(rgba(0x1a1d2210))
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                Some(img) => Self::collection_artwork(Some(img), cover_w, palette),
+                None => artwork_placeholder(cover_w, rgba(0x1a1d2210))
                     .text_size(px((cover_w * 0.38).max(12.0)))
                     .text_color(rgb(palette.text_muted))
                     .child(if glyph {
@@ -5772,7 +5967,7 @@ impl AppState {
                 .top(px(GRID_TOP + sy))
                 .w(px(tw))
                 .h(px(th))
-                .rounded(px(6.0))
+                .rounded(px(RadiusScale::TILE))
                 .p(px(8.0))
                 .flex()
                 .flex_col()
@@ -5856,25 +6051,14 @@ impl AppState {
         let content_op = ((prog - 0.30) / 0.70).clamp(0.0, 1.0);
 
         let cover_el: AnyElement = match cover {
-            Some(img) => div()
-                .w(px(cover_size))
-                .h(px(cover_size))
-                .flex_none()
-                .rounded(px(4.0))
-                .child(Image::new(img, cover_size, cover_size).fixed_size().with_corner_radius(10.0).into_element())
-                .into_any_element(),
+            Some(img) => Self::collection_artwork(Some(img), cover_size, palette),
             None => {
                 let pal = self.displayed_art_light();
-                div()
-                    .w(px(cover_size))
-                    .h(px(cover_size))
-                    .flex_none()
-                    .rounded(px(4.0))
-                    .bg(linear_gradient(
-                        140.0,
-                        linear_color_stop(color_alpha(pal[0], 0x22), 0.0),
-                        linear_color_stop(color_alpha(pal[2], 0x0c), 1.0),
-                    ))
+                artwork_placeholder(cover_size, linear_gradient(
+                    140.0,
+                    linear_color_stop(color_alpha(pal[0], 0x22), 0.0),
+                    linear_color_stop(color_alpha(pal[2], 0x0c), 1.0),
+                ))
                     .into_any_element()
             }
         };
@@ -5903,7 +6087,7 @@ impl AppState {
                     .gap(px(10.0))
                     .h(px(38.0))
                     .px(px(6.0))
-                    .rounded(px(4.0))
+                    .rounded(px(RadiusScale::CONTROL))
                     .on_click(cx.listener(move |this, _, _, cx| this.play_index(ti, cx)))
                     .child(
                         div()
@@ -5985,6 +6169,47 @@ impl AppState {
             .into_any_element()
     }
 
+    fn empty_lyrics(&self, palette: ControlPalette, cx: &mut Context<Self>) -> AnyElement {
+        let sources = &self.lyric_sources;
+        let (message, detail, action) = if self.lyrics_pending || self.pending_online.is_some() {
+            ("正在获取歌词…", None, None)
+        } else if self.current_track().is_none() && self.now_online.is_none() {
+            let search = Button::new("hub:lyrics:search".into(), "搜索歌曲")
+                .leading_icon(IconSource::builtin(IconKind::Search), 14.)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.open_search(cx);
+                }));
+            ("选一首歌，查看同步歌词", None, Some(search))
+        } else {
+            let import = (sources.ready && sources.key.is_some()).then(|| {
+                Button::new("hub:lyrics:pick".into(), "导入歌词")
+                    .leading_icon(IconSource::builtin(IconKind::Folder), 14.)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.pick_lyric_file(window, cx);
+                    }))
+            });
+            ("这首歌暂无歌词", sources.status.clone(), import)
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(10.))
+            .text_center()
+            .child(div().text_size(px(15.)).text_color(rgb(palette.text)).child(message))
+            .when_some(detail, |col, text| {
+                col.child(div().text_size(px(12.)).text_color(rgb(palette.text_muted)).child(text))
+            })
+            .when_some(action, |col, button| {
+                col.child(button.pill().variant(ButtonVariant::Recessed).into_element(palette, self.metrics()))
+            })
+            .into_any_element()
+    }
+
     fn render_play_room(
         &mut self,
         w: f32,
@@ -6006,9 +6231,9 @@ impl AppState {
                 .as_ref()
                 .map(|error| format!("音频输出中断 · {error}"))
         };
-        let (track_title, artist, cover) = if let Some(pending) = &self.pending_online {
+        let (track_title, artist) = if let Some(pending) = &self.pending_online {
             let status = if self.now_online.is_some() { "正在缓冲音频" } else { "正在获取音频" };
-            (pending.title.clone(), format!("{} · {status}", pending.artist), self.online_covers.get("now").cloned())
+            (pending.title.clone(), format!("{} · {status}", pending.artist))
         } else if let Some(now) = &self.now_online {
             let artist = if self.online_buffering {
                 format!("{} · 正在缓冲音频", now.artist)
@@ -6017,18 +6242,21 @@ impl AppState {
             } else {
                 format!("{} · 在线·{}", now.artist, self.now_quality)
             };
-            (now.title.clone(), artist, self.online_covers.get("now").cloned())
+            (now.title.clone(), artist)
         } else if let Some(song) = self.online_queue.get(self.online_queue_pos) {
-            (song.title.clone(), song.artist.clone(), self.online_covers.get("now").cloned())
+            (song.title.clone(), song.artist.clone())
         } else {
             (
                 self.current_track()
                     .map(|t| t.title.clone())
                     .unwrap_or_else(|| "未选择曲目".into()),
                 self.current_track()
-                    .map(|t| format!("{} · {}", t.artist, t.album))
+                    .map(|t| match (t.artist.trim(), t.album.trim()) {
+                        ("", album) => album.to_owned(),
+                        (artist, "") => artist.to_owned(),
+                        (artist, album) => format!("{artist} · {album}"),
+                    })
                     .unwrap_or_else(|| "从曲库选一首开始".into()),
-                self.selected.and_then(|i| self.cover_of(i)),
             )
         };
         let controls_reveal = smooth_progress(page, 0.35, 1.0);
@@ -6047,7 +6275,8 @@ impl AppState {
         let column_presence = smooth_progress(stage_w, 620.0, 900.0);
         let gutter = (stage_w * 0.046).clamp(20.0, 64.0) * column_presence;
         let hero_width = bar_w.min(560.0);
-        let hide_side_cover = self.lyric_style.hides_side_cover() && !self.reduced;
+        let hide_side_cover = (self.lyric_style.hides_side_cover() && (!self.reduced || self.lyric_style.is_kinetic()))
+            || (self.current_track().is_none() && self.now_online.is_none() && self.pending_online.is_none());
         let lyric_artwork_width = if hide_side_cover {
             0.0
         } else {
@@ -6062,17 +6291,45 @@ impl AppState {
         let cover_width = lerp(hero_width, lyric_artwork_width, migration).max(1.0);
         let lyrics_left = if hide_side_cover { inset } else { inset + lyric_artwork_width + gutter };
         let lyrics_width = (stage_w - lyrics_left - inset).max(1.0);
-        let format_reveal = controls_reveal * smooth_progress(stage_h, 122.0, 194.0);
+        // Keep long translated lines below the buttons, even in a short window.
+        let lyric_top = (52.0 - vertical_pad).max(0.0);
+        let lyrics_height = (stage_h - lyric_top).max(1.0);
+        let format_reveal = controls_reveal * smooth_progress(stage_h, 122.0, 194.0)
+            * smooth_progress(cover_width, 165.0, 208.0);
         let title_size = lerp((type_w * 0.050).clamp(12.0, 34.0), 24.0, migration)
-            .min((stage_h * 0.21).clamp(13.0, 34.0));
+            .min((stage_h * 0.105).clamp(15.0, 34.0));
         let artwork_gap = (stage_h * 0.043).clamp(7.0, 17.0);
-        let metadata_height = title_size * 1.24 + 24.0 + 22.0 * format_reveal;
+        let overview_lyric_opacity = 1.0 - smooth_progress(page, 0.15, 0.42);
+        let overview_lyric = self.lyric.as_ref()
+            .filter(|_| overview_lyric_opacity > 0.02)
+            .and_then(|loaded| {
+                let index = loaded.lyrics.active(self.lyric_time()).unwrap_or(0);
+                loaded.lyrics.lines.get(index)
+            })
+            .map(|line| {
+                let translation = line.translation.as_ref()
+                    .filter(|s| self.show_translation && !s.trim().is_empty()).cloned();
+                (line.text.clone(), translation)
+            });
+        // Reserve a full hit target around the preview. Shrink its layout box
+        // along with its opacity so the cover never jumps at the crossover.
+        let preview_height = overview_lyric.as_ref().map_or(0.0, |(_, trans)| {
+            if trans.is_some() { 50.0 } else { 34.0 }
+        }) * overview_lyric_opacity;
+        let metadata_height = title_size * 1.24
+            + if artist.is_empty() { 0.0 } else { 22.0 }
+            + if preview_height > 0.0 { preview_height + 4.0 } else { 0.0 }
+            + if audio_format.is_some() { 30.0 * format_reveal } else { 0.0 };
         let available_for_cover = (stage_h - metadata_height - artwork_gap).max(16.0);
+        // Leave a clear lane for the two top corners while the card is on
+        // the desk. The buttons fade as the page grows.
         let hero_cover = (h * lerp(0.60, 0.52, page))
-            .min(hero_width * 0.79).min(available_for_cover).clamp(16.0, 440.0);
+            .min(hero_width * 0.79)
+            .min((w - 148.0 * (1.0 - smooth_progress(page, 0.02, 0.22))).max(64.0))
+            .min(available_for_cover)
+            .clamp(16.0, 440.0);
         let lyric_cover = (lyric_artwork_width * 0.83).min(available_for_cover).min(310.0);
         let cover_size = lerp(hero_cover, lyric_cover, migration).min(cover_width).max(1.0);
-        let cover_radius = (cover_size * 0.048).clamp(6.0, 14.0).min(cover_size * 0.5);
 
         let pal = self.displayed_art_light();
         let placeholder = linear_gradient(
@@ -6084,15 +6341,6 @@ impl AppState {
         let pulse = if self.reduced { 0.0 } else { self.audio_energy.0 * 0.008 * breath };
         let visual_scale = lerp(0.935, 1.0, breath) * (1.0 + pulse);
         let display_cover = (cover_size * visual_scale).max(1.0);
-        let cover_mix = self.cover_mix.value().clamp(0.0, 1.0);
-        let prev_cover = (cover_mix < 0.999).then(|| self.prev_cover.clone()).flatten();
-        let in_size = if prev_cover.is_some() {
-            (display_cover * lerp(0.96, 1.0, cover_mix)).max(1.0)
-        } else {
-            display_cover
-        };
-        let in_radius = cover_corner_radius(in_size);
-        let _ = cover_radius;
         let glow_alpha = lerp(0.14, 0.26, breath * controls_reveal).clamp(0.10, 0.28);
         let glow_blur = lerp(18.0, 32.0, breath);
         let glow_shadow = vec![
@@ -6100,63 +6348,43 @@ impl AppState {
             BoxShadow::new(px(0.0), px(lerp(8.0, 14.0, breath)), rgb(pal[0]).opacity(glow_alpha).into())
                 .blur_radius(px(glow_blur)),
         ];
-        let mut img = div()
-            .relative()
-            .w(px(cover_size))
-            .h(px(cover_size))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center();
-        if let Some(old_img) = prev_cover {
-            let old_size = (display_cover * lerp(1.0, 0.96, cover_mix)).max(1.0);
-            let old_radius = cover_corner_radius(old_size);
-            img = img.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .opacity(1.0 - cover_mix)
-                    .child(Self::cover_finish(Some(old_img), old_size, old_radius, placeholder.clone(), palette)),
-            );
-        }
-        img = img.child(
-            div()
-                .relative()
-                .opacity(cover_mix)
-                .child(gpui::canvas(|_, _, _| (), move |bounds, _, window, _| {
-                    forma_ui::paint_squircle_shadow(window, bounds, in_radius, CONTINUOUS_RECT_SMOOTHNESS, &glow_shadow);
-                }).absolute().inset_0())
-                .child(Self::cover_finish(cover, in_size, in_radius, placeholder, palette)),
-        );
+        let img = if let Some(transfer) = self.shared_album_art() {
+            transfer.player_slot(cover_size, display_cover)
+        } else {
+            self.moving_artwork(cover_size, display_cover, placeholder.into(), glow_shadow)
+        };
 
         let rain_mode = matches!(
             self.stage_backdrop_mode,
             crate::lyric_backdrop::StageBackdropMode::NebbiaCover
                 | crate::lyric_backdrop::StageBackdropMode::NebbiaNight
         );
-        let mut lyric_palette = if rain_mode {
-            forma_ui::ControlPalette::DARK
-        } else {
-            palette
-        };
-        if lyric_opacity > 0.0 {
+        let mut lyric_palette = self.stage_backdrop_mode.lyric_palette(palette);
+        if self.lyric_style.is_kinetic() {
+            lyric_palette.accent = self.displayed_art_light()[2];
+        } else if lyric_opacity > 0.0 {
             lyric_palette.accent = crate::lyric_backdrop::lyric_accent(
                 self.displayed_art_light()[2],
                 !rain_mode && self.theme_light,
             );
         }
         let seek_lyric = cx.weak_entity();
-        let lyrics: Option<AnyElement> = (lyric_opacity > 0.0).then(|| match &self.lyric {
+        let instrumental = self.instrumental_active();
+        let full_lyric = instrumental || (self.lyric_style.directed()
+            && self.lyric.as_ref().is_some_and(|l| !l.lyrics.lines.is_empty()));
+        let mut lyrics = (lyric_opacity > 0.0).then(|| match self.lyric.as_ref().filter(|s| !s.lyrics.lines.is_empty()) {
             Some(stage) => stage.render(
                 window,
                 lyric_palette,
-                lyrics_width,
-                stage_h,
+                if full_lyric { w } else { lyrics_width },
+                if full_lyric { h } else { lyrics_height },
                 self.lyric_time(),
                 crate::lyrics_page::LyricDisplay {
+                    safe_edges: (52., vertical_pad),
+                    song_id: self.stage_song_id(),
+                    album: self.stage_backdrop.album_colors(),
+                    font: self.lyric_fonts.get(self.lyric_style),
+                    ink_ready: rain_mode && self.stage_backdrop.ink_ready(&stage.lyrics, self.lyric_time()),
                     style: if self.lyric_style == crate::lyrics_page::LyricStyle::Nebbia && self.reduced {
                         crate::lyrics_page::LyricStyle::Still
                     } else {
@@ -6172,36 +6400,12 @@ impl AppState {
                 },
                 move |time, _, cx| { let _ = seek_lyric.update(cx, |this, cx| this.commit_lyric_seek(time, cx)); },
             ),
-            None => {
-                let (line1, line2) = if self.lyrics_pending {
-                    ("正在获取歌词…", "歌词和音频分别加载")
-                } else if !self.online_queue.is_empty() {
-                    ("网易云未提供这首歌的歌词", "可以试试同目录 .lrc")
-                } else {
-                    ("该曲目没有内嵌或同目录 .lrc 歌词", "同目录使用同名增强 LRC、YRC 或 TTML 可保留逐字时间戳")
-                };
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(8.0))
-                    .text_center()
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(rgb(palette.text_muted))
-                            .child(line1),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(palette.text_muted))
-                            .child(line2),
-                    )
-                    .into_any_element()
-            }
+            None if instrumental => div().relative().size_full().overflow_hidden()
+                .child(self.instrumental_stage(w, h))
+                .child(div().absolute().left_0().right_0().bottom(px(12.)).h(px(96.))
+                    .child(self.empty_lyrics(lyric_palette, cx)))
+                .into_any_element(),
+            None => self.empty_lyrics(lyric_palette, cx),
         });
 
         let mut root = div()
@@ -6213,31 +6417,6 @@ impl AppState {
             .items_center()
             .px(px(horizontal_pad))
             .py(px(vertical_pad));
-
-        let overview_lyric_opacity = (1.0 - smooth_progress(page, 0.15, 0.42)).clamp(0.0, 1.0);
-        let overview_lyric = if overview_lyric_opacity > 0.02
-            && let Some(loaded) = self.lyric.as_ref()
-            && !loaded.lyrics.lines.is_empty()
-        {
-            let t = self.lyric_time();
-            let active = loaded
-                .lyrics
-                .lines
-                .iter()
-                .rfind(|l| l.start <= t)
-                .or_else(|| loaded.lyrics.lines.first());
-            active.map(|l| {
-                let main_text = l.text.clone();
-                let trans = self
-                    .show_translation
-                    .then(|| l.translation.clone())
-                    .flatten()
-                    .filter(|s| !s.trim().is_empty());
-                (main_text, trans)
-            })
-        } else {
-            None
-        };
 
         let cover_layer = div()
             .absolute()
@@ -6266,7 +6445,7 @@ impl AppState {
                             .flex_col()
                             .gap(px(4.0))
                             .text_center()
-                            .child(
+                            .child(self.play_motion.label(
                                 div()
                                     .w_full()
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -6274,23 +6453,38 @@ impl AppState {
                                     .line_height(px(title_size * 1.24))
                                     .text_color(rgb(palette.text))
                                     .truncate()
-                                    .child(track_title),
-                            )
-                            .child(
+                                    .child(track_title), false,
+                            ))
+                            .when(!artist.is_empty(), |meta| meta.child(self.play_motion.label(
                                 div()
                                     .w_full()
                                     .text_size(px((type_w * 0.024).clamp(11.0, 15.0)))
                                     .line_height(px(18.0))
                                     .text_color(rgb(palette.text_muted))
                                     .truncate()
-                                    .child(artist),
-                            )
+                                    .child(artist), true,
+                            )))
                             .when_some(overview_lyric, |meta, (line_text, trans)| {
                                 meta.child(
                                     div()
+                                        .id("hub:player:lyric-preview")
+                                        .role(gpui::Role::Button)
+                                        .aria_label("打开歌词页")
+                                        .aria_keyshortcuts("L")
+                                        .tab_index(0)
+                                        .cursor_pointer()
+                                        .rounded(px(RadiusScale::CONTROL))
+                                        .hover(move |s| s.bg(rgb(palette.text).opacity(0.045)))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.hub_focus.focus(window, cx);
+                                            this.show_player_face(true, cx);
+                                        }))
                                         .w_full()
-                                        .pt(px(6.0))
-                                        .px(px(12.0))
+                                        .h(px(preview_height))
+                                        .overflow_hidden()
+                                        .justify_center()
+                                        .px(px(10.0))
                                         .opacity(overview_lyric_opacity)
                                         .flex()
                                         .flex_col()
@@ -6301,6 +6495,7 @@ impl AppState {
                                                 .w_full()
                                                 .truncate()
                                                 .text_size(px((type_w * 0.026).clamp(12.0, 15.5)))
+                                                .line_height(px(20.0)).flex_none()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(palette.text).opacity(0.88))
                                                 .child(line_text),
@@ -6311,6 +6506,7 @@ impl AppState {
                                                     .w_full()
                                                     .truncate()
                                                     .text_size(px(11.0))
+                                                    .line_height(px(15.0)).flex_none()
                                                     .text_color(rgb(palette.text_muted).opacity(0.82))
                                                     .child(tr),
                                             )
@@ -6341,13 +6537,16 @@ impl AppState {
                                 let badge_focus = self.focus.get("hub.play.signal", cx);
                                 meta.child(
                                     div()
-                                        .pt(px(2.0))
+                                        .h(px(26.0 * format_reveal))
+                                        .overflow_hidden()
                                         .flex()
+                                        .items_center()
                                         .justify_center()
                                         .opacity(format_reveal)
                                         .child(
                                             div()
                                                 .id("hub:play:signal-badge")
+                                                .max_w_full()
                                                 .role(gpui::Role::Button)
                                                 .aria_label("信号链路与输出详情")
                                                 .tab_index(0)
@@ -6377,7 +6576,7 @@ impl AppState {
                                                         .font_family("Consolas")
                                                         .text_size(px(11.0))
                                                         .text_color(rgb(palette.text_muted))
-                                                        .child(badge_txt),
+                                                        .truncate().child(badge_txt),
                                                 ),
                                         ),
                                 )
@@ -6385,6 +6584,9 @@ impl AppState {
                     ),
             );
 
+        if full_lyric && let Some(scene) = lyrics.take() {
+            root = root.child(div().absolute().inset_0().opacity(lyric_opacity).child(scene));
+        }
         root = root.child(
             div()
                 .relative()
@@ -6394,7 +6596,7 @@ impl AppState {
                 .w_full()
                 .when(cover_opacity > 0.0, |stage| stage.child(cover_layer))
                 .when_some(lyrics, |stage, lyrics| stage.child(
-                    div().absolute().top_0().bottom_0().left(px(lyrics_left))
+                    div().absolute().top(px(lyric_top)).bottom_0().left(px(lyrics_left))
                         .w(px(lyrics_width)).opacity(lyric_opacity).id("hub:lyric-scroll")
                         .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                             if event.modifiers.control {
@@ -6421,8 +6623,27 @@ impl AppState {
                 )),
         );
 
-        if page > 0.78 {
+        let tools = smooth_progress(page, 0.68, 0.97);
+        if tools > 0.0 {
+            let back = Button::new("hub:player:back".into(), "返回")
+                .with_icon(IconSource::builtin(IconKind::ChevronLeft), 16.)
+                .square(true)
+                .pill()
+                .variant(ButtonVariant::Recessed)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.hub_focus.focus(window, cx);
+                    this.navigate_back(cx);
+                }))
+                .into_element(if self.lyrics_view { lyric_palette } else { palette }, self.metrics())
+                .aria_keyshortcuts("Escape");
+            root = root.child(div().absolute().top(px(10.)).left(px(10.)).opacity(tools).child(back));
             root = root.child(div().absolute().top(px(10.0)).right(px(10.0))
+                .opacity(tools).flex().items_center().gap(px(6.0))
+                .when(self.lyrics_view, |tools| {
+                    tools.child(self.scene_button("hub:player:scenes", w < 730., cx))
+                })
+                .child(self.player_face_button(true, false, cx))
                 .child(self.immersive_entry_button("play.stage.immersive", cx)));
         }
         root.into_any_element()
@@ -6511,7 +6732,7 @@ impl AppState {
             }
             if let (Some(preview), Some(apply)) = (&sources.preview, apply) {
                 controls = controls.child(div().flex().flex_col().gap(px(4.0)).p(px(8.0))
-                    .rounded(px(CARD_RADIUS)).bg(color_alpha(palette.text, 0x0c))
+                    .rounded(px(RadiusScale::TILE)).bg(color_alpha(palette.text, 0x0c))
                     .child(caption(preview.label.clone()))
                     .children(preview.lyrics.lines.iter().filter(|line| !line.text.trim().is_empty()).take(4)
                         .map(|line| div().line_clamp(2).text_size(px(13.0)).text_color(rgb(palette.text)).child(line.text.clone())))
@@ -6939,7 +7160,7 @@ impl AppState {
 
         div()
             .w_full()
-            .rounded(px(12.0))
+            .rounded(px(RadiusScale::TILE))
             .p(px(12.0))
             .bg(rgba(palette.glass().plate_sub_tint))
             .border_1()
@@ -7087,7 +7308,7 @@ impl AppState {
             div()
                 .flex_1()
                 .min_w_0()
-                .rounded(px(8.0))
+                .rounded(px(RadiusScale::CHIP))
                 .px(px(8.0))
                 .py(px(4.5))
                 .bg(rgba(palette.elevation().well_bg))
@@ -7110,7 +7331,7 @@ impl AppState {
 
         div()
             .w_full()
-            .rounded(px(12.0))
+            .rounded(px(RadiusScale::TILE))
             .p(px(12.0))
             .bg(rgba(palette.glass().plate_sub_tint))
             .border_1()
@@ -7147,7 +7368,7 @@ impl AppState {
                                     div()
                                         .px(px(5.0))
                                         .py(px(1.0))
-                                        .rounded(px(4.0))
+                                        .rounded(px(RadiusScale::CHIP))
                                         .bg(rgb(0xe24a4a))
                                         .font_family("Consolas")
                                         .text_size(px(9.5))
@@ -7161,7 +7382,7 @@ impl AppState {
             .child(
                 div()
                     .w(px(inner_w))
-                    .rounded(px(8.0))
+                    .rounded(px(RadiusScale::CHIP))
                     .py(px(4.0))
                     .bg(rgba(palette.elevation().well_bg))
                     .child(spec),
@@ -7677,7 +7898,7 @@ impl AppState {
 
         let eq_card = div()
             .w_full()
-            .rounded(px(12.0))
+            .rounded(px(RadiusScale::TILE))
             .p(px(12.0))
             .bg(rgba(palette.glass().plate_sub_tint))
             .border_1()
@@ -7744,7 +7965,7 @@ impl AppState {
                 div()
                     .relative()
                     .w_full()
-                    .rounded(px(8.0))
+                    .rounded(px(RadiusScale::CHIP))
                     .p(px(4.0))
                     .bg(rgba(palette.elevation().well_bg))
                     .border_1()
@@ -7881,7 +8102,7 @@ impl AppState {
 
         let proc_card = div()
             .w_full()
-            .rounded(px(12.0))
+            .rounded(px(RadiusScale::TILE))
             .p(px(12.0))
             .bg(rgba(palette.glass().plate_sub_tint))
             .border_1()
@@ -8003,7 +8224,7 @@ impl AppState {
             div()
                 .flex_1()
                 .min_w_0()
-                .rounded(px(8.0))
+                .rounded(px(RadiusScale::CHIP))
                 .px(px(10.0))
                 .py(px(6.0))
                 .bg(rgba(palette.elevation().well_bg))
@@ -8118,7 +8339,7 @@ impl AppState {
                     .child(div().truncate().text_size(px(title_size))
                         .font_weight(FontWeight::SEMIBOLD).text_color(rgb(palette.text)).child("搜索")))
                 .when(rect[2] > 130.0, |row| row.child(div().flex_none()
-                    .rounded(px(5.0)).px(px(6.0)).py(px(2.0))
+                    .rounded(px(RadiusScale::CHIP)).px(px(6.0)).py(px(2.0))
                     .bg(color_alpha(palette.surface, 145))
                     .text_size(px((title_size * 0.72).clamp(9.0, 12.0)))
                     .text_color(rgb(palette.text_muted)).child("Ctrl+K"))))
@@ -8170,15 +8391,14 @@ impl AppState {
         let previous = self.search_card_motion.take();
         let [x, y, w, h] = rect;
         let fallback = [x + w * 0.04, y + h * 0.04, w * 0.92, h * 0.92];
-        let control_radius = self.metrics().control_radius;
         let anchor_pose = |anchor: [f32; 4]| SearchCardPose {
             rect: anchor,
-            radius: if self.search_from_library { control_radius }
+            radius: if self.search_from_library { anchor[2].min(anchor[3]) * 0.5 }
                 else { canvas_card_radius(anchor[2], anchor[3]) },
             opacity: 1.0,
         };
         let expanded = SearchCardPose { rect, radius: RadiusScale::SHEET, opacity: 1.0 };
-        let floating = SearchCardPose { rect: fallback, radius: 18.0, opacity: 0.0 };
+        let floating = SearchCardPose { rect: fallback, radius: RadiusScale::SHEET, opacity: 0.0 };
         let (to, to_reveal) = if self.search_open {
             (expanded, 1.0)
         } else {
@@ -8216,7 +8436,10 @@ impl AppState {
         let metrics = self.metrics();
         let width = (self.vw - 48.0).clamp(270.0, 640.0);
         let query_empty = self.result_query.trim().is_empty();
-        let height = (self.vh - 96.0).clamp(220.0, 564.0);
+        let compact = self.vh < 432.0;
+        let height = (self.vh - if compact { 24.0 } else { 96.0 }).clamp(220.0, 564.0);
+        let padding = if compact { 14.0 } else { 18.0 };
+        let gap = if compact { 7.0 } else { 10.0 };
         let destination = [(self.vw - width) * 0.5, (self.vh - height) * 0.5, width, height];
         let SearchCardPose { rect: [x, y, w, h], radius, opacity } = self.search_card_pose(destination, reveal);
         let result_reveal = self.result_mix.value();
@@ -8224,13 +8447,26 @@ impl AppState {
         let online_reveal = self.online_result_mix.value();
         self.search_input.update(cx, |input, cx| {
             input.set_palette(palette, cx);
-            input.set_width(width - 40.0, cx);
+            let controls = if compact { 36.0 + gap } else { 0.0 };
+            input.set_width(width - 2.0 * padding - controls - 4.0, cx);
         });
         let close_focus = self.focus.get("hub.search.close", cx);
         let close = Button::new("hub:search:close".into(), "关闭")
             .variant(ButtonVariant::Recessed).pill().focus(&close_focus)
-            .on_click(cx.listener(|this, _, _, cx| this.close_search(cx)))
-            .into_element(palette, metrics);
+            .on_click(cx.listener(|this, _, _, cx| this.close_search(cx)));
+        let search_header = if compact {
+            div().w_full().flex_none().flex().items_center().gap(px(gap))
+                .child(self.search_input.clone())
+                .child(close.with_icon(IconSource::builtin(IconKind::Close), 14.)
+                    .square(true).into_element(palette, metrics))
+        } else {
+            div().w_full().flex_none().flex().flex_col().gap(px(gap))
+                .child(div().flex().items_center().justify_between()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(19.0))
+                        .text_color(rgb(palette.text)).child("搜索"))
+                    .child(close.into_element(palette, metrics)))
+                .child(self.search_input.clone())
+        };
         let scopes = [SearchScope::All, SearchScope::Local, SearchScope::Online];
         let scope = scopes.iter().position(|scope| *scope == self.search_scope).unwrap_or(0);
         let filters = Tabs::new("hub:search:scope".into(), ["全部", "本地曲库", "网易云"].map(str::to_owned).to_vec(),
@@ -8269,7 +8505,7 @@ impl AppState {
             let section = if local { "local" } else { "online" };
             div().id(ElementId::Name(format!("hub:search:result:{section}:{index}").into()))
                 .w_full().h(px(RESULT_ROW_HEIGHT)).flex_none().px(px(9.0)).gap(px(10.0))
-                .flex().items_center().rounded(px(6.0)).cursor_pointer()
+                .flex().items_center().rounded(px(RadiusScale::CONTROL)).cursor_pointer()
                 .when(Some(selection) == self.search_selected, |row| row.bg(rgb(palette.surface_hover)))
                 .hover(move |row| row.bg(rgb(palette.surface_pressed)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -8425,16 +8661,12 @@ impl AppState {
                     }
                     cx.stop_propagation();
                 }))
-                .child(div().w(px(width)).h(px(height)).flex_none().p(px(18.0)).flex().flex_col().gap(px(10.0)).opacity(content_opacity)
-                .child(div().flex().items_center().justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(19.0))
-                        .text_color(rgb(palette.text)).child("搜索"))
-                    .child(close))
-                .child(self.search_input.clone())
+                .child(div().w(px(width)).h(px(height)).flex_none().p(px(padding)).flex().flex_col().gap(px(gap)).opacity(content_opacity)
+                .child(search_header)
                 .child(filters)
                 .when(!self.album_download_status.is_empty(), |panel| panel.child(header(self.album_download_status.clone())))
                 .child(list)
-                .when(!query_empty, |panel| panel.child(
+                .when(!query_empty && !compact, |panel| panel.child(
                     div().flex().justify_between().gap(px(8.0)).text_size(px(11.0))
                         .text_color(rgb(palette.text_muted))
                         .child("↑ ↓ 选择  ·  Enter 播放  ·  Shift+Enter 排队  ·  Esc 关闭")
@@ -8548,12 +8780,11 @@ impl AppState {
                     .relative()
                     .w(px(360.0))
                     .p(px(16.0))
-                    .rounded(px(14.0))
+                    .rounded(px(RadiusScale::SHEET))
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
                     .child(GlassSheet::new("hub:online:material".into(), GlassTier::Popover)
-                        .radius(14.0)
                         .material(SurfaceMaterial::CeramicMatte)
                         .background(palette))
                     .child(
@@ -8610,7 +8841,7 @@ impl AppState {
                 .justify_center()
                 .w(px(200.0))
                 .h(px(200.0))
-                .rounded(px(12.0))
+                .rounded(px(RadiusScale::TILE))
                 .bg(rgba(0x1a1d220f))
                 .text_size(px(15.0))
                 .text_color(rgb(palette.text))
@@ -8621,10 +8852,10 @@ impl AppState {
                 Some(img) => div()
                     .w(px(200.0))
                     .h(px(200.0))
-                    .rounded(px(12.0))
+                    .rounded(px(RadiusScale::TILE))
                     .overflow_hidden()
                     .bg(rgb(0xffffff))
-                    .child(Image::new(img, 200.0, 200.0).with_corner_radius(6.0).into_element())
+                    .child(Image::new(img, 200.0, 200.0).with_corner_radius(RadiusScale::TILE).into_element())
                     .into_any_element(),
                 None => div()
                     .flex()
@@ -8632,7 +8863,7 @@ impl AppState {
                     .justify_center()
                     .w(px(200.0))
                     .h(px(200.0))
-                    .rounded(px(12.0))
+                    .rounded(px(RadiusScale::TILE))
                     .bg(rgba(0x1a1d220f))
                     .text_size(px(12.0))
                     .text_color(rgb(palette.text_muted))
@@ -8675,13 +8906,12 @@ impl AppState {
                     .opacity(login_mix)
                     .w(px(288.0))
                     .p(px(18.0))
-                    .rounded(px(14.0))
+                    .rounded(px(RadiusScale::SHEET))
                     .flex()
                     .flex_col()
                     .items_center()
                     .gap(px(10.0))
                     .child(GlassSheet::new("hub:login:material".into(), GlassTier::Popover)
-                        .radius(14.0)
                         .material(SurfaceMaterial::CeramicMatte)
                         .background(palette))
                     .child(
@@ -8755,7 +8985,7 @@ impl AppState {
             .left(px(inset)).right(px(inset)).h(px(header_h)).flex().items_center()
             .justify_between().cursor_pointer().role(gpui::Role::Button)
             .aria_label(if self.hub_page_open && self.page_owner() == Some(3) { "收起设置" } else { "展开设置" })
-            .track_focus(&focus).tab_index(0).rounded(px(6.0))
+            .track_focus(&focus).tab_index(0).rounded(px(RadiusScale::CONTROL))
             .focus_visible(move |style| style.border_1().border_color(rgb(palette.focus_ring)))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 focus.focus(window, cx);
@@ -8831,7 +9061,7 @@ impl AppState {
                     .w_full()
                     .px(px(10.0))
                     .py(px(7.0))
-                    .rounded(px(8.0))
+                    .rounded(px(RadiusScale::CONTROL))
                     .bg(rgba(if selected {
                         palette.elevation().cap_bg
                     } else {
@@ -8956,7 +9186,7 @@ impl AppState {
                 .flex_col()
                 .gap(px(8.0))
                 .p(px(14.0))
-                .rounded(px(12.0))
+                .rounded(px(RadiusScale::TILE))
                 .bg(color_alpha(palette.surface, 100))
                 .child(
                     div()

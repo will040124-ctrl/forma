@@ -160,6 +160,7 @@ impl Default for WorkspaceLayoutConfig {
 
 impl WorkspaceLayoutConfig {
     fn path() -> Option<PathBuf> {
+        if cfg!(test) { return None; }
         std::env::var_os("LOCALAPPDATA")
             .or_else(|| std::env::var_os("APPDATA"))
             .map(|dir| PathBuf::from(dir).join("forma-hifi").join("workspace-layout.json"))
@@ -172,7 +173,16 @@ impl WorkspaceLayoutConfig {
         let Ok(raw) = std::fs::read_to_string(path) else {
             return Self::default();
         };
-        serde_json::from_str(&raw).unwrap_or_default()
+        let mut cfg = serde_json::from_str::<Self>(&raw).unwrap_or_default();
+        for preset in WorkspacePreset::ALL {
+            let grid = cfg.grid_mut(preset);
+            let mut slots = grid.slot_of_entity;
+            slots.sort_unstable();
+            if slots != [0, 1, 2, 3, 4, 5] || !grid.visible[2] {
+                *grid = PresetGrid::default_for(preset);
+            }
+        }
+        cfg
     }
 
     pub fn save(&self) {
@@ -225,7 +235,7 @@ impl HubLayout {
         let grid = config.grid(preset);
         let ratio = width / height.max(1.0);
         let base = if ratio < 1.24 || (width < 880.0 && ratio < 1.85) {
-            Self::compact_slots(grid)
+            Self::compact_slots(preset, grid)
         } else {
             Self::desktop_slots([width, height], preset, grid)
         };
@@ -396,7 +406,7 @@ impl HubLayout {
         }
     }
 
-    fn compact_slots(grid: &PresetGrid) -> Self {
+    fn compact_slots(preset: WorkspacePreset, grid: &PresetGrid) -> Self {
         let player = 378.0;
         let side = 326.0;
         let gap = 14.0;
@@ -410,6 +420,38 @@ impl HubLayout {
         let right = left + player + gap;
         let top = -height * 0.5;
         let bottom = -top;
+        if preset == WorkspacePreset::Focus {
+            let wide = 446.0;
+            let narrow = width - wide - gap;
+            let x = left + wide + gap;
+            return Self {
+                width, height,
+                cards: [
+                    [x, top + bar + gap, narrow, height - 2.0 * (bar + gap)],
+                    [left, top, 0.0, 0.0],
+                    [left, top, wide, height],
+                    [x, bottom - bar, narrow, bar],
+                    [x, top, 0.0, 0.0],
+                    [x, top, narrow, bar],
+                ],
+                visible: grid.visible,
+            };
+        }
+        if preset == WorkspacePreset::Studio {
+            let upper = height - bar - gap;
+            return Self {
+                width, height,
+                cards: [
+                    [right, bottom - bar - gap - queue, side, queue],
+                    [right, top, side, upper - gap - queue],
+                    [left, top, player, upper],
+                    [right, bottom - bar, side, bar],
+                    [right, top, 0.0, 0.0],
+                    [left, bottom - bar, player, bar],
+                ],
+                visible: grid.visible,
+            };
+        }
         Self {
             width,
             height,
@@ -429,6 +471,25 @@ impl HubLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visible_cards_clear_each_other_at_every_breakpoint() {
+        let config = WorkspaceLayoutConfig::default();
+        for viewport in [[608., 252.], [740., 720.], [900., 620.], [1200., 600.], [1920., 1080.]] {
+            for preset in WorkspacePreset::ALL {
+                let layout = HubLayout::for_viewport_with(viewport, preset, &config);
+                for (i, &[x, y, w, h]) in layout.cards.iter().enumerate() {
+                    if !layout.visible[i] { continue; }
+                    assert!(w > 0.0 && h > 0.0);
+                    for (j, &[a, b, c, d]) in layout.cards.iter().enumerate().take(i) {
+                        if layout.visible[j] {
+                            assert!(x+w <= a || a+c <= x || y+h <= b || b+d <= y, "{preset:?} {i} {j}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn all_three_workspace_presets_produce_valid_non_empty_player_rects() {

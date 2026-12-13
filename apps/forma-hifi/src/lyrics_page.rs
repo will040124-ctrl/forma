@@ -5,6 +5,9 @@ use forma_library::LyricSource;
 use forma_ui::ControlPalette;
 use gpui::{AnyElement, FontWeight, HighlightStyle, StyledText, TextRun, WrappedLine, div, prelude::*, px, rgb};
 
+mod studio;
+pub(crate) use studio::fonts::{LyricFont, StageFonts, display_family};
+
 /* ─────────── styles ─────────── */
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -21,10 +24,18 @@ pub enum LyricStyle {
     Claddagh3D,
     Depth3D,
     Nebbia,
+    Cut,
+    Scatter,
+    Inversion,
+    Mirror,
+    Strings,
+    Roma,
+    Monet,
+    Album,
 }
 
 impl LyricStyle {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 19] = [
         Self::Scroll,
         Self::Classic,
         Self::Partita,
@@ -36,22 +47,57 @@ impl LyricStyle {
         Self::Claddagh3D,
         Self::Depth3D,
         Self::Nebbia,
+        Self::Cut,
+        Self::Scatter,
+        Self::Inversion,
+        Self::Mirror,
+        Self::Strings,
+        Self::Roma,
+        Self::Monet,
+        Self::Album,
     ];
 
-    /// Unified 1-to-1 curated stage scenes: each lyric engine is paired with
-    /// its signature atmospheric backdrop and lighting treatment.
-    pub const CURATED: [Self; 7] = [
-        Self::Scroll,
+    /// All entry points expose the same set. Old IDs stay readable so
+    /// existing installations can transition without losing saved settings.
+    pub const CURATED: [Self; 10] = [
+        Self::Roma,
+        Self::Monet,
+        Self::Album,
+        Self::Cut,
+        Self::Scatter,
+        Self::Inversion,
+        Self::Mirror,
+        Self::Strings,
         Self::Nebbia,
-        Self::Claddagh3D,
-        Self::Depth3D,
-        Self::Editorial,
-        Self::NeonEcho,
-        Self::Cadenza,
+        Self::Scroll,
     ];
+
+    pub fn current_scene(self) -> Self {
+        match self {
+            Self::Editorial | Self::Tilt => Self::Cut,
+            Self::Claddagh3D | Self::Cadenza => Self::Scatter,
+            Self::NeonEcho => Self::Inversion,
+            Self::Still => Self::Mirror,
+            Self::Depth3D | Self::Partita => Self::Strings,
+            Self::Classic => Self::Scroll,
+            other => other,
+        }
+    }
 
     pub fn is_scrolling(self) -> bool {
         matches!(self, Self::Scroll)
+    }
+
+    pub fn directed(self) -> bool {
+        self.has_performance() || self == Self::Mirror
+    }
+
+    pub fn has_performance(self) -> bool {
+        matches!(self, Self::Roma | Self::Monet | Self::Album)
+    }
+
+    pub fn is_kinetic(self) -> bool {
+        self.paired_backdrop().is_kinetic()
     }
 
     /// True for full-canvas scenes where a floating side cover would intrude.
@@ -59,7 +105,7 @@ impl LyricStyle {
         matches!(
             self,
             Self::Nebbia | Self::Claddagh3D | Self::Depth3D
-        )
+        ) || self.is_kinetic()
     }
 
     /// Canonical 1-to-1 companion backdrop paired with this lyric scene.
@@ -68,6 +114,14 @@ impl LyricStyle {
         match self {
             Self::Scroll | Self::Classic | Self::Partita => StageBackdropMode::Latent,
             Self::Nebbia => StageBackdropMode::NebbiaNight,
+            Self::Roma => StageBackdropMode::Travertine,
+            Self::Monet => StageBackdropMode::Garden,
+            Self::Album => StageBackdropMode::Spectrum,
+            Self::Cut => StageBackdropMode::Newsprint,
+            Self::Scatter => StageBackdropMode::Midnight,
+            Self::Inversion => StageBackdropMode::Duotone,
+            Self::Mirror => StageBackdropMode::Aqua,
+            Self::Strings => StageBackdropMode::Resonance,
             Self::Claddagh3D => StageBackdropMode::LiquidChrome,
             Self::Depth3D => StageBackdropMode::CinemaBokeh,
             Self::Editorial => StageBackdropMode::FlutedGlass,
@@ -81,6 +135,14 @@ impl LyricStyle {
         match self {
             Self::Scroll => "经典流光 · 隐现流体",
             Self::Nebbia => "雾笺雨窗 · 逐笔手写",
+            Self::Roma => "罗马 · 石上天光",
+            Self::Monet => "莫奈 · 风过花园",
+            Self::Album => "专辑取色 · 色谱",
+            Self::Cut => "切镜 · 朱日折光",
+            Self::Scatter => "星图 · 金线星尘",
+            Self::Inversion => "反相 · 暗房曝光",
+            Self::Mirror => "水镜 · 月落潮生",
+            Self::Strings => "琴弦 · 丝弦泛音",
             Self::Claddagh3D => "3D 环幕星轨 · 液态铬光",
             Self::Depth3D => "3D 空间纵深 · 光廊",
             Self::Editorial => "黑胶典藏杂志 · 长虹玻璃",
@@ -94,9 +156,6 @@ impl LyricStyle {
     }
 
     pub fn from_id(id: &str) -> Self {
-        if id == "monet" {
-            return Self::Scroll;
-        }
         Self::ALL.into_iter().find(|style| style.id() == id).unwrap_or_default()
     }
 
@@ -113,6 +172,30 @@ impl LyricStyle {
             Self::Claddagh3D => "claddagh-3d",
             Self::Depth3D => "depth-3d",
             Self::Nebbia => "nebbia",
+            Self::Roma => "roma",
+            Self::Monet => "monet",
+            Self::Album => "album-color",
+            Self::Cut => "cut",
+            Self::Scatter => "scatter",
+            Self::Inversion => "inversion",
+            Self::Mirror => "mirror",
+            Self::Strings => "strings",
+        }
+    }
+
+    /// Paper, ink and accent are shared by the player and the style samples.
+    pub(crate) fn inks(self) -> (u32, u32, u32) {
+        match self {
+            Self::Roma => (0xefe3cc, 0x281e1a, 0x97391e),
+            Self::Monet => (0xe0ecd9, 0x192e43, 0x664778),
+            Self::Album => (0x171324, 0xfffafd, 0xefa2bd),
+            Self::Cut => (0xf3f0e6, 0x242326, 0xbd311f),
+            Self::Scatter => (0x111625, 0xf2f2ff, 0xffdf96),
+            Self::Inversion => (0x14121d, 0xfff3db, 0xff603b),
+            Self::Mirror => (0x091c31, 0xfff7df, 0xffcc82),
+            Self::Strings => (0x0d1529, 0xf2f5ff, 0x81f5e9),
+            Self::Nebbia => (0x374f5b, 0xf2f9fa, 0x9cdfe6),
+            _ => (0xeadfd6, 0x302b2b, 0x664639),
         }
     }
 
@@ -129,6 +212,14 @@ impl LyricStyle {
             Self::Claddagh3D => "3D 环幕星轨",
             Self::Depth3D => "3D 空间纵深",
             Self::Nebbia => "雾笺手写",
+            Self::Roma => "罗马",
+            Self::Monet => "莫奈",
+            Self::Album => "专辑取色",
+            Self::Cut => "切镜",
+            Self::Scatter => "星图",
+            Self::Inversion => "反相",
+            Self::Mirror => "水镜",
+            Self::Strings => "琴弦",
         }
     }
 }
@@ -223,7 +314,13 @@ pub(crate) fn from_parsed(p: folia_core::Lyrics) -> LoadedLyrics {
 
 #[derive(Clone, Copy)]
 pub struct LyricDisplay {
+    /// Full-bleed scenes still keep interactive type clear of the player chrome.
+    pub safe_edges: (f32, f32),
+    pub song_id: u64,
+    pub album: [u32; 6],
     pub style: LyricStyle,
+    pub font: LyricFont,
+    pub ink_ready: bool,
     pub translation: bool,
     pub romanization: bool,
     pub word_reveal: bool,
@@ -244,15 +341,22 @@ struct LineMotion {
     rows_cache: Option<(u32, Vec<Range<usize>>, Option<usize>)>,
 }
 
-impl LineMotion {
-    fn new(line: &LoadedLine) -> Self {
-        let timed = folia_core::Line {
+impl LoadedLine {
+    fn timed(&self) -> folia_core::Line {
+        let line = self;
+        folia_core::Line {
             text: line.text.clone(), start: line.start, end: line.end,
             words: line.words.iter().map(|(start,end,text)| folia_core::Word {
                 start: *start, end: *end, text: text.clone()
             }).collect(),
             ..Default::default()
-        };
+        }
+    }
+}
+
+impl LineMotion {
+    fn new(line: &LoadedLine) -> Self {
+        let timed = line.timed();
         let glyphs = folia_lyrics::graphemes(&timed.text).into_iter()
             .zip(folia_lyrics::grapheme_timeline(&timed)).collect();
         let hints = folia_lyrics::RenderHints::of(&timed);
@@ -317,10 +421,13 @@ struct WordShapeKey {
 
 pub struct LyricStage {
     active_motion: RefCell<[Option<(usize, LineMotion)>; 2]>,
+    studio: studio::Cache,
     player_sweep: SweepCache,
     desktop_sweep: SweepCache,
     word_cache: WordShapeCache,
     classic_wrap: RefCell<ClassicWrap>,
+    has_translation: bool,
+    has_romanization: bool,
     text: Vec<gpui::SharedString>,
     background_text: Vec<gpui::SharedString>,
     pub lyrics: Arc<LoadedLyrics>,
@@ -333,8 +440,11 @@ impl LyricStage {
         let background_text = lyrics.lines.iter().map(|line| line.background.iter()
             .map(|(_, _, text)| text.as_str()).collect::<String>().into()).collect();
         Self {
+            has_translation: lyrics.has_translation(),
+            has_romanization: lyrics.has_romanization(),
             lyrics,
             active_motion: RefCell::new([None, None]),
+            studio: studio::Cache::default(),
             player_sweep: SweepCache::default(),
             desktop_sweep: SweepCache::default(),
             word_cache: WordShapeCache::default(),
@@ -395,6 +505,9 @@ impl LyricStage {
     ) -> AnyElement {
         let lines = &self.lyrics.lines;
         let active = self.lyrics.active(time);
+        if display.style.is_kinetic() {
+            return self.render_kinetic(window, palette.accent, width, height, time, display, seek);
+        }
         if !display.style.is_scrolling() && !display.reduced {
             return self.render_folia(palette, width, height, time, active, display, seek);
         }
@@ -416,14 +529,21 @@ impl LyricStage {
             })
             .clamp(0.0, lines.len().saturating_sub(1) as f32);
         let visible = (scroll.floor() as usize).min(lines.len().saturating_sub(1));
-        let font = (width * 0.072)
-            .clamp(19.0, 40.0);
+        // Reserve a previous and following line in short landscape windows.
+        let font = (width * 0.072).min(height * 0.15).clamp(19.0, 40.0);
         let line_height = font * 1.13;
         let subtitle_font = (font * 0.43).clamp(11.0, 17.0);
         let subtitle_height = subtitle_font * 1.2;
         let row_gap = (font * 0.58)
             .clamp(11.0, 23.0);
-        let origin = (height * 0.36 - font * 0.45).max(10.0);
+        // Anchor the entire song consistently instead of shifting the baseline
+        // when one line happens to have a translation and its neighbour does not.
+        let translated = (display.translation && self.has_translation)
+            || (display.romanization && self.has_romanization);
+        let prev_height = line_height + row_gap + if translated { subtitle_height + 6.0 } else { 0.0 };
+        let origin = (height * 0.36 - font * 0.45)
+            .max((prev_height + 6.0).min((height - line_height) * 0.5))
+            .max(10.0);
         let mut stage = div().relative().size_full().overflow_hidden();
 
         let first = visible.saturating_sub(4);
@@ -467,9 +587,7 @@ impl LyricStage {
             if row_top >= height {
                 break;
             }
-            let fade_distance = font * 0.95;
-            let edge_opacity = ((row_top + row_height * 0.45) / fade_distance).clamp(0.0, 1.0)
-                * ((height - row_top - row_height * 0.45) / fade_distance).clamp(0.0, 1.0);
+            let edge_opacity = lyric_edge_opacity(row_top, main_height, height, font);
             let opacity = depth_opacity
                 * if active.is_none() { 0.72 } else { 1.0 }
                 * edge_opacity;
@@ -811,6 +929,9 @@ impl LyricStage {
         if display.style == LyricStyle::Nebbia {
             let active_line = active.and_then(|i| self.lyrics.lines.get(i));
             let next_start = active.and_then(|i| self.lyrics.lines.get(i + 1).map(|l| l.start));
+            let typed = active_line.is_some_and(|l| {
+                !display.ink_ready || !crate::nebbia_ink::can_write_line(&l.text)
+            });
             let caption_text = active_line.map(|l| l.text.clone());
             let trans_text = active_line
                 .and_then(|l| l.translation.as_ref().filter(|_| display.translation).cloned());
@@ -825,16 +946,17 @@ impl LyricStage {
                             .absolute()
                             .left_0()
                             .right_0()
-                            .bottom(px((height * 0.04).clamp(6.0, 26.0)))
+                            .when(typed, |s| s.top_0().bottom_0().items_center())
+                            .when(!typed, |s| s.bottom(px((height * 0.04).clamp(6.0, 26.0))))
                             .flex()
                             .justify_center()
                             .child(
                                 div()
-                                    .max_w(px((width * 0.72).clamp(220.0, 520.0)))
+                                    .max_w(px(if typed { width * 0.89 } else { (width * 0.72).clamp(220.0, 520.0) }))
                                     .px(px(16.0))
                                     .py(px(7.0))
                                     .rounded(px(18.0))
-                                    .bg(gpui::rgba(0x16222844))
+                                    .bg(gpui::rgba(if typed { 0x1020279c } else { 0x16222844 }))
                                     .flex()
                                     .flex_col()
                                     .items_center()
@@ -843,9 +965,9 @@ impl LyricStage {
                                         col.child(
                                             div()
                                                 .text_center()
-                                                .text_size(px(11.5))
+                                                .text_size(px(if typed { (width * 0.048).clamp(17.0, 34.0) } else { 11.5 }))
                                                 .font_weight(FontWeight::MEDIUM)
-                                                .text_color(ink.opacity(0.68))
+                                                .text_color(ink.opacity(if typed { 0.96 } else { 0.68 }))
                                                 .child(txt),
                                         )
                                     })
@@ -1763,7 +1885,9 @@ impl LyricStage {
                 | LyricStyle::NeonEcho
                 | LyricStyle::Claddagh3D
                 | LyricStyle::Depth3D
-                | LyricStyle::Nebbia => unreachable!(),
+                | LyricStyle::Nebbia | LyricStyle::Cut | LyricStyle::Scatter
+                | LyricStyle::Inversion | LyricStyle::Mirror | LyricStyle::Strings
+                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album => unreachable!(),
             };
             motion.ensure_rows(row_limit);
             let motion = &*motion;
@@ -1793,7 +1917,9 @@ impl LyricStage {
                         | LyricStyle::NeonEcho
                         | LyricStyle::Claddagh3D
                         | LyricStyle::Depth3D
-                        | LyricStyle::Nebbia => unreachable!(),
+                        | LyricStyle::Nebbia | LyricStyle::Cut | LyricStyle::Scatter
+                | LyricStyle::Inversion | LyricStyle::Mirror | LyricStyle::Strings
+                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album => unreachable!(),
                     }
                 };
                 let featured = style == LyricStyle::Tilt && featured_row == Some(row);
@@ -1997,7 +2123,9 @@ impl LyricStage {
                 | LyricStyle::NeonEcho
                 | LyricStyle::Claddagh3D
                 | LyricStyle::Depth3D
-                | LyricStyle::Nebbia => unreachable!(),
+                | LyricStyle::Nebbia | LyricStyle::Cut | LyricStyle::Scatter
+                | LyricStyle::Inversion | LyricStyle::Mirror | LyricStyle::Strings
+                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album => unreachable!(),
             };
             let offset = if leaving { -transition } else { 1.0 - transition };
             let breath = if leaving { 0.0 } else { line_breathing(time, display.audio_energy.0) };
@@ -3262,6 +3390,13 @@ fn line_breathing(time: f64, bass_energy: f32) -> f32 {
         * (1.0 + bass_energy.clamp(0.0, 1.0) * 0.35)
 }
 
+fn lyric_edge_opacity(top: f32, main_height: f32, height: f32, font: f32) -> f32 {
+    // Use the visible text bounds. Optional subtitle space must not leave
+    // the bottom half of an already clipped line hanging under the toolbar.
+    let margin = top.min(height - top - main_height);
+    ((margin + font * 0.12) / (font * 0.56)).clamp(0., 1.)
+}
+
 fn scroll_depth(distance: f32) -> (f32, f32) {
     let focus_mix = 1.0 - ease((distance.min(1.0)) as f64);
     let opacity = (1.0 - 0.70 * distance.min(1.0) - 0.24 * (distance - 1.0).clamp(0.0, 1.0)).max(0.0);
@@ -3537,8 +3672,41 @@ mod tests {
     }
 
     #[test]
-    fn styles_expose_distinct_scenes_and_migrate_legacy_monet() {
-        assert_eq!(LyricStyle::ALL.len(), 11);
+    fn kinetic_lyrics_are_selectable_full_stage_scenes() {
+        for (id, name, backdrop) in [
+            ("roma", "罗马", "travertine"),
+            ("monet", "莫奈", "garden"),
+            ("album-color", "专辑取色", "spectrum"),
+            ("cut", "切镜", "newsprint"),
+            ("scatter", "星图", "midnight"),
+            ("inversion", "反相", "duotone"),
+            ("mirror", "水镜", "aqua"),
+            ("strings", "琴弦", "resonance"),
+        ] {
+            let style = LyricStyle::from_id(id);
+            assert_eq!(style.name_zh(), name);
+            assert_eq!(style.id(), id);
+            assert!(LyricStyle::CURATED.contains(&style));
+            assert!(style.hides_side_cover());
+            assert_eq!(style.paired_backdrop().id(), backdrop);
+            assert!(style.paired_backdrop().is_static(), "re-use the painted background across frames");
+        }
+    }
+
+    #[test]
+    fn scene_picker_keeps_reading_and_handwriting_alongside_art_themes() {
+        let choices: Vec<_> = LyricStyle::CURATED.into_iter().map(LyricStyle::id).collect();
+        assert_eq!(choices, ["roma", "monet", "album-color", "cut", "scatter", "inversion", "mirror", "strings", "nebbia", "scroll"]);
+        for s in LyricStyle::ALL {
+            assert_eq!(LyricStyle::from_id(s.id()), s);
+            assert!(LyricStyle::CURATED.contains(&s.current_scene()));
+            if choices.contains(&s.id()) { assert_eq!(s.current_scene(), s); }
+        }
+    }
+
+    #[test]
+    fn styles_expose_distinct_scenes_and_restore_monet() {
+        assert_eq!(LyricStyle::ALL.len(), 19);
         assert_eq!(LyricStyle::Scroll.id(), "scroll");
         assert_eq!(LyricStyle::Cadenza.id(), "cadenza");
         assert_eq!(LyricStyle::Classic.name_zh(), "流光");
@@ -3567,9 +3735,9 @@ mod tests {
             assert!(!style.scene_label_zh().is_empty());
         }
         // Curated unified scenes map 1-to-1 to distinct companion backdrops.
-        assert_eq!(LyricStyle::CURATED.len(), 7);
-        assert_eq!(LyricStyle::from_id("monet"), LyricStyle::Scroll);
-        assert!(!LyricStyle::CURATED.iter().any(|style| style.id() == "monet"));
+        assert_eq!(LyricStyle::CURATED.len(), 10);
+        assert_eq!(LyricStyle::from_id("monet"), LyricStyle::Monet);
+        assert!(LyricStyle::CURATED.iter().any(|style| style.id() == "monet"));
         let mut paired = std::collections::HashSet::new();
         for style in LyricStyle::CURATED {
             assert!(
@@ -3690,6 +3858,19 @@ mod tests {
         assert!(instant_end < 0.05);
         assert!(normal_end > 0.85);
         assert!(reveal_glow(Reveal::Fast, 0.06, 0.16) > 0.5);
+    }
+
+    #[test]
+    fn short_stage_fades_clipped_lyrics_and_preserves_the_active_line() {
+        for font in [19., 25., 40.] {
+            let line = font * 1.13;
+            let height = font * 6.6;
+            assert_eq!(lyric_edge_opacity(-line * 0.25, line, height, font), 0.);
+            assert_eq!(lyric_edge_opacity(height - line * 0.75, line, height, font), 0.);
+            assert_eq!(lyric_edge_opacity(height * 0.36, 2. * line, height, font), 1.);
+            let edge = |t: f32| lyric_edge_opacity(t * font, line, height, font);
+            assert!(edge(-0.1) < edge(0.) && edge(0.) < edge(0.24) && edge(0.24) < edge(0.5));
+        }
     }
 
     #[test]

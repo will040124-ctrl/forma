@@ -1,5 +1,10 @@
 //! Track-specific lighting and GPU/baked backdrop engine for the lyric stage.
 
+pub(crate) mod atmosphere;
+pub(crate) mod pigment;
+#[cfg(test)]
+pub(crate) use atmosphere::type_paper;
+
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -28,10 +33,18 @@ pub enum StageBackdropMode {
     NebbiaNight,
     FlutedGlass,
     Gradient,
+    Newsprint,
+    Midnight,
+    Duotone,
+    Aqua,
+    Resonance,
+    Travertine,
+    Garden,
+    Spectrum,
 }
 
 impl StageBackdropMode {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 16] = [
         Self::Latent,
         Self::LatentDither,
         Self::CinemaBokeh,
@@ -40,6 +53,14 @@ impl StageBackdropMode {
         Self::NebbiaNight,
         Self::FlutedGlass,
         Self::Gradient,
+        Self::Newsprint,
+        Self::Midnight,
+        Self::Duotone,
+        Self::Aqua,
+        Self::Resonance,
+        Self::Travertine,
+        Self::Garden,
+        Self::Spectrum,
     ];
 
     pub fn id(self) -> &'static str {
@@ -52,6 +73,14 @@ impl StageBackdropMode {
             Self::NebbiaNight => "nebbia-night",
             Self::FlutedGlass => "fluted-glass",
             Self::Gradient => "gradient",
+            Self::Newsprint => "newsprint",
+            Self::Midnight => "midnight",
+            Self::Duotone => "duotone",
+            Self::Aqua => "aqua",
+            Self::Resonance => "resonance",
+            Self::Travertine => "travertine",
+            Self::Garden => "garden",
+            Self::Spectrum => "spectrum",
         }
     }
 
@@ -65,6 +94,14 @@ impl StageBackdropMode {
             Self::NebbiaNight => "雾笺·雨夜",
             Self::FlutedGlass => "长虹玻璃",
             Self::Gradient => "经典渐变",
+            Self::Newsprint => "暖白印纸",
+            Self::Midnight => "深色墨底",
+            Self::Duotone => "双色印刷",
+            Self::Aqua => "月下潮汐",
+            Self::Resonance => "松墨弦场",
+            Self::Travertine => "洞石拱廊",
+            Self::Garden => "印象花园",
+            Self::Spectrum => "唱片色谱",
         }
     }
 
@@ -75,8 +112,29 @@ impl StageBackdropMode {
             .unwrap_or_default()
     }
 
+    pub fn is_kinetic(self) -> bool {
+        matches!(self, Self::Newsprint | Self::Midnight | Self::Duotone | Self::Aqua | Self::Resonance
+            | Self::Travertine | Self::Garden | Self::Spectrum)
+    }
+
+    pub fn lyric_palette(self, default: forma_ui::ControlPalette) -> forma_ui::ControlPalette {
+        match self {
+            Self::Newsprint | Self::Travertine | Self::Garden => forma_ui::ControlPalette::LIGHT,
+            Self::Spectrum | Self::Aqua | Self::NebbiaNight | Self::NebbiaCover | Self::Midnight | Self::Duotone | Self::Resonance => {
+                forma_ui::ControlPalette::DARK
+            }
+            _ => default,
+        }
+    }
+
+    fn uses_dark_paper(self, light_theme: bool) -> bool {
+        use forma_ui::ControlPalette;
+        self.lyric_palette(if light_theme { ControlPalette::LIGHT } else { ControlPalette::DARK })
+            .is_dark()
+    }
+
     pub fn is_static(self) -> bool {
-        matches!(
+        self.is_kinetic() || matches!(
             self.for_renderer(cfg!(windows)),
             Self::FlutedGlass | Self::Gradient
         )
@@ -175,6 +233,7 @@ impl AudioEnvelope {
 }
 
 enum BackdropJobKind {
+    Typography(StageBackdropMode, u32, [u32;6], u64),
     Gradient {
         composition: Composition,
         art_colors: [u32; 3],
@@ -210,8 +269,26 @@ struct BackdropJob {
     kind: BackdropJobKind,
 }
 
+/// An available stroke table alone does not mean the GPU is already
+/// displaying the matching lyrics. Keep the text fallback through warm-up,
+/// asynchronous song changes and seeks. Never retain an entire past song.
+struct InkFrame {
+    lyrics: std::sync::Weak<crate::lyrics_page::LoadedLyrics>,
+    time: f64,
+    epoch: u64,
+}
+
+impl InkFrame {
+    fn matches(&self, lyrics: &Arc<crate::lyrics_page::LoadedLyrics>, time: f64) -> bool {
+        self.lyrics.as_ptr() == Arc::as_ptr(lyrics)
+            && self.epoch == crate::nebbia_ink::strokes_epoch()
+            && (self.time - time).abs() <= 0.55
+    }
+}
+
 struct BackdropResult {
     generation: u64,
+    ink: Option<InkFrame>,
     image: Arc<RenderImage>,
     blur: Option<Arc<forma_gpu::BlurredBackdrop>>,
 }
@@ -299,7 +376,11 @@ impl BackdropWorker {
                         continue;
                     };
 
+                    let mut ink = None;
                     let rgba_opt = match job.kind {
+                        BackdropJobKind::Typography(mode, tint, album, song) => {
+                            Some(pigment::plate(mode, tint, album, song, job.width, job.height))
+                        }
                         BackdropJobKind::Gradient {
                             composition,
                             art_colors,
@@ -338,6 +419,11 @@ impl BackdropWorker {
                             let mask_w = (job.width / 2).max(160);
                             let mask_h = (job.height / 2).max(90);
                             let wipe_ref = wipe.as_ref().map(|(lyrics, t, rec)| {
+                                ink = Some(InkFrame {
+                                    lyrics: Arc::downgrade(lyrics),
+                                    time: *t,
+                                    epoch: crate::nebbia_ink::strokes_epoch(),
+                                });
                                 let (mask, extra_drops, spotlight) =
                                     nebbia_painter.render_frame(lyrics, *t, *rec, mask_w, mask_h);
                                 NebbiaWipe {
@@ -405,6 +491,7 @@ impl BackdropWorker {
                         {
                             *out = Some(BackdropResult {
                                 generation: job.generation,
+                                ink,
                                 image,
                                 blur,
                             });
@@ -544,6 +631,8 @@ impl WallpaperBackdrop {
 
 /// Manages offscreen GPU/baked `RenderImage` caching, smooth crossfades, and cleanup for `AppState`.
 pub struct StageBackdropCache {
+    pub(crate) light: atmosphere::Light,
+    ink: Option<InkFrame>,
     image: Option<Arc<RenderImage>>,
     prev_image: Option<Arc<RenderImage>>,
     crossfade: MotionValue,
@@ -573,6 +662,8 @@ pub struct StageBackdropCache {
 impl Default for StageBackdropCache {
     fn default() -> Self {
         Self {
+            light: atmosphere::Light::default(),
+            ink: None,
             image: None,
             prev_image: None,
             crossfade: MotionValue::new(1.0, MotionPreset::Gentle).with_bounded_spring(),
@@ -777,14 +868,19 @@ impl StageBackdropCache {
         moving
     }
 
-    fn begin_crossfade(&mut self, reduced: bool, window: &mut Window) {
-        if reduced {
-            if let Some(old) = self.prev_image.take() {
-                let _ = window.drop_image(old);
-            }
-            self.crossfade.jump_to(1.0);
-            return;
+    fn discard_layers(&mut self, window: &mut Window) {
+        self.replace_image(None, window);
+        if let Some(old) = self.prev_image.take() {
+            let _ = window.drop_image(old);
         }
+        self.crossfade.jump_to(1.0);
+        self.ink = None;
+        self.feed.clear(window);
+        self.last_blur_update = None;
+        self.last_gpu_frame = None;
+    }
+
+    fn begin_crossfade(&mut self, window: &mut Window) {
         if let Some(current) = self.image.take() {
             if let Some(older) = self.prev_image.replace(current) {
                 let _ = window.drop_image(older);
@@ -807,8 +903,15 @@ impl StageBackdropCache {
         self.worker.get_or_insert_with(BackdropWorker::spawn)
     }
 
+    pub(crate) fn ink_ready(&self, lyrics: &Arc<crate::lyrics_page::LoadedLyrics>, time: f64) -> bool {
+        self.image.is_some()
+            && self.crossfade.value() >= 0.50
+            && self.ink.as_ref().is_some_and(|stamp| stamp.matches(lyrics, time))
+    }
+
     pub fn has_inflight_work(&self) -> bool {
-        self.worker.as_ref().is_some_and(BackdropWorker::has_work)
+        self.pending_resize.is_some_and(|(_, since)| since.elapsed() < Duration::from_millis(160))
+            || self.worker.as_ref().is_some_and(BackdropWorker::has_work)
     }
 
     pub(crate) fn poll_worker(&mut self, now: Instant, window: &mut Window) {
@@ -818,6 +921,7 @@ impl StageBackdropCache {
         if res.generation != self.generation {
             return;
         }
+        self.ink = res.ink;
         self.replace_image(Some(res.image), window);
         if let Some(frame) = res.blur {
             self.feed.update(frame, window);
@@ -839,15 +943,9 @@ impl StageBackdropCache {
 
     pub fn clear(&mut self, window: &mut Window) {
         self.generation = self.generation.wrapping_add(1);
-        self.replace_image(None, window);
-        if let Some(old) = self.prev_image.take() {
-            let _ = window.drop_image(old);
-        }
-        self.crossfade.jump_to(1.0);
-        self.feed.clear(window);
+        self.discard_layers(window);
         self.last_mode = None;
-        self.last_gpu_frame = None;
-        self.last_blur_update = None;
+        self.pending_resize = None;
         self.cover_rgba = None;
         if let Some(w) = &self.worker {
             w.release(true, true);
@@ -861,7 +959,30 @@ impl StageBackdropCache {
     /// crossfade) for secondary surfaces such as the Hub Play card, avoiding
     /// duplicate GPU dispatches or cache thrashing.
     pub fn render_cached_layer(&self, radius: Pixels) -> Option<AnyElement> {
-        self.compose_layers(radius)
+        let base = self.compose_layers(radius).or_else(|| {
+            // A matching neutral base also keeps the toolbar legible during
+            // the very first frame or on machines without the GPU renderer.
+            let color = match self.last_mode? {
+                StageBackdropMode::Newsprint => 0xf3f0e6,
+                StageBackdropMode::Midnight => 0x111625,
+                StageBackdropMode::Duotone => 0x14121d,
+                StageBackdropMode::Aqua => 0x091c31,
+                StageBackdropMode::Resonance => 0x0a1617,
+                StageBackdropMode::Travertine => 0xefe3cc,
+                StageBackdropMode::Garden => 0xe0ecd9,
+                StageBackdropMode::Spectrum => 0x171324,
+                StageBackdropMode::NebbiaCover | StageBackdropMode::NebbiaNight => 0x354c59,
+                _ => return None,
+            };
+            Some(canvas(|_, _, _| (), move |area, _, window, _| {
+                forma_ui::paint_squircle_fill(window, area, f32::from(radius), CONTINUOUS_RECT_SMOOTHNESS, rgb(color));
+            }).size_full().into_any_element())
+        })?;
+        if let Some(mode) = self.last_mode.filter(|m| m.is_kinetic()) {
+            let layer = self.light.layer(mode, radius);
+            return Some(div().absolute().inset_0().child(base).child(layer).into_any_element());
+        }
+        Some(base)
     }
 
     fn compose_layers(&self, radius: Pixels) -> Option<AnyElement> {
@@ -917,6 +1038,10 @@ impl StageBackdropCache {
         self.last_gpu_frame = None;
     }
 
+    pub(crate) fn album_colors(&self) -> [u32; 6] {
+        self.palette6
+    }
+
     fn stage_palette(&self, now: Instant, reduced: bool) -> [u32; 6] {
         let Some(start) = self.palette_started.filter(|_| !reduced) else {
             return self.palette6;
@@ -930,14 +1055,16 @@ impl StageBackdropCache {
     fn resolve_render_size(
         &mut self,
         window: &Window,
+        card_size: Option<(f32, f32)>,
         max_long_edge: u32,
         immediate: bool,
         now: Instant,
     ) -> ((u32, u32), bool) {
         let vs = window.viewport_size();
         let dpi = window.scale_factor().clamp(1.0, 2.5);
-        let mut w = (f32::from(vs.width) * dpi).round().max(160.0);
-        let mut h = (f32::from(vs.height) * dpi).round().max(120.0);
+        let (width, height) = card_size.unwrap_or((vs.width.into(), vs.height.into()));
+        let mut w = (width * dpi).round().max(160.0);
+        let mut h = (height * dpi).round().max(120.0);
         let long = w.max(h);
         if long > max_long_edge as f32 {
             let s = max_long_edge as f32 / long;
@@ -990,6 +1117,7 @@ impl StageBackdropCache {
         reduced: bool,
         immersive_mix: f32,
         radius: Pixels,
+        card_size: Option<(f32, f32)>,
         nebbia_lyrics: Option<(Arc<crate::lyrics_page::LoadedLyrics>, f64)>,
         window: &mut Window,
     ) -> AnyElement {
@@ -1002,6 +1130,12 @@ impl StageBackdropCache {
             self.last_song != song_id || self.last_light != light || self.last_cover_key != ckey;
         let mode_changed = self.last_mode != Some(mode);
         let mix_moved = (immersive_mix - self.last_immersive_mix).abs() > 0.002;
+        let contrast_flip = (mode_changed || theme_changed) && self.last_mode.is_some_and(|old| {
+            old.uses_dark_paper(self.last_light) != mode.uses_dark_paper(light)
+        });
+        let stale_ink = self.ink.as_ref().is_some_and(|frame| {
+            nebbia_lyrics.as_ref().is_none_or(|(lyrics, time)| !frame.matches(lyrics, *time))
+        });
 
         let needs_cover_rgba = mode == StageBackdropMode::NebbiaCover;
         let mut raw_cover: Option<(u32, u32, Vec<u8>)> = None;
@@ -1064,7 +1198,7 @@ impl StageBackdropCache {
         );
         if mode_changed && self.last_mode.is_some() {
             let rel_nebbia = was_nebbia && !is_nebbia;
-            let rel_stage = is_nebbia || mode == StageBackdropMode::Gradient;
+            let rel_stage = is_nebbia || mode == StageBackdropMode::Gradient || mode.is_kinetic();
             if (rel_nebbia || rel_stage)
                 && let Some(w) = &self.worker
             {
@@ -1072,16 +1206,21 @@ impl StageBackdropCache {
             }
         }
         let static_mode = mode.is_static();
-        if (mode_changed && self.last_mode.is_some())
-            || theme_changed
-            || (static_mode && song_or_theme_changed && self.last_mode.is_some())
-        {
-            self.begin_crossfade(reduced, window);
+        let transition = self.last_mode.is_some()
+            && (mode_changed || theme_changed || (static_mode && song_or_theme_changed));
+        // The toolbar and lyric ink already use the incoming palette. A previous
+        // sheet with the opposite contrast, or an old line baked into the rain,
+        // cannot be used as the base while the new render is in flight.
+        if stale_ink || contrast_flip || (transition && (reduced || was_nebbia)) {
+            self.discard_layers(window);
+        } else if transition {
+            self.begin_crossfade(window);
         }
         self.last_mode = Some(mode);
         self.last_immersive_mix = immersive_mix;
 
         let max_edge = match mode {
+            mode if mode.is_kinetic() => 1024,
             StageBackdropMode::NebbiaCover | StageBackdropMode::NebbiaNight
                 if nebbia_lyrics.is_some() =>
             {
@@ -1092,15 +1231,35 @@ impl StageBackdropCache {
             _ => 960,
         };
         let ((render_w, render_h), size_changed) =
-            self.resolve_render_size(window, max_edge, self.image.is_none() || mode_changed, now);
-        let force_blur = mode_changed || song_or_theme_changed || size_changed;
+            self.resolve_render_size(window, card_size, max_edge, self.image.is_none() || mode_changed, now);
+        let force_blur = mode_changed || song_or_theme_changed || size_changed || stale_ink;
         if force_blur {
+            if mode_changed || song_or_theme_changed {
+                self.ink = None;
+            }
             self.generation = self.generation.wrapping_add(1);
         }
         let want_blur = self.want_blur_now(force_blur, now);
         let generation = self.generation;
 
         match mode {
+            StageBackdropMode::Newsprint | StageBackdropMode::Midnight | StageBackdropMode::Duotone
+            | StageBackdropMode::Aqua | StageBackdropMode::Resonance
+            | StageBackdropMode::Travertine | StageBackdropMode::Garden | StageBackdropMode::Spectrum => {
+                let album=self.palette6;
+                // Cache the detailed grain, animate the lighting over it in
+                // render_cached_layer without texture uploads on every beat.
+                if self.last_gpu_frame.is_none() || mode_changed || song_or_theme_changed || size_changed {
+                    self.ensure_worker().submit(BackdropJob {
+                        generation,
+                        width: render_w,
+                        height: render_h,
+                        want_blur: true,
+                        kind: BackdropJobKind::Typography(mode, art_colors[2], album, song_id),
+                    });
+                    self.last_gpu_frame = Some(now);
+                }
+            }
             StageBackdropMode::Gradient => {
                 if self.last_gpu_frame.is_none() || mode_changed || song_or_theme_changed || size_changed {
                     self.ensure_worker().submit(BackdropJob {
@@ -1349,7 +1508,7 @@ impl StageBackdropCache {
             }
         }
 
-        if let Some(layers) = self.compose_layers(radius) {
+        if let Some(layers) = self.render_cached_layer(radius) {
             return layers;
         }
 
@@ -1689,8 +1848,57 @@ mod tests {
     }
 
     #[test]
+    fn handwriting_frame_must_match_lyrics_time_and_stroke_epoch() {
+        let make = || Arc::new(crate::lyrics_page::LoadedLyrics { lines: vec![], word_timed: false });
+        let lyrics = make();
+        let other = make();
+        let stamp = InkFrame {
+            lyrics: Arc::downgrade(&lyrics),
+            time: 2.5,
+            epoch: crate::nebbia_ink::strokes_epoch(),
+        };
+        assert!(!stamp.matches(&other, 2.5));
+        assert!(!stamp.matches(&lyrics, 10.0));
+        assert!(!StageBackdropCache::default().ink_ready(&lyrics, 2.5));
+        assert_eq!(Arc::strong_count(&lyrics), 1);
+    }
+
+    #[test]
+    fn stage_contrast_follows_the_scene_when_the_outer_theme_changes() {
+        use StageBackdropMode::*;
+        for light in [true, false] {
+            assert!(NebbiaNight.uses_dark_paper(light));
+            assert!(Midnight.uses_dark_paper(light));
+            assert!(!Newsprint.uses_dark_paper(light));
+            assert!(Aqua.uses_dark_paper(light));
+            assert_eq!(Gradient.uses_dark_paper(light), !light);
+        }
+    }
+
+    #[test]
+    fn kinetic_modes_preserve_contrast_for_white_or_black_covers() {
+        for tint in [0xffffff, 0x000000, 0x00ff66] {
+            for mode in StageBackdropMode::ALL.into_iter().filter(|m| m.is_kinetic()) {
+                let paper = type_paper(mode, tint, 120, 72);
+                for pixel in paper.chunks_exact(4) {
+                    assert_eq!(pixel[3], 255);
+                    if matches!(mode,StageBackdropMode::Garden | StageBackdropMode::Travertine) {
+                        // Pigmented edges frame a light reading area (tested in pigment).
+                        continue;
+                    }
+                    if mode == StageBackdropMode::Newsprint {
+                        assert!(pixel[..3].iter().all(|&c| c > 200));
+                    } else {
+                        assert!(pixel[..3].iter().all(|&c| c < 100));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn stage_backdrop_modes_roundtrip() {
-        assert_eq!(StageBackdropMode::ALL.len(), 8);
+        assert_eq!(StageBackdropMode::ALL.len(), 16);
         assert_eq!(StageBackdropMode::from_id("monet"), StageBackdropMode::Latent);
         assert_eq!(StageBackdropMode::CinemaBokeh.id(), "cinema-bokeh");
         assert_eq!(StageBackdropMode::LiquidChrome.id(), "liquid-chrome");

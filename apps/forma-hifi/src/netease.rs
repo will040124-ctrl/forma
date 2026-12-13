@@ -326,6 +326,24 @@ fn lyric_title_match(expected: &str, got: &str) -> u8 {
     }
 }
 
+// A partial title alone can select unrelated lyrics for an untagged file.
+// Keep fuzzy candidates available in the manual version picker.
+fn automatic_lyric_match(title: &str, artist: &str, candidate: &str, performer: &str) -> bool {
+    match lyric_title_match(title, &normalize_key(candidate)) {
+        0 => true,
+        1 => !artist.is_empty() && lyric_title_match(artist, &normalize_key(performer)) < 2,
+        _ => false,
+    }
+}
+
+#[test]
+fn partial_lyric_titles_need_a_matching_artist_for_automatic_selection() {
+    assert!(!automatic_lyric_match("静音播放测试", "", "静音播放", "某歌手"));
+    assert!(!automatic_lyric_match("longsong", "artist", "Song", "someone"));
+    assert!(automatic_lyric_match("longsong", "", "Long Song", "someone"));
+    assert!(automatic_lyric_match("longsonglive", "artist", "Long Song", "Artist"));
+}
+
 async fn lyric_candidates(omni: &Omni, query: &LyricQuery) -> Result<Vec<OnlineSong>, String> {
     let search = format!("{} {}", query.title, query.artist);
     let page = match tokio::time::timeout(
@@ -878,10 +896,11 @@ pub fn spawn(cache_dir: PathBuf) -> Worker {
                     rt.spawn(async move {
                         let request = LyricRequest::Local(track);
                         let expected = normalize_key(&query.title);
+                        let artist = normalize_key(&query.artist);
                         match lyric_candidates(&omni, &query).await {
                             Ok(candidates) => {
                                 let matched = candidates.into_iter().find(|song| {
-                                    lyric_title_match(&expected, &normalize_key(&song.title)) < 2
+                                    automatic_lyric_match(&expected, &artist, &song.title, &song.artist)
                                 });
                                 if let Some(song) = matched {
                                     send_lyrics(&omni, &etx, request, &song).await;

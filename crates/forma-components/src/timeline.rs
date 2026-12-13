@@ -21,6 +21,43 @@ pub fn timeline_value_at(x: f32, width: f32, duration: f32) -> f32 {
     (x / width).clamp(0.0, 1.0) * duration
 }
 
+/// Pointer inspection is separate from the drag preview and never seeks on hover.
+#[derive(Clone, Default)]
+pub struct ScrubInspector(Rc<Cell<Option<ScrubPoint>>>);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrubPoint {
+    pub seconds: f32,
+    pub anchor_x: f32,
+    pub fine: bool,
+    pointer_x: f32,
+    relative: bool,
+}
+
+impl ScrubInspector {
+    pub fn point(&self) -> Option<ScrubPoint> { self.0.get() }
+    pub fn clear(&self) { self.0.set(None); }
+
+    fn sample(&self, rail: (f32, f32, f32), x: f32, y: f32, duration: f32, dragging: bool) -> f32 {
+        let (left, width, center) = rail;
+        let fine = dragging && center - y >= 36.0;
+        // Stay relative after leaving fine mode so lowering the pointer never
+        // jumps back to the absolute position under it.
+        let previous = self.point().filter(|p| dragging && width > 0.0 && (fine || p.relative));
+        let seconds = if let Some(p) = previous {
+            let speed = if fine { 0.1 } else { 1.0 };
+            (p.seconds + (x - p.pointer_x) * speed * duration / width).clamp(0.0, duration)
+        } else {
+            timeline_value_at(x - left, width, duration)
+        };
+        self.0.set(Some(ScrubPoint {
+            seconds, fine, pointer_x: x, relative: previous.is_some(),
+            anchor_x: left + width * seconds / duration.max(f32::EPSILON),
+        }));
+        seconds
+    }
+}
+
 /// Compact playback timeline. Mouse motion previews the new position; the
 /// engine is called only on release or on a keyboard adjustment.
 pub struct MediaScrubber<V> {
@@ -31,6 +68,8 @@ pub struct MediaScrubber<V> {
     preview: Rc<Cell<Option<f32>>>,
     seek: Rc<dyn Fn(&mut V, f32, &mut Window, &mut Context<V>)>,
     tactile_motion: Option<bool>,
+    inspector: Option<ScrubInspector>,
+    waveform: Option<std::sync::Arc<[f32]>>,
 }
 
 impl<V: 'static> MediaScrubber<V> {
@@ -42,7 +81,14 @@ impl<V: 'static> MediaScrubber<V> {
         preview: Rc<Cell<Option<f32>>>,
         seek: impl Fn(&mut V, f32, &mut Window, &mut Context<V>) + 'static,
     ) -> Self {
-        Self { id, duration: duration.max(0.0), position, focus: focus.clone(), preview, seek: Rc::new(seek), tactile_motion: None }
+        Self { id, duration: duration.max(0.0), position, focus: focus.clone(), preview, seek: Rc::new(seek), tactile_motion: None, inspector: None, waveform: None }
+    }
+
+    /// Enable hover inspection and 10x finer scrubbing 36px above the rail.
+    pub fn inspect(mut self, inspector: ScrubInspector, waveform: Option<std::sync::Arc<[f32]>>) -> Self {
+        self.inspector = Some(inspector);
+        self.waveform = waveform;
+        self
     }
 
     pub fn tactile(mut self, reduced_motion: bool) -> Self {
@@ -59,15 +105,28 @@ impl<V: 'static> MediaScrubber<V> {
         let visual_id = crate::support::sub_id(&self.id, "scrubber-lane");
         let shadow = crate::support::cap_shadow(palette);
         let ratio = if duration > 0.0 { playing_position / duration } else { 0.0 };
-        let rail = Rc::new(Cell::new((0.0, 0.0)));
+        let rail = Rc::new(Cell::new((0.0, 0.0, 0.0)));
         let paint_rail = rail.clone();
-        let value_at = move |x: f32| {
-            let (left, width) = rail.get();
-            timeline_value_at(x - left, width, duration)
+        let inspector = self.inspector.clone();
+        let waveform = self.waveform.filter(|bins| !bins.is_empty());
+        let value_at = move |position: gpui::Point<gpui::Pixels>, dragging: bool| {
+            let (left, width, center) = rail.get();
+            let x = f32::from(position.x);
+            match &inspector {
+                Some(i) => i.sample((left, width, center), x, position.y.into(), duration, dragging),
+                None => timeline_value_at(x - left, width, duration),
+            }
         };
         let down_value = value_at.clone();
+        let hover_value = value_at.clone();
         let move_value = value_at.clone();
         let release_value = value_at;
+        let end_inspection = self.inspector.clone();
+        let release_inspection = self.inspector.clone();
+        let hover_inspection = self.inspector.clone();
+        let key_inspection = self.inspector;
+        let hover_preview = self.preview.clone();
+        let leave_preview = self.preview.clone();
         let move_preview = self.preview.clone();
         let release_preview = self.preview.clone();
         let release_seek = self.seek.clone();
@@ -75,13 +134,11 @@ impl<V: 'static> MediaScrubber<V> {
             if move_preview.get().is_none() {
                 return;
             }
-            let value = move_value(f32::from(event.position.x));
+            let value = move_value(event.position, true);
             if event.pressed_button == Some(MouseButton::Left) {
-                if move_preview.get() == Some(value) {
-                    return;
-                }
                 move_preview.set(Some(value));
             } else if move_preview.take().is_some() {
+                if let Some(i) = &end_inspection { i.clear(); }
                 release_seek(view, value, window, cx);
             }
             cx.notify();
@@ -89,7 +146,9 @@ impl<V: 'static> MediaScrubber<V> {
         let release_seek = self.seek.clone();
         let finish_drag = cx.listener(move |view, event: &MouseUpEvent, window, cx| {
             if event.button == MouseButton::Left && release_preview.take().is_some() {
-                release_seek(view, release_value(f32::from(event.position.x)), window, cx);
+                let value = release_value(event.position, true);
+                if let Some(i) = &release_inspection { i.clear(); }
+                release_seek(view, value, window, cx);
                 cx.notify();
             }
         });
@@ -104,8 +163,18 @@ impl<V: 'static> MediaScrubber<V> {
             .border_color(rgba(0x00000000))
             .focus_visible(move |s| s.border_color(rgb(palette.focus_ring)))
             .when(duration > 0.0, |s| s.cursor_pointer())
-            .when(motion.is_some(), |s| {
+            .when(duration > 0.0 && hover_inspection.is_some(), |s| {
+                s.on_mouse_move(cx.listener(move |_, event: &MouseMoveEvent, _, cx| {
+                    if hover_preview.get().is_none() && event.pressed_button.is_none() {
+                        hover_value(event.position, false);
+                        cx.notify();
+                    }
+                }))
+            })
+            .when(motion.is_some() || hover_inspection.is_some(), |s| {
                 s.on_hover(cx.listener(move |_, &is_hovered: &bool, _, cx| {
+                    if !is_hovered && leave_preview.get().is_none()
+                        && let Some(i) = &hover_inspection { i.clear(); }
                     hovered.set(is_hovered);
                     cx.notify();
                 }))
@@ -130,7 +199,7 @@ impl<V: 'static> MediaScrubber<V> {
                 let width = (f32::from(bounds.size.width) - INSET * 2.0).max(0.0);
                 let left = bounds.origin.x + px(INSET);
                 let center = bounds.origin.y + bounds.size.height / 2.0;
-                paint_rail.set((f32::from(left), width));
+                paint_rail.set((f32::from(left), width, center.into()));
                 if width == 0.0 { return; }
                 let (engage, press) = if let Some(visual) = visual {
                     let engaged = duration > 0.0
@@ -161,7 +230,8 @@ impl<V: 'static> MediaScrubber<V> {
                 } else {
                     (0.0, if active { 1.0 } else { 0.0 })
                 };
-                let thickness = 4.0 + 3.5 * engage;
+                let wave = if waveform.is_some() { press } else { 0.0 };
+                let thickness = (4.0 + 3.5 * engage) * (1.0 - 0.80 * wave);
                 let half_t = px(thickness * 0.5);
                 let rail_bounds = Bounds {
                     origin: point(left, center - half_t),
@@ -191,6 +261,22 @@ impl<V: 'static> MediaScrubber<V> {
                     };
                     if let Some(fill_path) = crate::slider::smooth_capsule_path(fill_bounds) {
                         window.paint_path(fill_path, cap_finish(rgb(palette.accent), 0.0));
+                    }
+                }
+                if wave > 0.01 && let Some(samples) = waveform.as_deref() {
+                    let count = ((width / 3.0) as usize).clamp(1, samples.len());
+                    let pitch = width / count as f32;
+                    for i in 0..count {
+                        let span = &samples[i * samples.len() / count..(i + 1) * samples.len() / count];
+                        let level = span.iter().copied().fold(0.0_f32, f32::max).clamp(0.0, 1.0);
+                        let h = (2.0 + 18.0 * level) * wave;
+                        let offset = (i as f32 + 0.5) * pitch;
+                        let bar = Bounds {
+                            origin: point(left + px(offset - 0.31 * pitch), center - px(h * 0.5)),
+                            size: size(px(0.62 * pitch), px(h)),
+                        };
+                        let color = if offset <= progress { rgb(palette.accent) } else { rgb(palette.text_muted).opacity(0.56) };
+                        window.paint_quad(gpui::fill(bar, color.opacity(wave)));
                     }
                 }
                 let x = left + px(progress);
@@ -241,7 +327,7 @@ impl<V: 'static> MediaScrubber<V> {
         let key_seek = self.seek;
         scrub.on_mouse_down(MouseButton::Left, cx.listener(move |_, event: &MouseDownEvent, window, cx| {
             focus.focus(window, cx);
-            down_preview.set(Some(down_value(f32::from(event.position.x))));
+            down_preview.set(Some(down_value(event.position, false)));
             cx.stop_propagation();
             cx.notify();
         }))
@@ -253,6 +339,7 @@ impl<V: 'static> MediaScrubber<V> {
                 "home" => 0.0,
                 "end" => duration,
                 "escape" if key_preview.take().is_some() => {
+                    if let Some(i) = &key_inspection { i.clear(); }
                     cx.stop_propagation();
                     cx.notify();
                     return;
@@ -502,6 +589,20 @@ impl<V: 'static> Timeline<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspect_is_absolute_until_fine_drag_and_preserves_release_position() {
+        let i = ScrubInspector::default();
+        let rail = (10.0, 200.0, 80.0);
+        assert_eq!(i.sample(rail, 110.0, 80.0, 100.0, false), 50.0);
+        assert_eq!(i.sample(rail, 150.0, 30.0, 100.0, true), 52.0);
+        assert!(i.point().unwrap().fine);
+        assert_eq!(i.sample(rail, 150.0, 80.0, 100.0, true), 52.0);
+        assert_eq!(i.sample(rail, 500.0, 80.0, 100.0, true), 100.0);
+        i.clear();
+        assert!(i.point().is_none());
+        assert_eq!(i.sample(rail, 20.0, 80.0, 100.0, false), 5.0);
+    }
 
     #[test]
     fn seek_maps_and_clamps() {

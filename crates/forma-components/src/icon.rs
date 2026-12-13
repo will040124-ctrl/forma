@@ -187,6 +187,8 @@ impl IconKind {
 #[derive(Clone)]
 pub enum IconSource {
     Builtin(IconKind),
+    /// Continuous play (0) to pause (1) silhouette, tinted like builtin icons.
+    PlayPause(f32),
     /// Closed polygons in a unit box, same convention as [`IconKind`].
     Polygons(Rc<Vec<Vec<[f32; 2]>>>),
     /// Raw SVG bytes. Rendered as authored — GPUI cannot retint an SVG, so use
@@ -215,7 +217,7 @@ impl IconSource {
                 .map(|polygon| polygon.to_vec())
                 .collect(),
             IconSource::Polygons(polygons) => polygons.as_ref().clone(),
-            IconSource::Svg(_) => Vec::new(),
+            IconSource::PlayPause(_) | IconSource::Svg(_) => Vec::new(),
         }
     }
 }
@@ -430,6 +432,28 @@ impl VectorPen {
             window.paint_path(path, color);
         }
     }
+}
+
+// Split the triangle on a vertical chord. Its two halves open into bars
+// without rotating the tip or moving the control's optical centre.
+fn draw_play_pause(pen: &mut VectorPen, mix: f32) {
+    let t = mix.clamp(0.0, 1.0);
+    if t <= 0.001 {
+        return draw_icon_kind(pen, IconKind::Play);
+    }
+    if t >= 0.999 {
+        return draw_icon_kind(pen, IconKind::Pause);
+    }
+    let blend = |a: f32, b: f32| a + (b - a) * t;
+    let a = blend(7.2, 6.1);
+    let b = blend(12.7, 10.4);
+    let c = blend(12.7, 13.6);
+    let d = blend(19.8, 17.9);
+    let outer = blend(4.9, 5.2);
+    let chord = blend(8.0, 5.2);
+    let tip = blend(12.0, 5.2);
+    pen.fill_rounded_polygon(&[(a, outer), (b, chord), (b, 24.0-chord), (a, 24.0-outer)], 1.65);
+    pen.fill_rounded_polygon(&[(c, chord), (d, tip), (d, 24.0-tip), (c, 24.0-chord)], 1.65);
 }
 
 fn draw_icon_kind(pen: &mut VectorPen, kind: IconKind) {
@@ -743,7 +767,7 @@ impl Icon {
         }
 
         let color: Hsla = rgba((self.color << 8) | (self.alpha * 255.0).round() as u32).into();
-        if let IconSource::Builtin(kind) = self.source {
+        if matches!(self.source, IconSource::Builtin(_) | IconSource::PlayPause(_)) {
             return div()
                 .w(px(size))
                 .h(px(size))
@@ -758,7 +782,11 @@ impl Icon {
                                 .min(f32::from(bounds.size.height))
                                 .max(1.0);
                             let mut pen = VectorPen::new(ox, oy, scale);
-                            draw_icon_kind(&mut pen, kind);
+                            match self.source {
+                                IconSource::Builtin(kind) => draw_icon_kind(&mut pen, kind),
+                                IconSource::PlayPause(t) => draw_play_pause(&mut pen, t),
+                                _ => unreachable!(),
+                            }
                             pen.finish(window, color);
                         },
                     )

@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use crate::{
     GlassBackdropFrame, paint_squircle_border, paint_squircle_fill, paint_squircle_image, paint_squircle_shadow,
-    squircle_inner_stroke_path,
+    glass_plate::paint_refracted_backdrop,
 };
 use forma_geometry::CONTINUOUS_RECT_SMOOTHNESS;
 use forma_material::{SurfaceMaterial, SurfaceMaterialConfig};
@@ -169,6 +169,7 @@ pub fn paint_surface_material_region(
     if bw <= 1.0 || bh <= 1.0 {
         return;
     }
+    let radius = crate::squircle::fitted_radius(bounds, radius);
     let smoothness = CONTINUOUS_RECT_SMOOTHNESS;
     let light_theme = !palette.is_dark();
     let tokens = config.resolve(light_theme);
@@ -177,115 +178,68 @@ pub fn paint_surface_material_region(
     // 2. Live backdrop sampling (skipped for opaque CeramicMatte).
     let sampled = tokens.refract_scale > 1.0
         && backdrop.is_some_and(|frame| {
+            if config.material != SurfaceMaterial::FlutedRibbed || tokens.flute_count == 0 {
+                return paint_refracted_backdrop(
+                    window, bounds, stage, radius, frame, tokens.refract_scale, tokens.rim_lip,
+                );
+            }
             let overlap = bounds.intersect(&stage);
             if overlap.size.width <= px(0.0) || overlap.size.height <= px(0.0) {
                 return false;
             }
-            if config.material == SurfaceMaterial::FlutedRibbed && tokens.flute_count > 0 {
-                // Ribbed vertical lens sampling: render base backdrop + per-flute shifted strips.
-                let ok = paint_squircle_image(
-                    window,
-                    bounds,
-                    stage,
-                    radius,
-                    smoothness,
-                    frame.image.clone(),
-                )
-                .is_ok();
-                if ok && bw > 40.0 {
-                    let flutes = tokens.flute_count.clamp(6, 48) as usize;
-                    let flute_w = bw / flutes as f32;
-                    let sx = f32::from(stage.origin.x);
-                    let sy = f32::from(stage.origin.y);
-                    let sw = f32::from(stage.size.width);
-                    let sh = f32::from(stage.size.height);
-                    for i in 0..flutes {
-                        let lx0 = i as f32 * flute_w;
-                        let lx1 = lx0 + flute_w;
-                        let inset = squircle_vertical_inset(lx0, bw, radius)
-                            .max(squircle_vertical_inset(lx1, bw, radius));
-                        let h_avail = bh - inset * 2.0;
-                        if h_avail <= 2.0 {
-                            continue;
-                        }
-                        let fx = f32::from(bounds.origin.x) + lx0;
-                        let strip = Bounds {
-                            origin: Point {
-                                x: px(fx),
-                                y: bounds.origin.y + px(inset),
-                            },
-                            size: size(px(flute_w.max(1.0)), px(h_avail)),
-                        };
-                        let shift = if i % 2 == 0 { 6.0 } else { -6.0 } * (tokens.refract_scale - 1.0) * 18.0;
-                        let refracted = Bounds {
-                            origin: Point {
-                                x: px(sx + shift),
-                                y: px(sy),
-                            },
-                            size: size(px(sw), px(sh)),
-                        };
-                        let _ = window.paint_image(
-                            strip,
-                            refracted,
-                            Corners::default(),
-                            frame.image.clone(),
-                            0,
-                            false,
-                        );
-                    }
-                }
-                return ok;
-            }
-            let lip = tokens.rim_lip;
-            if lip > 0.5 && bw > lip * 4.0 && bh > lip * 4.0 {
-                let cx = f32::from(bounds.origin.x) + bw * 0.5;
-                let cy = f32::from(bounds.origin.y) + bh * 0.5;
+            // Ribbed vertical lens sampling: render base backdrop + per-flute shifted strips.
+            let ok = paint_squircle_image(
+                window,
+                bounds,
+                stage,
+                radius,
+                smoothness,
+                frame.image.clone(),
+            )
+            .is_ok();
+            if ok && bw > 40.0 {
+                let flutes = tokens.flute_count.clamp(6, 48) as usize;
+                let flute_w = bw / flutes as f32;
                 let sx = f32::from(stage.origin.x);
                 let sy = f32::from(stage.origin.y);
                 let sw = f32::from(stage.size.width);
                 let sh = f32::from(stage.size.height);
-                let refracted_stage = Bounds {
-                    origin: Point {
-                        x: px(cx + (sx - cx) * tokens.refract_scale),
-                        y: px(cy + (sy - cy) * tokens.refract_scale - 2.5),
-                    },
-                    size: size(px(sw * tokens.refract_scale), px(sh * tokens.refract_scale)),
-                };
-                let _ = paint_squircle_image(
-                    window,
-                    bounds,
-                    refracted_stage,
-                    radius,
-                    smoothness,
-                    frame.image.clone(),
-                );
-                let inner_bounds = Bounds {
-                    origin: Point {
-                        x: bounds.origin.x + px(lip),
-                        y: bounds.origin.y + px(lip),
-                    },
-                    size: size(px(bw - lip * 2.0), px(bh - lip * 2.0)),
-                };
-                paint_squircle_image(
-                    window,
-                    inner_bounds,
-                    stage,
-                    (radius - lip).max(2.0),
-                    smoothness,
-                    frame.image.clone(),
-                )
-                .is_ok()
-            } else {
-                paint_squircle_image(
-                    window,
-                    bounds,
-                    stage,
-                    radius,
-                    smoothness,
-                    frame.image.clone(),
-                )
-                .is_ok()
+                for i in 0..flutes {
+                    let lx0 = i as f32 * flute_w;
+                    let lx1 = lx0 + flute_w;
+                    let inset = squircle_vertical_inset(lx0, bw, radius)
+                        .max(squircle_vertical_inset(lx1, bw, radius));
+                    let h_avail = bh - inset * 2.0;
+                    if h_avail <= 2.0 {
+                        continue;
+                    }
+                    let fx = f32::from(bounds.origin.x) + lx0;
+                    let strip = Bounds {
+                        origin: Point {
+                            x: px(fx),
+                            y: bounds.origin.y + px(inset),
+                        },
+                        size: size(px(flute_w.max(1.0)), px(h_avail)),
+                    };
+                    let shift = if i % 2 == 0 { 6.0 } else { -6.0 } * (tokens.refract_scale - 1.0) * 18.0;
+                    let refracted = Bounds {
+                        origin: Point {
+                            x: px(sx + shift),
+                            y: px(sy),
+                        },
+                        size: size(px(sw), px(sh)),
+                    };
+                    let _ = window.paint_image(
+                        strip,
+                        refracted,
+                        Corners::default(),
+                        frame.image.clone(),
+                        0,
+                        false,
+                    );
+                }
             }
+            ok
         });
 
     // 3. Base optical body fill.
@@ -442,56 +396,17 @@ pub fn paint_surface_material_region(
         );
     }
 
-    if config.material == SurfaceMaterial::PrismLiquid && tokens.dispersion > 0.05 {
-        // Light bends around the perimeter; the warm underside anchors the glass.
-        let width = (bw.min(bh) * 0.065).clamp(2.0, 7.0);
-        if let Some(lip) = squircle_inner_stroke_path(bounds, radius, smoothness, width) {
-            let facing = (angle_deg + 22.0).rem_euclid(360.0);
-            let brightness = (0.35 + prox * 0.20) * tokens.dispersion.min(1.0);
-            window.paint_path(lip, linear_gradient(
-                facing,
-                linear_color_stop(rgb(0xe4faff).opacity(brightness), 0.0),
-                linear_color_stop(rgb(0x57497e).opacity(brightness * 0.42), 1.0),
-            ));
-        }
-    } else if tokens.dispersion > 0.05 && bw > 14.0 && bh > 14.0 {
-        let disp_alpha = (tokens.dispersion * (0.28 + 0.24 * prox)).min(0.55);
-        let cyan_bounds = Bounds {
-            origin: Point {
-                x: bounds.origin.x + px(1.0),
-                y: bounds.origin.y + px(0.5),
-            },
-            size: size(px(bw - 2.0), px(bh - 1.5)),
-        };
-        paint_squircle_border(
-            window,
-            cyan_bounds,
-            (radius - 1.0).max(1.0),
-            smoothness,
-            1.1,
-            rgb(0x66dcff).opacity(disp_alpha),
-        );
-        let rose_bounds = Bounds {
-            origin: Point {
-                x: bounds.origin.x + px(1.5),
-                y: bounds.origin.y + px(1.5),
-            },
-            size: size(px(bw - 3.0), px(bh - 3.0)),
-        };
-        paint_squircle_border(
-            window,
-            rose_bounds,
-            (radius - 1.5).max(1.0),
-            smoothness,
-            1.0,
-            rgb(0xff92d0).opacity(disp_alpha * 0.78),
-        );
-    }
-
-    // Keep the bevel within the same analytic superellipse as the material body.
-    let edge = if light_theme { rgb(0x1f2b39) } else { rgb(0xd9e7f4) };
+    // Give the single analytic edge a faint optical tint. Inset strokes
+    // create a second silhouette, especially on short or translucent plates.
+    let dispersion = tokens.dispersion.min(1.0) * (0.12 + 0.12 * prox);
+    let edge = if light_theme {
+        lerp_rgb_hex(0x1f2b39, 0x57497e, dispersion)
+    } else {
+        lerp_rgb_hex(0xd9e7f4, 0x66dcff, dispersion)
+    };
+    let hairline = 1.0 / window.scale_factor().max(1.0);
     paint_squircle_border(
-        window, bounds, radius, smoothness, tokens.rim_width.min(1.0),
+        window, bounds, radius, smoothness, tokens.rim_width.min(hairline),
         edge.opacity(tokens.rim_alpha * if matte { 0.24 } else { 0.20 }),
     );
 }

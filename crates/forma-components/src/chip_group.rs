@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use forma_theme::{ControlMetrics, ControlPalette, RadiusScale};
+use forma_theme::{ControlMetrics, ControlPalette};
 use gpui::{
     App, ClickEvent, Div, ElementId, Role, Stateful, Toggled, Window, div, prelude::*, px, rgb,
     rgba,
@@ -131,7 +131,7 @@ impl ChipGroup {
                 .px(px(if compact { 8.5 } else { 10.0 }))
                 .flex()
                 .items_center()
-                .rounded(px(if compact { 7.5 } else { RadiusScale::CHIP }))
+                .rounded_full()
                 .bg(rgba(bg))
                 .border_1()
                 .border_color(rgba(border))

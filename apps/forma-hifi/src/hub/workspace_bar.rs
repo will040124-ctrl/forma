@@ -12,15 +12,119 @@ use super::layout::WorkspacePreset;
 use crate::state::AppState;
 use crate::visual::{db_from_linear, meter_ratio, Goniometer};
 
+use super::{ENTITY_COUNT, layout::HubLayout, lerp, rect_lerp, smooth_progress};
+use forma_ui::MotionValue;
+use super::navigation::transition;
+
+pub(crate) struct WorkspaceMotion {
+    mix: MotionValue,
+    indicator: MotionValue,
+    start: [[f32; 4]; ENTITY_COUNT],
+    alpha: [f32; ENTITY_COUNT],
+    pending: Option<WorkspacePreset>,
+}
+
+impl WorkspaceMotion {
+    pub fn new(active: WorkspacePreset) -> Self {
+        Self {
+            mix: transition(1.0),
+            indicator: transition(active.index() as f32),
+            start: [[0.0; 4]; ENTITY_COUNT],
+            alpha: [0.0; ENTITY_COUNT],
+            pending: None,
+        }
+    }
+
+    pub(super) fn opacity(&self, index: usize, visible: bool) -> f32 {
+        let target = if visible { 1.0 } else { 0.0 };
+        let t = if visible { smooth_progress(self.mix.value(), 0.18, 0.92) }
+            else { smooth_progress(self.mix.value(), 0.0, 0.46) };
+        lerp(self.alpha[index], target, t)
+    }
+
+    pub(super) fn apply(&self, mut layout: HubLayout) -> HubLayout {
+        if self.mix.is_settled() { return layout; }
+        let small = |[x,y,w,h]: [f32; 4]| [x + 0.04*w, y + 0.04*h, 0.92*w, 0.92*h];
+        for (i, rect) in layout.cards.iter_mut().enumerate() {
+            let from = if self.alpha[i] > 0.0 { self.start[i] } else { small(*rect) };
+            let to = if layout.visible[i] { *rect } else { small(from) };
+            *rect = rect_lerp(from, to, self.mix.value());
+        }
+        layout
+    }
+}
+
 impl AppState {
     pub fn set_workspace_preset(&mut self, preset: WorkspacePreset, cx: &mut Context<Self>) {
-        self.workspace_preset = preset;
-        self.workspace_layout.active = preset;
-        self.workspace_layout.save();
-        self.hub_edit_drag = None;
-        let zoom = self.fit_zoom();
-        self.hub_canvas.focus([0.0, 0.0], zoom);
+        if self.immersive.enabled || self.immersive.sheet_open || self.search_open || self.login_open
+            || self.overlay.read(cx).is_visible() || self.has_library_modal_open()
+        { return; }
+        self.workspace_motion.pending = Some(preset);
+        self.workspace_motion.indicator.retarget(preset.index() as f32);
         cx.notify();
+    }
+
+    pub(super) fn workspace_tick(&mut self, dt: f32, cx: &mut Context<Self>) -> bool {
+        if self.hub_play_handoff.is_none()
+            && let Some(preset) = self.workspace_motion.pending.take()
+        {
+            // Returning to the canvas and changing its layout share a frame.
+            // Snapshot the visible positions before changing the preset so
+            // another selection can redirect this transition immediately.
+            let old = self.hub_layout(self.hub_canvas.viewport);
+            if self.hub_page_target.is_some() || self.hub_card_focus.is_some() {
+                self.play_return = None;
+                self.page_origin_camera = None;
+                self.unfocus(cx);
+            }
+            if preset != self.workspace_preset {
+                self.workspace_motion.start = old.cards;
+                self.workspace_motion.alpha = std::array::from_fn(|i| {
+                    self.workspace_motion.opacity(i, old.visible[i])
+                });
+                self.workspace_motion.mix.jump_to(0.0);
+                self.workspace_motion.mix.retarget(1.0);
+                self.workspace_preset = preset;
+                self.workspace_layout.active = preset;
+                self.workspace_layout.save();
+                self.hub_acoustic_mode = preset == WorkspacePreset::Studio;
+                self.hub_edit_drag = None;
+            }
+            self.recenter_overview(cx);
+        }
+        let mut active = self.workspace_motion.pending.is_some();
+        for motion in [&mut self.workspace_motion.mix, &mut self.workspace_motion.indicator] {
+            motion.set_reduced(self.reduced);
+            active |= motion.step(dt);
+        }
+        active
+    }
+
+    pub(crate) fn workspace_switcher(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.palette();
+        let selected = self.workspace_motion.pending.unwrap_or(self.workspace_preset);
+        let width = 68.0;
+        let x = self.workspace_motion.indicator.value() * width;
+        div().relative().flex_none().flex().items_center().rounded_full().p(px(2.0))
+            .bg(rgba(palette.elevation().well_bg))
+            .child(div().absolute().top(px(2.0)).left(px(x + 2.0)).w(px(width)).h(px(23.0))
+                .rounded_full().bg(rgb(palette.surface)).shadow_sm())
+            .children(WorkspacePreset::ALL.into_iter().map(|preset| {
+                let active = preset == selected;
+                div().id(gpui::ElementId::named_usize("workspace", preset.index()))
+                    .role(gpui::Role::Button).aria_label(preset.label_zh()).aria_keyshortcuts(preset.shortcut_hint())
+                    .w(px(width)).h(px(23.0)).flex().items_center().justify_center()
+                    .text_size(px(11.5)).rounded_full().cursor_pointer()
+                    .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                    .text_color(rgb(if active { palette.text } else { palette.text_muted }))
+                    .hover(move |s| s.text_color(rgb(palette.text)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.hub_focus.focus(window, cx);
+                        this.set_workspace_preset(preset, cx);
+                    }))
+                    .child(preset.label_zh())
+            })).into_any_element()
     }
 
     pub fn recenter_overview(&mut self, cx: &mut Context<Self>) {
@@ -91,7 +195,9 @@ impl AppState {
         let primary_ink = palette.text;
         let accent = palette.accent;
         let pad_x = (w * 0.055).clamp(18.0, 34.0);
-        let pad_y = (h * 0.045).clamp(16.0, 26.0);
+        let short = h < 344.0;
+        let slim = w - 2.0 * pad_x < 425.0;
+        let pad_y = if short { 10.0 } else { (h * 0.045).clamp(16.0, 26.0) };
 
         let (title, artist) = self.stage_metadata();
         let cover = self.active_play_cover();
@@ -115,7 +221,7 @@ impl AppState {
         let bands = self.bands.clone();
         let peaks = self.peaks.values().to_vec();
         let playing = snap.playing;
-        let spectrum_h = (h * 0.30).clamp(92.0, 185.0);
+        let spectrum_h = if short { (h * 0.28).clamp(36.0, 84.0) } else { (h * 0.30).clamp(92.0, 185.0) };
         let rta_canvas = canvas(
             |_, _, _| (),
             move |bounds: Bounds<Pixels>, _, window, _| {
@@ -274,7 +380,8 @@ impl AppState {
 
         let freq_ticks = ["32 Hz", "125 Hz", "500 Hz", "2 kHz", "8 kHz", "16 kHz"];
         let mut freq_row = div().w_full().flex().items_center().justify_between();
-        for tick in freq_ticks {
+        for (i, tick) in freq_ticks.into_iter().enumerate() {
+            if w < 294.0 && matches!(i, 1 | 4) { continue; }
             freq_row = freq_row.child(
                 div()
                     .font_family("Consolas")
@@ -439,19 +546,19 @@ impl AppState {
             .flex()
             .flex_col()
             .justify_between()
-            .gap(px(12.0))
+            .gap(px(if short { 5.0 } else { 12.0 }))
             // 1. Compact Header: Cover + Track + Laser-etched Spec (leaves top-right clear for toggle button)
             .child(
                 div()
                     .w_full()
-                    .pr(px(74.0))
+                    .pr(px(if w < 245.0 { 96.0 } else { 126.0 }))
                     .pb(px(10.0))
                     .border_b_1()
                     .border_color(hairline)
                     .flex()
                     .items_center()
                     .gap(px(12.0))
-                    .child(Self::collection_artwork(cover, 44.0, palette))
+                    .child(Self::collection_artwork(cover, if short { 34.0 } else { 44.0 }, palette))
                     .child(
                         div()
                             .flex_1()
@@ -472,7 +579,7 @@ impl AppState {
                                     .truncate()
                                     .text_size(px(11.5))
                                     .text_color(rgb(muted_ink))
-                                    .child(format!("{artist}  ·  {bit_rate}")),
+                                    .child(if slim { artist } else { format!("{artist}  ·  {bit_rate}") }),
                             ),
                     ),
             )
@@ -481,19 +588,19 @@ impl AppState {
                 div()
                     .w_full()
                     .flex_1()
-                    .min_h(px(96.0))
+                    .min_h(px(if short { 40.0 } else { 96.0 }))
                     .flex()
                     .flex_col()
                     .justify_center()
                     .gap(px(6.0))
                     .child(rta_canvas)
-                    .child(freq_row),
+                    .when(h >= 225.0, |d| d.child(freq_row)),
             )
             // 3. Segmented Precision dB Meters + Open-Glass Polar Goniometer
             .child(
                 div()
                     .w_full()
-                    .pt(px(10.0))
+                    .pt(px(if short { 5.0 } else { 10.0 }))
                     .border_t_1()
                     .border_color(hairline)
                     .flex()
@@ -508,19 +615,19 @@ impl AppState {
                             .gap(px(6.0))
                             .child(segmented_meter("L", left_linear, left_hold))
                             .child(segmented_meter("R", right_linear, right_hold))
-                            .child(scale_row)
-                            .child(
+                            .when(!short && w >= 295.0, |d| d.child(scale_row))
+                            .when(!short && w >= 300.0, |d| d.child(
                                 div()
                                     .pt(px(4.0))
                                     .flex()
                                     .items_center()
-                                    .gap(px(16.0))
+                                    .gap(px(if slim { 9.0 } else { 16.0 }))
                                     .child(telemetry_item("LUFS", lufs_txt))
                                     .child(telemetry_item("DR", dr_txt))
-                                    .child(telemetry_item("PHASE", corr_txt)),
-                            ),
+                                    .when(w >= 425.0, |d| d.child(telemetry_item("PHASE", corr_txt))),
+                            )),
                     )
-                    .child(
+                    .when(!short && w >= 344.0, |d| d.child(
                         div()
                             .flex_none()
                             .pl(px(14.0))
@@ -538,7 +645,7 @@ impl AppState {
                                     .text_color(rgb(muted_ink).opacity(0.75))
                                     .child("L · M · R"),
                             ),
-                    ),
+                    )),
             )
             // 4. Laser-Etched Audio Signal Path Footer (click to open Audio/EQ settings)
             .child(
@@ -565,12 +672,13 @@ impl AppState {
                             .font_family("Consolas")
                             .text_size(px(10.5))
                             .text_color(rgb(muted_ink))
-                            .child(signal_dot(true))
-                            .child(bit_rate)
-                            .child("→")
-                            .child(signal_dot(!self.dsp.peq_enabled))
-                            .child(eq_status)
-                            .child("→")
+                            .min_w_0().overflow_hidden()
+                            .when(w >= 316.0, |d| d.child(signal_dot(true))
+                                .child(if slim { format!("{codec} {:.1} kHz", snap.spec.sample_rate as f64 / 1000.0) } else { bit_rate })
+                                .child("→"))
+                            .when(!slim, |d| d.child(signal_dot(!self.dsp.peq_enabled))
+                                .child(div().max_w(px((w - 416.0).clamp(46.0, 140.0))).truncate().child(eq_status))
+                                .child("→"))
                             .child(signal_dot(matches!(
                                 snap.mode,
                                 forma_audio::OutputMode::Exclusive
@@ -581,7 +689,7 @@ impl AppState {
                         div()
                             .text_size(px(10.5))
                             .text_color(rgb(accent))
-                            .child("调音与设备 →"),
+                            .flex_none().child(if slim { "调音 →" } else { "调音与设备 →" }),
                     ),
             )
             .into_any_element()

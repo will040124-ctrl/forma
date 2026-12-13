@@ -10,6 +10,7 @@ use crate::state::AppState;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CommandId {
+    TogglePlayerLyrics,
     ToggleAcousticConsole,
     ToggleImmersiveStage,
     SelectScene(LyricStyle),
@@ -31,6 +32,13 @@ pub fn all_commands(state: &AppState) -> Vec<PaletteCommand> {
     let exclusive = matches!(state.audio_output.mode, forma_audio::OutputMode::Exclusive);
     vec![
         PaletteCommand {
+            id: CommandId::TogglePlayerLyrics,
+            title: if state.player_showing_lyrics() { "切回专辑封面" } else { "打开歌词页" },
+            subtitle: "在当前歌曲的封面和同步歌词之间切换",
+            shortcut: "L",
+            keywords: "lyrics cover 歌词 封面",
+        },
+        PaletteCommand {
             id: CommandId::ToggleAcousticConsole,
             title: if state.hub_acoustic_mode {
                 "主播放卡：切回纯净专辑封面"
@@ -49,29 +57,78 @@ pub fn all_commands(state: &AppState) -> Vec<PaletteCommand> {
                 "进入全屏沉浸舞台"
             },
             subtitle: "切换全屏动态场景与歌词舞台",
-            shortcut: "",
+            shortcut: "F",
             keywords: "stage immersive 沉浸 舞台 全屏 主画布",
         },
         PaletteCommand {
             id: CommandId::SelectScene(LyricStyle::Nebbia),
-            title: "场景：雾笺雨窗 · 逐笔手写",
-            subtitle: "雨夜雾窗水珠 + 真实笔顺逐笔书写",
+            title: "场景 · 雾笺手写",
+            subtitle: "在窗雾上逐笔写出歌词",
             shortcut: "",
             keywords: "nebbia scene 雾笺 雨窗 手写 场景 歌词",
         },
         PaletteCommand {
-            id: CommandId::SelectScene(LyricStyle::Claddagh3D),
-            title: "场景：3D 丝带星环",
-            subtitle: "星环光轨与立体歌词透视",
+            id: CommandId::SelectScene(LyricStyle::Roma),
+            title: "场景 · 罗马",
+            subtitle: "天光掠过拱廊与石刻碑铭",
             shortcut: "",
-            keywords: "3d claddagh 丝带 星环 场景 歌词",
+            keywords: "roma rome 罗马 石刻 拱廊 碑铭 场景 歌词",
         },
         PaletteCommand {
-            id: CommandId::SelectScene(LyricStyle::Depth3D),
-            title: "场景：3D 空间纵深 · 光廊",
-            subtitle: "透视光廊、分层照明与纵深歌词",
+            id: CommandId::SelectScene(LyricStyle::Monet),
+            title: "场景 · 莫奈",
+            subtitle: "在花园的碎色笔触中逐字显影",
             shortcut: "",
-            keywords: "3d depth 空间 折跃 场景 歌词",
+            keywords: "monet 莫奈 花园 印象派 光影 场景 歌词",
+        },
+        PaletteCommand {
+            id: CommandId::SelectScene(LyricStyle::Album),
+            title: "场景 · 专辑取色",
+            subtitle: "从当前封面取色，随歌声铺展色谱",
+            shortcut: "",
+            keywords: "album color 专辑 取色 封面 色谱 场景 歌词",
+        },
+        PaletteCommand {
+            id: CommandId::SelectScene(LyricStyle::Cut),
+            title: "场景 · 切镜",
+            subtitle: "用大小字、错位和遮罩跟着歌词切镜",
+            shortcut: "",
+            keywords: "cut mad pv 切镜 分镜 动态排版 日系 场景 歌词",
+        },
+        PaletteCommand {
+            id: CommandId::SelectScene(LyricStyle::Scatter),
+            title: "场景 · 星图",
+            subtitle: "金色星芒沿词组连成轨迹",
+            shortcut: "",
+            keywords: "scatter poem 星图 错落 漂浮 光晕 动态歌词 场景 歌词",
+        },
+        PaletteCommand {
+            id: CommandId::SelectScene(LyricStyle::Inversion),
+            title: "场景 · 反相",
+            subtitle: "每个重音切开一条反白字带",
+            shortcut: "",
+            keywords: "inversion mad 反相 撞色 反白 拼贴 场景 歌词",
+        },
+        PaletteCommand {
+            id: CommandId::SelectScene(LyricStyle::Mirror),
+            title: "场景 · 水镜",
+            subtitle: "月落潮生，随歌声切换湖面远景与笔画特写",
+            shortcut: "",
+            keywords: "mirror 水镜 月落潮生 倒影 水波 行楷 场景 歌词",
+        },
+        PaletteCommand {
+            id: CommandId::SelectScene(LyricStyle::Strings),
+            title: "场景 · 琴弦",
+            subtitle: "歌词拨动弦线，长音留下余振",
+            shortcut: "",
+            keywords: "strings 琴弦 声波 音符 场景 歌词",
+        },
+        PaletteCommand {
+            id: CommandId::SelectScene(LyricStyle::Scroll),
+            title: "场景 · 经典滚动",
+            subtitle: "逐行跟唱，滚动浏览整首歌词",
+            shortcut: "",
+            keywords: "scroll 经典 滚动 场景 歌词",
         },
         PaletteCommand {
             id: CommandId::ToggleExclusiveOutput,
@@ -139,6 +196,7 @@ impl AppState {
     ) {
         self.close_search(cx);
         match id {
+            CommandId::TogglePlayerLyrics => self.toggle_player_lyrics(cx),
             CommandId::ToggleAcousticConsole => {
                 self.hub_acoustic_mode = !self.hub_acoustic_mode;
                 if self.hub_acoustic_mode && self.hub_page_open {
@@ -152,6 +210,9 @@ impl AppState {
             }
             CommandId::SelectScene(style) => {
                 self.select_stage_scene(style, cx);
+                if !self.player_showing_lyrics() {
+                    self.show_player_face(true, cx);
+                }
             }
             CommandId::ToggleExclusiveOutput => {
                 let next = match self.audio_output.mode {
@@ -207,7 +268,7 @@ impl AppState {
                 .gap(px(10.0))
                 .flex()
                 .items_center()
-                .rounded(px(7.0))
+                .rounded(px(forma_ui::RadiusScale::CONTROL))
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(palette.surface_hover)))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -243,7 +304,7 @@ impl AppState {
                             .flex_none()
                             .px(px(6.0))
                             .py(px(2.0))
-                            .rounded(px(5.0))
+                            .rounded(px(forma_ui::RadiusScale::CHIP))
                             .bg(rgb(palette.surface_hover))
                             .text_size(px(10.5))
                             .text_color(rgb(palette.text_muted))

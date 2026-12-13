@@ -11,7 +11,7 @@ pub enum SurfaceMaterial {
     /// 雾霭烟熏玻璃：低噪烟熏透射基体 + 内部次表面柔光散射 + 1px 锐利镜面棱边
     #[default]
     AtmosphericSmoke,
-    /// 棱镜液态玻璃：边缘超椭圆曲面透镜折射 + RGB 微色散虹彩棱 + 晶体透光
+    /// 棱镜液态玻璃：连续透镜折射 + 轻微虹彩 + 晶体透光
     PrismLiquid,
     /// 长虹棱纹玻璃：周期性柱面微透镜竖向折射条纹 + 凹槽菲涅尔高光棱
     FlutedRibbed,
@@ -62,7 +62,7 @@ impl SurfaceMaterial {
     pub const fn tagline_zh(self) -> &'static str {
         match self {
             Self::AtmosphericSmoke => "深透烟熏底 · 次表面柔光晕 · 1px 锐利棱边",
-            Self::PrismLiquid => "曲面边缘透镜折射 · RGB 微色散虹彩棱",
+            Self::PrismLiquid => "连续透镜折射 · 细腻虹彩微光",
             Self::FlutedRibbed => "柱面竖向微透镜条纹 · 建筑级菲涅尔光韵",
             Self::DewFrost => "丝绒微晶散射 · 温润磨砂 · 细腻凝露微光",
             Self::DichroicOpal => "薄膜干涉镀膜 · 随光标入射角流转偏色",
@@ -288,6 +288,7 @@ pub struct SurfaceMaterialTokens {
     pub body_alpha: f32,
     pub backdrop_tint_alpha: f32,
     pub refract_scale: f32,
+    /// Maximum refraction displacement at the long edge in logical pixels.
     pub rim_lip: f32,
     pub bloom_colors: [u32; 2],
     pub bloom_strength: f32,

@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use forma_ui::{
     Button, ButtonVariant, Chip, ChipGroup, ChipSelection, ControlPalette, FeatureTile,
-    FloatingDock, GlassSheet, GlassTier, Icon, IconKind, IconSource, MediaScrubber, MotionPreset,
+    FloatingDock, GlassSheet, GlassTier, IconKind, IconSource, MediaScrubber,
     MotionValue, PillSwitch, StepperPreviewRow, SurfaceMaterial, SurfaceMaterialConfig, Tabs,
     TabsVariant, TactileSlider,
 };
@@ -23,6 +23,67 @@ use crate::{
 const IDLE: Duration = Duration::from_millis(3500);
 pub(crate) const DOCK_BOTTOM: f32 = 18.0;
 pub(crate) const DOCK_RESERVE: f32 = 98.0;
+const STAGE_TOOL_TOP: f32 = 18.0;
+const STAGE_TOOL_INSET: f32 = 20.0;
+const STAGE_ART: f32 = 54.0;
+
+/// A type sample carries the actual stage inks into the compact picker.
+fn scene_sample(style: LyricStyle, monogram: bool, system: &gpui::TextSystem) -> Div {
+    let (paper, ink, accent) = style.inks();
+    let (first, second, family, weight) = match style {
+        LyricStyle::Roma => ("罗", "马", "SimSun", FontWeight::NORMAL),
+        LyricStyle::Monet => ("莫", "奈", "KaiTi", FontWeight::NORMAL),
+        LyricStyle::Album => ("取", "色", "Microsoft YaHei UI", FontWeight::NORMAL),
+        LyricStyle::Cut => ("切", "镜", "Noto Serif SC", FontWeight::SEMIBOLD),
+        LyricStyle::Scatter => ("星", "图", "STFangsong", FontWeight::NORMAL),
+        LyricStyle::Inversion => ("反", "相", "Noto Sans SC", FontWeight::BOLD),
+        LyricStyle::Mirror => ("水", "镜", "STXingkai", FontWeight::NORMAL),
+        LyricStyle::Strings => ("琴", "弦", "YouYuan", FontWeight::NORMAL),
+        LyricStyle::Nebbia => ("雾", "笺", "KaiTi", FontWeight::NORMAL),
+        _ => ("滚", "动", "Microsoft YaHei UI", FontWeight::MEDIUM),
+    };
+    let family = if style.has_performance() {
+        crate::lyrics_page::display_family(system, style).unwrap_or(family)
+    } else { family };
+    let size = if monogram { 19. } else if style == LyricStyle::Mirror { 18. } else { 15. };
+    div()
+        .size_full()
+        .flex().items_center().justify_center()
+        .rounded(px(if monogram { 8. } else { 16. }))
+        .bg(rgb(paper))
+        .font_family(family)
+        .font_weight(weight)
+        .text_size(px(size))
+        .line_height(px(size * 1.26))
+        .text_color(rgb(ink))
+        .child(div().text_color(rgb(accent)).child(first))
+        .when(!monogram, |row| row.child(div().child(second)))
+}
+
+fn stage_viewport(w: f32, h: f32, lyrics: bool, artwork: bool) -> (f32, f32, f32) {
+    let width = (w - 60.).clamp(220., 900.);
+    let margin = (w - width) * 0.5;
+    // At wide sizes the cover and exit button sit beside the lyrics. As the
+    // side margins shrink, move the text clear before either corner overlaps.
+    let tool = if artwork { STAGE_ART } else { 36. };
+    let clearance = STAGE_TOOL_INSET + tool + 8.;
+    let overlap = ((clearance + 32. - margin) / 32.).clamp(0., 1.);
+    let top = if lyrics { 47. + (STAGE_TOOL_TOP + tool + 8. - 47.) * overlap } else { 47. };
+    (width, (h - top - DOCK_RESERVE - 3.).max(1.), top)
+}
+
+#[test]
+fn immersive_lyrics_keep_the_toolbar_and_dock_clear() {
+    for w in (640..=1920).step_by(8) {
+        let w = w as f32;
+        let (width, height, top) = stage_viewport(w, 420., true, true);
+        assert!(top >= STAGE_TOOL_TOP + STAGE_ART + 8.
+            || (w - width) * 0.5 >= STAGE_TOOL_INSET + STAGE_ART + 8.);
+        assert!(height >= 239.);
+        assert!(top + height <= 420. - DOCK_RESERVE);
+    }
+    assert_eq!(stage_viewport(1200., 760., true, true), (900., 612., 47.));
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum StageTheme {
@@ -42,7 +103,6 @@ pub(crate) struct ImmersiveState {
     stage: MotionValue,
     sheet: MotionValue,
     pub(crate) sheet_open: bool,
-    last_frame: Instant,
     last_pointer: Instant,
     idle: bool,
     idle_timer: Option<gpui::Task<()>>,
@@ -65,10 +125,9 @@ impl ImmersiveState {
             dock_focus: cx.focus_handle(),
             sheet_focus: cx.focus_handle(),
             focus_return: None,
-            stage: MotionValue::new(0.0, MotionPreset::Natural).with_bounded_spring(),
-            sheet: MotionValue::new(0.0, MotionPreset::Focus).with_bounded_spring(),
+            stage: crate::hub::navigation::transition(0.0),
+            sheet: crate::hub::navigation::transition(0.0),
             sheet_open: false,
-            last_frame: Instant::now(),
             last_pointer: Instant::now(),
             idle: false,
             idle_timer: None,
@@ -116,16 +175,12 @@ impl ImmersiveState {
         self.sheet.set_reduced(reduced);
     }
 
-    pub(crate) fn tick(&mut self, window: &mut Window) -> f32 {
-        let now = Instant::now();
-        let dt = now
-            .duration_since(self.last_frame)
-            .as_secs_f32()
-            .clamp(1.0 / 240.0, 1.0 / 45.0);
-        self.last_frame = now;
-        if self.stage.step(dt) | self.sheet.step(dt) {
-            window.request_animation_frame();
-        }
+    pub(crate) fn tick(&mut self, dt: f32, reduced: bool) -> bool {
+        self.set_reduced(reduced);
+        self.stage.step(dt) | self.sheet.step(dt)
+    }
+
+    pub(crate) fn phase(&self) -> f32 {
         self.stage.value().clamp(0.0, 1.0)
     }
 
@@ -178,7 +233,14 @@ impl AppState {
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.set_immersive(!this.immersive.enabled, window, cx);
             }))
-            .into_element(self.palette(), self.metrics())
+            .into_element(
+                if id == "play.stage.immersive" && self.lyrics_view {
+                    self.stage_backdrop_mode.lyric_palette(self.palette())
+                } else {
+                    self.palette()
+                },
+                self.metrics(),
+            )
             .aria_keyshortcuts("F")
     }
 
@@ -189,9 +251,10 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         if enabled && !self.immersive.enabled {
-            self.lyrics_view = true;
-            self.lyrics_mix.retarget(1.0);
+            self.set_lyrics_view(true, cx);
         }
+        self.seek_ui.inspector.clear();
+        self.full_seek_preview.set(None);
         self.immersive.enabled = enabled;
         self.immersive
             .stage
@@ -200,11 +263,41 @@ impl AppState {
         self.immersive.last_pointer = Instant::now();
         if enabled {
             self.immersive.stage_focus.focus(window, cx);
-            self.request_lyrics(cx);
         } else {
             self.immersive.idle_timer = None;
             self.immersive.home_dock_focus.focus(window, cx);
         }
+        cx.notify();
+    }
+
+    pub(crate) fn scene_button(
+        &self, id: &'static str, compact: bool, cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let label = if compact { "样式" } else { self.lyric_style.name_zh() };
+        Button::new(id.into(), label)
+            .leading_icon(icon(IconKind::Sparkles), 14.)
+            .variant(ButtonVariant::Recessed)
+            .pill()
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.toggle_scene_picker(window, cx);
+            }))
+            .into_element(self.stage_backdrop_mode.lyric_palette(self.palette()), self.metrics())
+            .aria_label("切换歌词样式")
+    }
+
+    pub(crate) fn toggle_scene_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.immersive.sheet_open && self.immersive.sheet_tab == 1
+            && self.immersive.picker == Some(0)
+        {
+            self.toggle_control_center(window, cx);
+            return;
+        }
+        self.immersive.sheet_tab = 1;
+        if !self.immersive.sheet_open {
+            self.toggle_control_center(window, cx);
+        }
+        self.immersive.picker = Some(0);
         cx.notify();
     }
 
@@ -270,6 +363,14 @@ impl AppState {
             cx.stop_propagation();
             return;
         }
+        if modifiers.control && !modifiers.shift && !modifiers.alt && !modifiers.platform
+            && !self.immersive.enabled && !self.immersive.sheet_open
+            && let Some(index) = ["1", "2", "3"].iter().position(|&k| k == key)
+        {
+            self.set_workspace_preset(crate::hub::WorkspacePreset::ALL[index], cx);
+            cx.stop_propagation();
+            return;
+        }
         if modifiers.control || modifiers.alt || modifiers.platform {
             return;
         }
@@ -277,8 +378,21 @@ impl AppState {
             "f" | "F" if modifiers.shift => window.toggle_fullscreen(),
             "f" | "F" => self.set_immersive(!self.immersive.enabled, window, cx),
             "g" | "G" => self.toggle_control_center(window, cx),
+            "l" | "L" if !modifiers.shift && !self.immersive.sheet_open => {
+                if !event.is_held {
+                    if !self.immersive.enabled {
+                        self.hub_focus.focus(window, cx);
+                    }
+                    self.toggle_player_lyrics(cx);
+                }
+            }
             "escape" if self.immersive.sheet_open => self.toggle_control_center(window, cx),
             "escape" if self.immersive.enabled => self.set_immersive(false, window, cx),
+            "escape" | "backspace" if self.hub_page_target.is_some()
+                || self.play_return.is_some() || self.hub_play_handoff.is_some() => {
+                self.hub_focus.focus(window, cx);
+                self.navigate_back(cx);
+            }
             "space" if self.immersive.enabled && self.immersive.stage_focus.is_focused(window) => {
                 self.toggle_play_in(false, cx);
             }
@@ -315,8 +429,35 @@ impl AppState {
         }
     }
 
+    pub(crate) fn instrumental_active(&self) -> bool {
+        self.lyric_style.has_performance()
+            && self.lyric.as_ref().is_none_or(|s| s.lyrics.lines.is_empty())
+            && !self.lyrics_pending && self.pending_online.is_none()
+            && (self.current_track().is_some() || self.now_online.is_some())
+    }
+
+    pub(crate) fn instrumental_stage(&self, w: f32, h: f32) -> AnyElement {
+        LyricDisplay {
+            safe_edges: (0., 0.),
+            song_id: self.stage_song_id(),
+            album: self.stage_backdrop.album_colors(),
+            style: self.lyric_style,
+            font: self.lyric_fonts.get(self.lyric_style),
+            ink_ready: false,
+            translation: false,
+            romanization: false,
+            word_reveal: false,
+            reduced: self.reduced,
+            browse_line: None,
+            scroll_pos: None,
+            audio_energy: self.audio_energy,
+        }.instrumental(w, h, self.lyric_time())
+    }
+
     pub(crate) fn stage_metadata(&self) -> (String, String) {
-        if let Some(song) = self.now_online.as_ref() {
+        if let Some(song) = self.pending_online.as_ref() {
+            (song.title.clone(), song.artist.clone())
+        } else if let Some(song) = self.now_online.as_ref() {
             (song.title.clone(), song.artist.clone())
         } else if let Some(track) = self.current_track() {
             (track.title.clone(), track.artist.clone())
@@ -328,13 +469,11 @@ impl AppState {
     fn stage_cover(&self, pixels: f32) -> Div {
         let palette = self.palette();
         let art = self.displayed_art_light();
-        let cover = self.active_play_cover();
         if pixels >= 100.0 {
             let breath = self.play_breath.value().clamp(0.0, 1.0);
             let pulse = if self.reduced { 0.0 } else { self.audio_energy.0 * 0.008 * breath };
             let scale = (0.935 + 0.065 * breath) * (1.0 + pulse);
             let scaled_px = (pixels * scale).max(1.0);
-            let radius = crate::hub::cover_corner_radius(scaled_px);
             let glow_alpha = (0.16 * breath).clamp(0.0, 0.24);
             let glow = vec![
                 BoxShadow::new(
@@ -344,38 +483,20 @@ impl AppState {
                 )
                 .blur_radius(px(6.0 + 18.0 * breath)),
             ];
-            div()
-                .size(px(pixels))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div().relative()
-                        .child(gpui::canvas(|_, _, _| (), move |bounds, _, window, _| {
-                            forma_ui::paint_squircle_shadow(window, bounds, radius, forma_ui::CONTINUOUS_RECT_SMOOTHNESS, &glow);
-                        }).absolute().inset_0())
-                        .child(Self::cover_finish(cover, scaled_px, radius, gpui::rgba(palette.elevation().well_bg).into(), palette)),
-                )
+            self.moving_artwork(pixels, scaled_px, gpui::rgba(palette.elevation().well_bg).into(), glow)
         } else {
-            Self::cover_finish(cover, pixels, crate::hub::cover_corner_radius(pixels),
-                gpui::rgba(palette.elevation().well_bg).into(), palette)
+            self.moving_artwork(pixels, pixels, gpui::rgba(palette.elevation().well_bg).into(), vec![])
+                .overflow_hidden()
         }
     }
 
-    fn open_playback_from_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_playback_from_dock(&mut self, lyrics: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.close_control_center(cx);
         if self.immersive.enabled {
             self.set_immersive(false, window, cx);
         }
-        self.hub_stack.clear();
-        self.hub_album = None;
-        self.hub_playlist = None;
-        self.hub_detail_closing = false;
-        self.focus_entity(2, cx);
-        self.request_lyrics(cx);
         self.hub_focus.focus(window, cx);
-        cx.notify();
+        self.show_player_face(lyrics, cx);
     }
 
     fn dock_track(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -390,7 +511,7 @@ impl AppState {
             .tab_index(0)
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                this.open_playback_from_dock(window, cx);
+                this.open_playback_from_dock(false, window, cx);
             }));
         let can_download = self.current_online_song().is_some();
         let liked = if let Some(id) = self.now_online.as_ref().and_then(|now| now.id.as_ref()) {
@@ -408,6 +529,10 @@ impl AppState {
             .child(
                 div()
                     .id("dock-track-meta")
+                    .role(Role::Button)
+                    .aria_label("打开当前歌词")
+                    .aria_keyshortcuts("L")
+                    .tab_index(0)
                     .flex()
                     .flex_col()
                     .flex_1()
@@ -415,22 +540,22 @@ impl AppState {
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-                        this.open_playback_from_dock(window, cx);
+                        this.open_playback_from_dock(true, window, cx);
                     }))
-                    .child(
+                    .child(self.play_motion.label(
                         div()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(13.0))
-                            .child(title),
-                    )
-                    .child(
+                            .child(title), false,
+                    ))
+                    .child(self.play_motion.label(
                         div()
                             .truncate()
                             .text_color(rgb(palette.glass_text_muted()))
                             .text_size(px(11.0))
-                            .child(artist),
-                    ),
+                            .child(artist), true,
+                    )),
             )
             .when(can_download, |row| {
                 row.child(
@@ -511,8 +636,12 @@ impl AppState {
         };
         let identity = self.dock_track(cx).into_any_element();
         let pending = self.pending_online.is_some();
-        let (play_label, play_icon) = if pending { ("取消加载", IconKind::Stop) }
-            else if self.snap.playing { ("暂停", IconKind::Pause) } else { ("播放", IconKind::Play) };
+        let play_label = if pending { "取消加载" } else if self.snap.playing { "暂停" } else { "播放" };
+        let play_icon = if pending {
+            icon(IconKind::Stop)
+        } else {
+            IconSource::PlayPause(self.play_motion.button.value())
+        };
         let controls = div()
             .flex()
             .items_center()
@@ -530,7 +659,7 @@ impl AppState {
             )
             .child(
                 Button::new("dock-play".into(), play_label)
-                .with_icon(icon(play_icon), 18.0)
+                .with_icon(play_icon, 18.0)
                 .variant(ButtonVariant::Primary)
                 .square(true)
                 .pill()
@@ -563,6 +692,7 @@ impl AppState {
             |this: &mut Self, value, _, cx| this.commit_seek(value, cx),
         )
         .tactile(self.reduced)
+        .inspect(self.seek_ui.inspector.clone(), self.seek_ui.waveform.clone())
         .into_element(palette, cx);
         let time = |text: String| {
             div()
@@ -705,13 +835,24 @@ impl AppState {
             stage_mode,
             StageBackdropMode::NebbiaCover | StageBackdropMode::NebbiaNight
         );
-        let lyric_palette = if rain { ControlPalette::DARK } else { palette };
+        let mut lyric_palette = stage_mode.lyric_palette(palette);
+        if stage_mode.is_kinetic() {
+            lyric_palette.accent = self.displayed_art_light()[2];
+        }
         let view = window.viewport_size();
-        let width = (f32::from(view.width) - 60.0).clamp(220.0, 900.0);
-        let height = (f32::from(view.height) - 148.0).max(150.0);
+        let show_art = self.lyrics_view && self.immersive.show_cover
+            && !self.lyric_style.hides_side_cover();
+        let instrumental = self.lyrics_view && self.instrumental_active();
+        let full = instrumental || (self.lyrics_view && self.lyric_style.directed()
+            && self.lyric.as_ref().is_some_and(|l| !l.lyrics.lines.is_empty()));
+        let (width, height, top) = stage_viewport(
+            view.width.into(), view.height.into(), self.lyrics_view, show_art,
+        );
+        let (width, height) = if full { (view.width.into(), view.height.into()) } else { (width, height) };
         let seek = cx.weak_entity();
-        let body = if self.lyrics_view
-            && let Some(lyric) = &self.lyric
+        let body = if instrumental {
+            self.instrumental_stage(width, height)
+        } else if self.lyrics_view && let Some(lyric) = &self.lyric
         {
             lyric.render(
                 window,
@@ -720,6 +861,11 @@ impl AppState {
                 height,
                 self.lyric_time(),
                 LyricDisplay {
+                    safe_edges: (top, DOCK_RESERVE + 3.),
+                    song_id: self.stage_song_id(),
+                    album: self.stage_backdrop.album_colors(),
+                    font: self.lyric_fonts.get(self.lyric_style),
+                    ink_ready: rain && self.stage_backdrop.ink_ready(&lyric.lyrics, self.lyric_time()),
                     style: self.lyric_style,
                     translation: self.show_translation,
                     romanization: self.show_romanization,
@@ -754,13 +900,10 @@ impl AppState {
                 .when(!self.lyrics_view && cover.is_some(), |stage| {
                     stage.child(self.stage_cover((height * 0.60).min(260.0)))
                 })
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(26.0))
-                        .child(title),
-                )
-                .child(div().text_size(px(13.0)).child(fallback))
+                .child(self.play_motion.label(
+                    div().font_weight(FontWeight::SEMIBOLD).text_size(px(26.0)).child(title), false,
+                ))
+                .child(self.play_motion.label(div().text_size(px(13.0)).child(fallback), true))
                 .into_any_element()
         };
         let dock = self.render_floating_dock(true, cx);
@@ -783,7 +926,7 @@ impl AppState {
             .size_full()
             .overflow_hidden()
             .text_color(rgb(lyric_palette.text))
-            .when(self.desktop_backdrop, |stage| {
+            .when(self.desktop_backdrop && !stage_mode.is_kinetic(), |stage| {
                 let scrim = (lyric_palette.canvas << 8)
                     | if !rain && self.theme_light { 0x16 } else { 0x24 };
                 stage.child(div().absolute().inset_0().bg(gpui::rgba(scrim)))
@@ -795,7 +938,7 @@ impl AppState {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .pb(px(54.0))
+                    .when(!full, |s| s.pt(px(top)).pb(px(DOCK_RESERVE + 3.)))
                     .child(
                         div()
                             .id("immersive-lyrics")
@@ -834,22 +977,26 @@ impl AppState {
                     ),
             )
             .when(
-                self.lyrics_view
-                    && self.immersive.show_cover
-                    && !self.lyric_style.hides_side_cover()
-                    && cover.is_some(),
+                show_art && cover.is_some(),
                 |stage| {
                     stage.child(
                         div()
                             .absolute()
-                            .top(px(18.0))
-                            .left(px(20.0))
-                            .child(self.stage_cover(54.0)),
+                            .top(px(STAGE_TOOL_TOP))
+                            .left(px(STAGE_TOOL_INSET))
+                            .child(self.stage_cover(STAGE_ART)),
                     )
                 },
             )
             .when(!self.immersive.idle, |stage| {
-                stage.child(div().absolute().top(px(18.0)).right(px(20.0)).child(exit))
+                stage.child(
+                    div().absolute().top(px(STAGE_TOOL_TOP)).right(px(STAGE_TOOL_INSET))
+                        .flex().items_center().gap(px(6.0))
+                        .when(self.lyrics_view, |tools| {
+                            tools.child(self.scene_button("immersive:scenes", f32::from(view.width) < 780., cx))
+                        })
+                        .child(exit)
+                )
             })
             .child(
                 div()
@@ -904,8 +1051,14 @@ impl AppState {
         } else {
             self.content_top + 12.0
         };
-        let max_height = (f32::from(window.viewport_size().height) - top - 196.0).max(180.0);
-        let labels = ["封面", "歌词", "控制", "播放列表", "音质"];
+        // Leave the dock reachable. In short windows it already displays the
+        // current song, so omit the duplicate header and keep the tabs fixed.
+        let available = f32::from(window.viewport_size().height) - top - DOCK_RESERVE - 4.0;
+        let show_track = available >= 350.0;
+        let status = if self.album_download_status.is_empty() { 0.0 } else { 26.0 };
+        let chrome = if show_track { 128.0 } else { 74.0 };
+        let max_height = (available - chrome - status).max(80.0);
+        let labels = ["封面", "歌词", "控制", "队列", "音质"];
         let focus = self.focus.get("center.tabs", cx);
         let tabs = Tabs::new(
             "center-tabs".into(),
@@ -918,12 +1071,7 @@ impl AppState {
                 this.immersive.sheet_tab = index;
                 this.immersive.picker = None;
                 if index < 2 {
-                    this.lyrics_view = index == 1;
-                    this.lyrics_mix
-                        .retarget(if this.lyrics_view { 1.0 } else { 0.0 });
-                    if this.lyrics_view {
-                        this.request_lyrics(cx);
-                    }
+                    this.set_lyrics_view(index == 1, cx);
                 }
                 if index == 4 {
                     this.refresh_output_devices(cx);
@@ -960,7 +1108,7 @@ impl AppState {
                 pane.left(px(tab_dir * 14.0 * (1.0 - t))).opacity(t)
             },
         );
-        let head = self.dock_track(cx).into_any_element();
+        let head = show_track.then(|| div().w_full().flex_none().child(self.dock_track(cx)));
         let dl_status = (!self.album_download_status.is_empty()).then(|| {
             div()
                 .px(px(6.0))
@@ -974,7 +1122,7 @@ impl AppState {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(div().w_full().flex_none().child(head))
+            .children(head)
             .children(dl_status)
             .child(
                 div()
@@ -986,8 +1134,9 @@ impl AppState {
                     .child(settings),
             )
             .child(div().w_full().flex_none().child(tabs));
+        let above_lyrics = self.immersive.stage_visible() || self.play_card_lyrics_mix() > 0.01;
         let sheet = GlassSheet::new("center-plate".into(), GlassTier::Sheet)
-            .material(SurfaceMaterial::DewFrost)
+            .material(if above_lyrics { SurfaceMaterial::CeramicMatte } else { SurfaceMaterial::DewFrost })
             .label("控制中心")
             .animate(false)
             .backdrop(self.surface_backdrop(self.immersive.stage_visible()))
@@ -1320,31 +1469,63 @@ impl AppState {
 
         let mut chips = div().w_full().flex().flex_col().gap(px(6.0));
         if expanded {
-            let scene_choices = curated
-                .into_iter()
-                .map(|style| {
-                    Chip::new(
-                        style.name_zh(),
-                        style == self.lyric_style,
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.select_stage_scene(style, cx)
-                        }),
-                    )
-                })
-                .collect();
-            chips = chips.child(
-                div()
-                    .w_full()
-                    .pb(px(6.0))
-                    .border_b_1()
-                    .border_color(gpui::rgba(elevation.hairline))
-                    .child(
-                        ChipGroup::new("unified-scenes".into(), "精选沉浸场景", scene_choices)
-                            .selection(ChipSelection::Single)
-                            .compact(true)
-                            .into_element(palette, metrics),
-                    ),
-            );
+            let mut samples = div()
+                .id("unified-scenes")
+                .role(Role::RadioGroup)
+                .aria_label("歌词样式")
+                .flex().flex_col().gap(px(4.)).pb(px(7.))
+                .border_b_1().border_color(gpui::rgba(elevation.hairline));
+            for styles in [&curated[..3], &curated[3..6], &curated[6..]] {
+                let mut row = div().w_full().flex().gap(px(4.));
+                for &style in styles {
+                    let selected = style == self.lyric_style;
+                    let sample = div()
+                        .id(format!("scene-{}", style.id()))
+                        .role(Role::RadioButton)
+                        .aria_label(style.name_zh())
+                        .aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
+                        .tab_index(0).cursor_pointer()
+                        .relative().min_w_0().flex_1().h(px(38.))
+                        .rounded_full().border_2().p(px(2.))
+                        .border_color(if selected { gpui::Hsla::from(rgb(palette.text)) } else { gpui::Hsla::from(gpui::rgba(0)) })
+                        .hover(move |s| s.border_color(rgb(palette.glass_text_muted())))
+                        .focus_visible(move |s| s.border_color(rgb(palette.focus_ring)))
+                        .active(|s| s.opacity(0.8))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.select_stage_scene(style, cx);
+                            if this.immersive.sheet_open {
+                                this.toggle_control_center(window, cx);
+                            }
+                        }))
+                        .child(scene_sample(style, false, cx.text_system()));
+                    row = row.child(sample);
+                }
+                samples = samples.child(row);
+            }
+            chips = chips.child(samples);
+        }
+        if self.lyric_style.is_kinetic() {
+            let style = self.lyric_style;
+            let font = self.lyric_fonts.get(style);
+            let faces = crate::lyrics_page::LyricFont::ALL.map(|choice| {
+                Chip::new(
+                    choice.label(),
+                    choice == font,
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.lyric_fonts.set(style, choice);
+                        this.save_settings();
+                        cx.notify();
+                    }),
+                )
+            });
+            chips = chips.child(option_row(
+                "字体",
+                ChipGroup::new("scene-typography".into(), "当前主题的歌词字体", Vec::from(faces))
+                    .selection(ChipSelection::Single)
+                    .compact(true)
+                    .align_end(true)
+                    .into_element(palette, metrics),
+            ));
         }
         if is_nebbia {
             let window_views = [
@@ -1430,22 +1611,7 @@ impl AppState {
                 .into_element(palette, metrics),
         ));
 
-        let scene_tint = match self.lyric_style {
-            LyricStyle::Nebbia => 0x3fa8b8,
-            LyricStyle::Claddagh3D => 0x6c88c4,
-            LyricStyle::Depth3D => 0xc47b4a,
-            LyricStyle::Editorial => 0x9b8667,
-            LyricStyle::NeonEcho => 0x9868c4,
-            LyricStyle::Cadenza => 0xb8844c,
-            _ => palette.accent,
-        };
-        let preview_badge = div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(gpui::Hsla::from(rgb(scene_tint)).opacity(0.18))
-            .child(Icon::builtin(IconKind::Sparkles, 16.0, scene_tint).into_element());
+        let preview_badge = scene_sample(self.lyric_style, true, cx.text_system());
         StepperPreviewRow::new(
             "center-unified-scene".into(),
             "沉浸场景",
@@ -1526,7 +1692,7 @@ impl AppState {
                     .into_element(palette, metrics);
                 let dsp_shortcut = div()
                     .w_full()
-                    .rounded(px(12.0))
+                    .rounded(px(forma_ui::RadiusScale::TILE))
                     .p(px(10.0))
                     .bg(gpui::rgba(palette.glass().plate_sub_tint))
                     .border_1()
@@ -1608,7 +1774,7 @@ impl AppState {
                         .into_element(palette, metrics);
                 let out_card = div()
                     .w_full()
-                    .rounded(px(12.0))
+                    .rounded(px(forma_ui::RadiusScale::TILE))
                     .p(px(10.0))
                     .bg(gpui::rgba(palette.glass().plate_sub_tint))
                     .border_1()
@@ -1626,7 +1792,7 @@ impl AppState {
                     .child(self.render_output_settings(details_btn, cx));
                 let online_card = div()
                     .w_full()
-                    .rounded(px(12.0))
+                    .rounded(px(forma_ui::RadiusScale::TILE))
                     .p(px(10.0))
                     .bg(gpui::rgba(palette.glass().plate_sub_tint))
                     .border_1()

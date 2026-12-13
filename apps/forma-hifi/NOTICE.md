@@ -12,6 +12,8 @@
 
 其余依赖许可：
 
+- 歌词字体使用 [ZCOOL XiaoWei](https://github.com/google/fonts/tree/main/ofl/zcoolxiaowei)、[Ma Shan Zheng](https://github.com/google/fonts/tree/main/ofl/mashanzheng) 和 [ZCOOL QingKe HuangYou](https://github.com/google/fonts/tree/main/ofl/zcoolqingkehuangyou)。原始字体及各自的 SIL Open Font License 1.1 见 `resources/fonts/`。Windows 版本内嵌三份许可原文（RCDATA 104–106）。
+- **AnimCJK**（雾笺手写笔画）— Arphic Public License。程序内置 Folia-rust 提供的原始笔画包，来源和许可证见 `vendor/folia-rust/assets/nebbia/` 的 `NOTICE.txt`、`COPYING.txt` 与 `ARPHICPL.TXT`。Windows 版本同时包含这三份原文（RCDATA 101–103）。
 - **symphonia** 0.6.1 — MPL-2.0（仅调用 API，未修改其源文件）
 - **ncmdump** 0.8.0 — MIT（ncm 本地解密，经 forma-library 引入；仅限本人下载文件自用转换）
 - **wasapi** 0.28.0 — MIT

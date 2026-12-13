@@ -2,7 +2,7 @@
 
 use forma_ui::ControlPalette;
 use gpui::{
-    FontWeight, PathBuilder, Window, WindowControlArea, canvas, div, point, prelude::*, px, rgb,
+    PathBuilder, Window, WindowControlArea, canvas, div, point, prelude::*, px, rgb,
     rgba,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -154,6 +154,7 @@ pub(crate) fn titlebar(
     window: &Window,
     palette: ControlPalette,
     transparent: bool,
+    switcher: gpui::AnyElement,
 ) -> impl IntoElement {
     let foreground = if window.is_window_active() {
         palette.text
@@ -231,11 +232,30 @@ pub(crate) fn titlebar(
                 .pl(px(16.0))
                 .flex()
                 .items_center()
-                .text_color(rgb(foreground))
-                .text_size(px(14.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("forma"),
+                .id("chrome:wordmark")
+                .aria_label("forma")
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, cx| {
+                            let _ = window.paint_svg(
+                                bounds,
+                                "forma-wordmark.svg".into(),
+                                Some(include_bytes!("../resources/forma-wordmark.svg")),
+                                gpui::TransformationMatrix::unit(),
+                                rgb(foreground).into(),
+                                cx,
+                            );
+                        },
+                    )
+                    .w(px(71.0))
+                    .h(px(27.25)),
+                ),
         )
+        // Balance the three caption buttons while leaving both sides draggable.
+        .child(div().window_control_area(WindowControlArea::Drag).w(px(107.0)).h_full())
+        .child(switcher)
+        .child(div().window_control_area(WindowControlArea::Drag).h_full().flex_1().min_w_0())
         .child(
             div()
                 .flex()

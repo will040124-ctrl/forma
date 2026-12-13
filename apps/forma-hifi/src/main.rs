@@ -15,6 +15,8 @@ mod media_controls;
 mod nebbia_ink;
 mod netease;
 mod online_audio;
+mod playback_motion;
+mod seek_preview;
 mod state;
 mod surface_preferences;
 mod timing;

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock};
 
 use flate2::read::GzDecoder;
@@ -83,10 +83,11 @@ const STROKES_FILENAME: &str = "nebbia-strokes.bin.gz";
 const MAX_DECODED_GLYPHS: usize = 256;
 
 static STROKES_EPOCH: AtomicU64 = AtomicU64::new(0);
-static STROKES_TRIED: AtomicBool = AtomicBool::new(false);
+const BUNDLED_STROKES: &[u8] =
+    include_bytes!("../../../vendor/folia-rust/assets/nebbia/nebbia-strokes.bin.gz");
 
-/// Memory-compact lazy index over decompressed `NBST` stroke data (~3.4 MB flat
-/// instead of expanding all ~9,500 CJK chars into ~140 MB of subdivided `Vec`s).
+/// Memory-compact lazy index over decompressed `NBST` stroke data (~2 MB flat
+/// instead of expanding 11,000+ characters into subdivided polylines).
 pub struct NbstIndex {
     data: Vec<u8>,
     offsets: HashMap<char, u32>,
@@ -141,57 +142,36 @@ fn ascii_store() -> &'static HashMap<char, Arc<GlyphInk>> {
     STORE.get_or_init(build_handwritten_ascii_table)
 }
 
-/// Locates `nebbia-strokes.bin.gz` in env override, beside the executable,
-/// in `./assets/nebbia/`, or in the dev `vendor/folia-rust/assets/nebbia/` tree.
-pub fn locate_strokes_file() -> Option<PathBuf> {
-    if let Ok(val) = std::env::var("FOLIA_NEBBIA_STROKES") {
-        let lower = val.to_ascii_lowercase();
-        if lower == "off" || lower == "0" || lower == "false" {
-            return None;
-        }
-        let p = PathBuf::from(val);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        for beside in [
-            dir.join("assets").join("nebbia").join(STROKES_FILENAME),
-            dir.join("assets").join(STROKES_FILENAME),
-            dir.join(STROKES_FILENAME),
-        ] {
-            if beside.is_file() {
-                return Some(beside);
-            }
-        }
-    }
-    let candidates = [
-        PathBuf::from("assets").join("nebbia").join(STROKES_FILENAME),
-        PathBuf::from("vendor")
-            .join("folia-rust")
-            .join("assets")
-            .join("nebbia")
-            .join(STROKES_FILENAME),
-        PathBuf::from("..")
-            .join("..")
-            .join("vendor")
-            .join("folia-rust")
-            .join("assets")
-            .join("nebbia")
-            .join(STROKES_FILENAME),
-    ];
-    candidates.into_iter().find(|p| p.is_file())
+/// Older installers ship an adjacent stroke file. Keep explicit overrides and
+/// prefer the self-contained copy to any unrelated files in the working directory.
+fn adjacent_strokes() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    [
+        dir.join("assets").join("nebbia").join(STROKES_FILENAME),
+        dir.join("assets").join(STROKES_FILENAME),
+        dir.join(STROKES_FILENAME),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
 }
 
-/// Indexes an AnimCJK `nebbia-strokes.bin.gz` file into a compact lazy lookup table.
-pub fn load_strokes_file(path: &Path) -> Result<NbstIndex, String> {
-    let file = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+fn load_strokes(override_path: Option<&Path>) -> Option<NbstIndex> {
+    let file = override_path.and_then(|path| File::open(path).ok());
+    file.and_then(|f| read_strokes(f).ok())
+        .or_else(|| read_strokes(BUNDLED_STROKES).ok())
+}
+
+fn read_strokes(source: impl Read) -> Result<NbstIndex, String> {
+    const LIMIT: u64 = 16 * 1024 * 1024;
     let mut raw = Vec::new();
-    GzDecoder::new(file)
+    GzDecoder::new(source)
+        .take(LIMIT + 1)
         .read_to_end(&mut raw)
-        .map_err(|e| format!("gzip decode {}: {e}", path.display()))?;
+        .map_err(|e| format!("gzip decode: {e}"))?;
+    if raw.len() as u64 > LIMIT {
+        return Err("NBST exceeds maximum size".into());
+    }
     raw.shrink_to_fit();
     index_nbst(raw)
 }
@@ -206,6 +186,9 @@ fn index_nbst(data: Vec<u8>) -> Result<NbstIndex, String> {
         return Err(format!("unsupported NBST version {ver}"));
     }
     let count = read_u32(&data, &mut at)? as usize;
+    if count == 0 || count > (data.len() - at) / 6 {
+        return Err("invalid NBST entry count".into());
+    }
     let mut offsets = HashMap::with_capacity(count);
     for _ in 0..count {
         let cp = read_u32(&data, &mut at)?;
@@ -230,6 +213,9 @@ fn index_nbst(data: Vec<u8>) -> Result<NbstIndex, String> {
         if has_stroke {
             offsets.insert(ch, stroke_offset);
         }
+    }
+    if offsets.is_empty() || at != data.len() {
+        return Err("empty or malformed NBST table".into());
     }
     offsets.shrink_to_fit();
     Ok(NbstIndex {
@@ -296,13 +282,15 @@ pub fn warm_strokes() {
         let _ = std::thread::Builder::new()
             .name("forma-nebbia-strokes".into())
             .spawn(|| {
-                if let Some(path) = locate_strokes_file()
-                    && let Ok(index) = load_strokes_file(&path)
-                {
-                    let mut slot = cjk_store().lock().unwrap_or_else(|e| e.into_inner());
-                    *slot = Some(index);
+                let external = std::env::var_os("FOLIA_NEBBIA_STROKES");
+                let disabled = external.as_ref().is_some_and(|v| {
+                    matches!(v.to_string_lossy().to_ascii_lowercase().as_str(), "off" | "0" | "false")
+                });
+                if !disabled {
+                    let path = external.map(PathBuf::from).or_else(adjacent_strokes);
+                    let index = load_strokes(path.as_deref());
+                    *cjk_store().lock().unwrap_or_else(|e| e.into_inner()) = index;
                 }
-                STROKES_TRIED.store(true, Ordering::Release);
                 STROKES_EPOCH.fetch_add(1, Ordering::Release);
             });
     });
@@ -313,70 +301,35 @@ pub fn strokes_epoch() -> u64 {
     STROKES_EPOCH.load(Ordering::Acquire)
 }
 
-/// Looks up stroke-order skeleton for `ch` (AnimCJK -> handwritten ASCII/punctuation -> fallback).
+fn handwritten(ch: char) -> Option<&'static Arc<GlyphInk>> {
+    let table = ascii_store();
+    table.get(&ch).or_else(|| {
+        let ascii = match ch {
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(ch as u32 - 0xfee0)?,
+            '“' | '”' => '"',
+            '‘' => '\'',
+            _ => return None,
+        };
+        table.get(&ascii)
+    })
+}
+
+/// Keep a line in one renderer. A missing character must never be replaced by
+/// invented strokes, or leave holes in an otherwise legible line.
+pub fn can_write_line(text: &str) -> bool {
+    let guard = cjk_store().lock().unwrap_or_else(|e| e.into_inner());
+    text.chars().all(|ch| {
+        ch.is_whitespace()
+            || handwritten(ch).is_some()
+            || guard.as_ref().is_some_and(|index| index.contains_key(&ch))
+    })
+}
+
 pub fn glyph_ink(ch: char) -> Option<Arc<GlyphInk>> {
-    if ch.is_whitespace() {
-        return None;
-    }
-    if let Some(ink) = ascii_store().get(&ch) {
+    if let Some(ink) = handwritten(ch) {
         return Some(Arc::clone(ink));
     }
-    if let Some(index) = cjk_store().lock().unwrap_or_else(|e| e.into_inner()).as_mut()
-        && let Some(ink) = index.get(ch)
-    {
-        return Some(ink);
-    }
-    // Map full-width ASCII variants to their ASCII counterparts.
-    if ('\u{FF01}'..='\u{FF5E}').contains(&ch)
-        && let Some(ascii) = char::from_u32(ch as u32 - 0xFEE0)
-        && let Some(ink) = ascii_store().get(&ascii)
-    {
-        return Some(Arc::clone(ink));
-    }
-    // Graceful organic brush fallback for rare/unloaded characters so lyrics never vanish.
-    if STROKES_TRIED.load(Ordering::Acquire) || !is_cjk(ch) {
-        return Some(fallback_glyph_ink(ch));
-    }
-    None
-}
-
-fn is_cjk(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF
-    )
-}
-
-fn fallback_glyph_ink(ch: char) -> Arc<GlyphInk> {
-    let mut h = (ch as u32).wrapping_mul(0x9e37_79b9);
-    let mut next = || {
-        h ^= h << 13;
-        h ^= h >> 17;
-        h ^= h << 5;
-        (h & 0xffff) as f32 / 65535.0
-    };
-    let s1 = vec![
-        (0.22 + 0.1 * next(), 0.24 + 0.08 * next()),
-        (0.76 - 0.08 * next(), 0.22 + 0.1 * next()),
-    ];
-    let s2 = vec![
-        (0.48 + 0.06 * (next() - 0.5), 0.18),
-        (0.46 + 0.08 * (next() - 0.5), 0.84),
-    ];
-    let s3 = catmull_rom(
-        &[
-            (0.24, 0.56),
-            (0.50, 0.50 + 0.1 * (next() - 0.5)),
-            (0.76, 0.58),
-        ],
-        4,
-    );
-    Arc::new(
-        GlyphInk::from_polylines(vec![s1, s2, s3]).unwrap_or_else(|| GlyphInk {
-            strokes: vec![Stroke::from_points(vec![(0.2, 0.5), (0.8, 0.5)]).unwrap()],
-            total: 0.6,
-        }),
-    )
+    cjk_store().lock().unwrap_or_else(|e| e.into_inner()).as_mut()?.get(ch)
 }
 
 /* ══════════════════ Handwritten Natural-Stroke ASCII Table ══════════════════ */
@@ -532,6 +485,7 @@ fn build_handwritten_ascii_table() -> HashMap<char, Arc<GlyphInk>> {
     add('（', &[&[(0.66, 0.14), (0.44, 0.34), (0.40, 0.54), (0.46, 0.74), (0.66, 0.90)]]);
     add('）', &[&[(0.34, 0.14), (0.56, 0.34), (0.60, 0.54), (0.54, 0.74), (0.34, 0.90)]]);
     add('.', &[&[(0.47, 0.80), (0.52, 0.84)]]);
+    add('…', &[&[(0.18, 0.55), (0.22, 0.58)], &[(0.48, 0.55), (0.52, 0.58)], &[(0.78, 0.55), (0.82, 0.58)]]);
     add('·', &[&[(0.47, 0.50), (0.53, 0.54)]]);
     add('。', &[&[(0.50, 0.68), (0.38, 0.76), (0.44, 0.88), (0.58, 0.84), (0.56, 0.71), (0.50, 0.68)]]);
     add(',', &[&[(0.52, 0.76), (0.44, 0.92)]]);
@@ -911,7 +865,7 @@ impl NebbiaScene {
                 }
             }
 
-            if !placed_chars.is_empty() {
+            if !placed_chars.is_empty() && placed_chars.iter().all(|ch| ch.ink.is_some()) {
                 placed_lines.push(PlacedLine {
                     start: line.start,
                     fog_at,
@@ -1279,7 +1233,65 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mixed_lyrics_use_the_correct_hanzi_medians() {
+        wait_for_strokes();
+        assert!(can_write_line("ＦＭ “打开收音机”…"));
+        assert!(!can_write_line("星\u{10fffd}"));
+
+        let lyrics = LoadedLyrics {
+            word_timed: false,
+            lines: vec![LoadedLine {
+                start: 0.,
+                end: 4.,
+                text: "FM 打开收音机".into(),
+                ..Default::default()
+            }],
+        };
+        let scene = NebbiaScene::build(&lyrics, 1.6);
+        let chars = &scene.lines[0].chars;
+        assert_eq!(chars.len(), 7);
+        let counts: Vec<_> = chars[2..].iter()
+            .map(|ch| ch.ink.as_ref().map_or(0, |ink| ink.strokes.len()))
+            .collect();
+        assert_eq!(counts, [5, 4, 6, 9, 6], "every hanzi needs its own strokes");
+    }
+
+    fn wait_for_strokes() {
+        warm_strokes();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while strokes_epoch() == 0 {
+            assert!(std::time::Instant::now() < deadline, "stroke loader timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn corrupt_override_uses_the_packaged_table() {
+        let path = std::env::current_exe().unwrap();
+        let index = load_strokes(Some(&path)).unwrap();
+        assert!(index.contains_key(&'收'));
+        assert!(index_nbst([b"NBST".as_slice(), &1u32.to_le_bytes(), &u32::MAX.to_le_bytes()].concat()).is_err());
+    }
+
+    #[test]
+    fn unknown_characters_never_receive_invented_strokes() {
+        wait_for_strokes();
+        assert!(glyph_ink('\u{10fffd}').is_none());
+        let lyrics = LoadedLyrics {
+            word_timed: false,
+            lines: vec![
+                LoadedLine { start: 0., end: 1., text: "FM\u{10fffd}星".into(), ..Default::default() },
+                LoadedLine { start: 1., end: 3., text: "星".into(), ..Default::default() },
+            ],
+        };
+        let scene = NebbiaScene::build(&lyrics, 1.6);
+        assert_eq!(scene.lines.len(), 1, "a partial word must never remain behind the fallback");
+        assert_eq!(scene.lines[0].start, 1.);
+    }
+
+    #[test]
     fn wrapped_handwriting_keeps_word_timestamps_and_punctuation() {
+        wait_for_strokes();
         let line = LoadedLine {
             start: 1.0,
             end: 10.0,
@@ -1302,9 +1314,9 @@ mod tests {
         assert_eq!(glyph_ink('h').unwrap().strokes.len(), 2);
         assert_eq!(glyph_ink('F').unwrap().strokes.len(), 3);
 
-        // If AnimCJK asset is present in workspace, verify lazy on-demand CJK stroke decoding.
-        if let Some(path) = locate_strokes_file() {
-            let mut map = load_strokes_file(&path).expect("AnimCJK NBST should decode cleanly");
+        // Run even in an empty folder without a source checkout or installed assets.
+        {
+            let mut map = read_strokes(BUNDLED_STROKES).expect("AnimCJK NBST should decode cleanly");
             assert!(map.len() > 5000, "expected thousands of CJK stroke entries");
             assert!(map.contains_key(&'方'), "should contain 方");
             assert!(map.contains_key(&'大'), "should contain 大");
