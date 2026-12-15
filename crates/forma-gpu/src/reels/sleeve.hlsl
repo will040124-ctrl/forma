@@ -208,6 +208,16 @@ float4 stage_ps(float4 pos:SV_Position):SV_Target {
         quiet=lerp(SPOT*(.99+.35*fibres(p)),DARK,smoothstep(3.42,3.59,t));
     } else if(t>=4. && t<6.) quiet=BASE;
     c=lerp(c,quiet,readability(uv)*(t>=2. && t<3.59?.78:.62));
+    if(syllable.w>.001) {
+        // A second plate rolls through the paper at the note's angle.
+        float2 reg=rotate(scaled(uv-syllable.xy),-.41);
+        float radius=max(.065,syllable.z)*(.81+.46*(1.-syllable.w));
+        float lineMask=edgeIn(abs(abs(reg.x)-radius)-.0025);
+        float dotsMask=1.-smoothstep(.23,.29,length(frac(reg*min(76.,rect.w*.15))-.5));
+        float band=edgeIn(abs(reg.x-radius-.067)-.053);
+        float plate=syllable.w*(1.-readability(uv));
+        c=lerp(c,SPOT,plate*(lineMask*.9+dotsMask*band*.66));
+    }
     c+=grain(uv)*.117+fibres(p)*(.034+.049*bright);
     return pigment(pos,c);
 }

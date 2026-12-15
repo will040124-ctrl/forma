@@ -17,6 +17,15 @@ pub enum CommandId {
     ToggleExclusiveOutput,
     ToggleTheme,
     OpenAudioSettings,
+    History,
+    Atlas,
+    Clips,
+    Workshop,
+    ListeningTools,
+    #[cfg(windows)]
+    Mini,
+    #[cfg(windows)]
+    DesktopPreferences,
 }
 
 #[derive(Clone, Debug)]
@@ -37,6 +46,27 @@ pub fn all_commands(state: &AppState) -> Vec<PaletteCommand> {
             subtitle: "在当前歌曲的封面和同步歌词之间切换",
             shortcut: "L",
             keywords: "lyrics cover 歌词 封面",
+        },
+        PaletteCommand {
+            id: CommandId::Atlas,
+            title: "打开音乐地图",
+            subtitle: "探索声音相近的本地歌曲，创建私人电台",
+            shortcut: "",
+            keywords: "atlas map radio yinyueditu ditu 星图 近邻 相似 私人电台",
+        },
+        PaletteCommand {
+            id: CommandId::Clips,
+            title: "片段收藏",
+            subtitle: "标记歌词或波形，回听喜欢的片段和演出",
+            shortcut: "",
+            keywords: "clips clip 片段 收藏这段 选段 书签 pianduan",
+        },
+        PaletteCommand {
+            id: CommandId::Workshop,
+            title: "歌词工作室",
+            subtitle: "比较歌词来源，校准时间，编辑与导出演出",
+            shortcut: "",
+            keywords: "lrc ttml lyrics studio 工作室 编辑 时间轴 调整 geci",
         },
         PaletteCommand {
             id: CommandId::ToggleAcousticConsole,
@@ -96,6 +126,13 @@ pub fn all_commands(state: &AppState) -> Vec<PaletteCommand> {
             keywords: "MAD mad 破格 动态排版 专辑取色 音乐 文字 场景 歌词",
         },
         PaletteCommand {
+            id: CommandId::SelectScene(LyricStyle::Coast),
+            title: "场景 · 海风电车",
+            subtitle: "从晴空下的海边道口，乘电车驶入晚霞",
+            shortcut: "",
+            keywords: "coast sea wind train 海风电车 海边 道口 动画 场景 歌词",
+        },
+        PaletteCommand {
             id: CommandId::SelectScene(LyricStyle::Scroll),
             title: "场景 · 经典滚动",
             subtitle: "逐行跟唱，滚动浏览整首歌词",
@@ -109,7 +146,7 @@ pub fn all_commands(state: &AppState) -> Vec<PaletteCommand> {
             } else {
                 "切换为 WASAPI 独占模式"
             },
-            subtitle: "直通 DAC 比特精确输出 / 系统混音共享",
+            subtitle: "切换输出模式，实际采样率和处理步骤可在信号链中查看",
             shortcut: "",
             keywords: "wasapi exclusive shared 独占 共享 音频 输出",
         },
@@ -123,6 +160,36 @@ pub fn all_commands(state: &AppState) -> Vec<PaletteCommand> {
             subtitle: "切换全局光学液态玻璃浅色 / 深色外观",
             shortcut: "",
             keywords: "theme dark light 深色 浅色 主题 外观",
+        },
+        PaletteCommand {
+            id: CommandId::ListeningTools,
+            title: "睡眠定时与 A–B 循环",
+            subtitle: "按分钟、歌曲或专辑停止，重复练习本地片段",
+            shortcut: "G",
+            keywords: "定时 睡眠 停止 定时关闭 ab a-b 循环 复读 sleep timer loop",
+        },
+        PaletteCommand {
+            id: CommandId::History,
+            title: "最近播放",
+            subtitle: "浏览本机的播放历史，点击歌曲重新播放",
+            shortcut: "",
+            keywords: "history recent 听歌记录 最近播放 播放历史 队列",
+        },
+        #[cfg(windows)]
+        PaletteCommand {
+            id: CommandId::Mini,
+            title: "切换迷你播放器",
+            subtitle: "打开或关闭置顶的播放小窗",
+            shortcut: "",
+            keywords: "mini player 小窗 迷你 浮窗 置顶",
+        },
+        #[cfg(windows)]
+        PaletteCommand {
+            id: CommandId::DesktopPreferences,
+            title: "桌面与快捷键",
+            subtitle: "设置关闭到托盘和全局快捷键",
+            shortcut: "",
+            keywords: "tray hotkey desktop 托盘 后台 热键 全局快捷键",
         },
         PaletteCommand {
             id: CommandId::OpenAudioSettings,
@@ -181,10 +248,7 @@ impl AppState {
                 self.set_immersive(next, window, cx);
             }
             CommandId::SelectScene(style) => {
-                self.select_stage_scene(style, cx);
-                if !self.player_showing_lyrics() {
-                    self.show_player_face(true, cx);
-                }
+                self.choose_lyric_scene(style, window, cx);
             }
             CommandId::ToggleExclusiveOutput => {
                 let next = match self.audio_output.mode {
@@ -201,8 +265,30 @@ impl AppState {
                 self.save_settings();
                 cx.notify();
             }
+            CommandId::Clips => self.open_editor(false, window, cx),
+            CommandId::Workshop => self.open_editor(true, window, cx),
+            CommandId::ListeningTools => self.open_listening_tools(window, cx),
+            CommandId::Atlas => {
+                if self.immersive.stage_visible() { self.set_immersive(false, window, cx); }
+                self.open_atlas(cx);
+            }
+            CommandId::History => {
+                if self.immersive.stage_visible() { self.set_immersive(false,window,cx); }
+                self.show_history(true, cx);
+                self.open_canvas_page(0, cx);
+            }
+            #[cfg(windows)]
+            CommandId::Mini | CommandId::DesktopPreferences => {
+                if !crate::desktop::available(cx) {
+                    self.show_toast("请在日常播放器中使用桌面功能",self.palette().text_muted,cx);
+                } else if id == CommandId::Mini {
+                    crate::desktop::toggle_mini(window,cx);
+                } else {
+                    crate::desktop::open_settings(cx);
+                }
+            }
             CommandId::OpenAudioSettings => {
-                self.open_canvas_page(3, cx);
+                self.open_sound_preferences(window, cx);
             }
         }
     }
@@ -247,7 +333,14 @@ impl AppState {
                     cx.stop_propagation();
                     this.execute_palette_command(cmd_id, window, cx);
                 }))
-                .child(Icon::builtin(IconKind::Sparkles, 13.0, palette.accent).into_element())
+                .child(Icon::builtin(match cmd_id {
+                    CommandId::Atlas => IconKind::Disc,
+                    CommandId::Workshop | CommandId::TogglePlayerLyrics => IconKind::Lyrics,
+                    CommandId::Clips | CommandId::ToggleAcousticConsole => IconKind::WaveScan,
+                    CommandId::OpenAudioSettings => IconKind::Sliders,
+                    CommandId::History => IconKind::Queue,
+                    _ => IconKind::Sparkles,
+                }, 15., palette.accent).into_element())
                 .child(
                     gpui::div()
                         .flex_1()

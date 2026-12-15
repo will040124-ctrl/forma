@@ -237,6 +237,7 @@ pub(crate) fn type_paper(mode: StageBackdropMode, tint: u32, width: u32, height:
         Midnight => (0x01051a, 0x305590, 0.087, 4.4),
         Duotone => (0x0d0815, 0xc0312e, 0.044, 9.2),
         Aqua => (0x040b20, 0x106178, 0.027, 9.0),
+        Coast => (0x0a1a3b, 0x355e63, 0., 3.5),
         Resonance => (0x05091a, 0x14676e, 0.054, 3.5),
         _ => unreachable!("typographic stages only"),
     };
@@ -313,6 +314,11 @@ pub(crate) fn type_paper(mode: StageBackdropMode, tint: u32, width: u32, height:
                     bloom = [thin * 24., thin * 38., thin * 17.];
                     0.025 + 0.11 * emulsion + gate * 0.16 + falloff * 0.276 + thin * 0.26
                 }
+                Coast => {
+                    let horizon = 1. - (y - 0.68).abs() * 1.45;
+                    let glint = field(16. * x, 165. * y);
+                    if y < 0.68 { horizon * 0.92 } else { horizon * 0.48 + glint * 0.26 }
+                }
                 Aqua => {
                     let plume = mist(3.3 * x + 0.8 * y, 3.7 * y);
                     let wash = mist(8.6 * x + plume, 13. * y + 1.8 * plume);
@@ -385,6 +391,6 @@ mod tests {
             assert!(!plates.contains(&bytes));
             plates.push(bytes);
         }
-        assert_eq!(plates.len(), 8);
+        assert_eq!(plates.len(), 9);
     }
 }

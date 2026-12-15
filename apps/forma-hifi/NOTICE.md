@@ -12,16 +12,18 @@
 
 其余依赖许可：
 
-- 歌词字体使用 [ZCOOL XiaoWei](https://github.com/google/fonts/tree/main/ofl/zcoolxiaowei)、[Ma Shan Zheng](https://github.com/google/fonts/tree/main/ofl/mashanzheng) 和 [ZCOOL QingKe HuangYou](https://github.com/google/fonts/tree/main/ofl/zcoolqingkehuangyou)。原始字体及各自的 SIL Open Font License 1.1 见 `resources/fonts/`。Windows 版本内嵌三份许可原文（RCDATA 104–106）。
+- 歌词字体使用 [ZCOOL XiaoWei](https://github.com/google/fonts/tree/main/ofl/zcoolxiaowei)、[Ma Shan Zheng](https://github.com/google/fonts/tree/main/ofl/mashanzheng)、[ZCOOL QingKe HuangYou](https://github.com/google/fonts/tree/main/ofl/zcoolqingkehuangyou) 和 [LXGW Marker Gothic v1.013](https://github.com/lxgw/LxgwMarkerGothic/releases/tag/v1.013)。原始字体及各自的 SIL Open Font License 1.1 见 `resources/fonts/`。Windows 版本内嵌四份许可原文（RCDATA 104–107）。
 - **AnimCJK**（雾笺手写笔画）— Arphic Public License。程序内置 Folia-rust 提供的原始笔画包，来源和许可证见 `vendor/folia-rust/assets/nebbia/` 的 `NOTICE.txt`、`COPYING.txt` 与 `ARPHICPL.TXT`。Windows 版本同时包含这三份原文（RCDATA 101–103）。
 - **symphonia** 0.6.1 — MPL-2.0（仅调用 API，未修改其源文件）
 - **ncmdump** 0.8.0 — MIT（ncm 本地解密，经 forma-library 引入；仅限本人下载文件自用转换）
 - **wasapi** 0.28.0 — MIT
 - **lofty** 0.25.5 — MIT / Apache-2.0
 - **realfft** 3.5.1 — MIT
+- **[rust-pinyin](https://github.com/mozillazg/rust-pinyin)** 0.10.0 — MIT（本地拼音检索，数据来自 pinyin-data）
+- **chrono** 0.4.45 — MIT / Apache-2.0（按本地日期整理听歌历史）
 - **image** 0.25 — MIT / Apache-2.0
 - **GPUI (gpui-pre)** 0.3.14 — Apache-2.0（zed 快照 f126950）
 - **icu_segmenter**（经 folia-lyrics 引入）— Unicode-DFS-2016 / MIT（ICU4X 数据）
 
 仓库其余 crate（`forma-*`、`forma-audio`、`forma-library`）保持 Apache-2.0。
-试听包中的原创器乐由 `scripts/monet-score.py` 和 `scripts/reel-score.py` 合成。试听曲的专辑封面由 Forma 的专辑取色场景绘制。
+试听包中的原创器乐由 `scripts/monet-score.py`、`scripts/reel-score.py` 和 `scripts/mad-studies.py` 合成。封面由 Forma 专辑取色场景和试听脚本绘制。

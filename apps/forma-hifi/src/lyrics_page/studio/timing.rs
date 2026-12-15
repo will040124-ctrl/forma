@@ -1,8 +1,131 @@
 //! The layout is solved in phrases, but letters land independently. Shape
 //! each reveal unit once when the page enters the cache, never during paint.
 use super::*;
+mod accents;
+pub(super) use accents::{Accent, Direction};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Engraving {
+    #[default]
+    Plain,
+    Sun,
+    Chisel,
+    Arc,
+}
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LetterArt {
+    pub(super) scale: f32,
+    pub(super) mark: Engraving,
+    pub(super) rise: f32,
+    pub(super) turn: f32,
+    pub(super) accent: Accent,
+}
+impl Default for LetterArt {
+    fn default() -> Self {
+        Self {
+            scale: 1.,
+            mark: Engraving::Plain,
+            rise: 0.,
+            turn: 0.,
+            accent: Accent::None,
+        }
+    }
+}
+
+fn inscription(c: char, strong: bool, weak: bool) -> (LetterArt, Option<LyricFont>) {
+    use Engraving::*;
+    let (scale, mark, face) = match c {
+        '日' | '明' | '阳' | '陽' | '光' | '晴' | '昼' | '暁' | '星' | '月' | '暉' | '耀' => {
+            (1.09, Sun, Some(LyricFont::Song))
+        }
+        '撞' | '破' | '裂' | '落' | '砕' | '击' | '斩' | '断' | '燃' | '火' | '墜' => {
+            (1.16, Chisel, Some(LyricFont::Auto))
+        }
+        '风' | '風' | '雨' | '云' | '雲' | '飞' | '飛' | '海' | '浪' | '流' | '潮' | '羽' => {
+            (1.035, Arc, Some(LyricFont::Kai))
+        }
+        '的' | '地' | '得' | '了' | '把' | '在' | '与' | '和' | '是' | 'の' | 'に' | 'を'
+        | 'は' | 'も' | 'へ' | 'が' => (0.78, Plain, Some(LyricFont::Kai)),
+        _ if strong => (1.105, Arc, Some(LyricFont::Auto)),
+        _ if weak => (0.865, Plain, Some(LyricFont::Song)),
+        _ => (0.967, Plain, None),
+    };
+    (
+        LetterArt {
+            scale,
+            mark,
+            ..LetterArt::default()
+        },
+        face,
+    )
+}
+
+/// Resolve accents once before measuring. Layout, rasterization and seeking
+/// then share the same advances. Never split a shaped word or combining mark.
+pub(super) fn carve(
+    window: &Window,
+    text: &str,
+    plan: &mut [Unit],
+    times: &[GraphemeTiming],
+    probe: &gpui::SharedString,
+    automatic: bool,
+    hero: bool,
+) {
+    let duration = |u: &Unit| {
+        times
+            .get(u.voice.start)
+            .map_or(0., |t| (t.end - t.start).clamp(0., 1.15))
+    };
+    let count = plan.len();
+    let peak = plan
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| duration(a).total_cmp(&duration(b)))
+        .map(|(i, _)| i);
+    // A sustained lead-in must not steal the ornament of a later image
+    // such as the sun in “黎明”. Reserve one prominent mark per phrase.
+    let featured = plan.iter().position(|unit| {
+        let part = &text[unit.bytes.clone()];
+        !part.chars().any(punctuation)
+            && part.chars().any(|ch| {
+                matches!(
+                    inscription(ch, false, false).0.mark,
+                    Engraving::Chisel | Engraving::Sun
+                )
+            })
+    });
+    let mut marked = false;
+    for (i, u) in plan.iter_mut().enumerate() {
+        let part = &text[u.bytes.clone()];
+        let Some(ch) = part.chars().find(|&c| cjk(c)) else {
+            continue;
+        };
+        let strong = hero && Some(i) == peak && count > 1 && duration(u) > 0.24;
+        let (mut art, face) = inscription(ch, strong, count > 1 && (i + 1 < count || !hero));
+        if marked
+            || featured.is_some_and(|pos| pos != i)
+            || part.chars().any(punctuation)
+            || count > 8
+        {
+            art.mark = Engraving::Plain;
+        }
+        marked |= art.mark != Engraving::Plain;
+        if automatic && let Some(font) = face {
+            u.face = Some(Box::new(fonts::typeface(
+                window,
+                LyricStyle::Roma,
+                font,
+                hero,
+                probe,
+                false,
+            )));
+        }
+        u.art = art;
+    }
+}
 
 pub(super) struct Letter {
+    pub(super) art: LetterArt,
     pub(super) shape: WrappedLine,
     /// Optical centre relative to the phrase centre, in logical pixels.
     pub(super) x: f32,
@@ -28,19 +151,31 @@ pub(super) struct Unit {
     bytes: Range<usize>,
     voice: Range<usize>,
     gap: f32,
+    face: Option<Box<gpui::TextStyle>>,
+    art: LetterArt,
 }
 
 impl Unit {
+    pub(super) fn vertical_cell(&mut self, len: usize) -> Self {
+        Self {
+            art: self.art,
+            face: self.face.take(),
+            ..Self::single(len)
+        }
+    }
+
     pub(super) fn single(len: usize) -> Self {
         Self {
             bytes: 0..len,
             voice: 0..1,
+            face: None,
+            art: LetterArt::default(),
             gap: 0.,
         }
     }
 }
 
-fn cjk(ch: char) -> bool {
+pub(super) fn cjk(ch: char) -> bool {
     matches!(ch, '々' | '〇' | 'ぁ'..='ヿ' | '㐀'..='䶿' | '一'..='鿿' | '가'..='힣'
         | '豈'..='﫿' | 'ｦ'..='ﾟ' | '\u{20000}'..='\u{323af}')
 }
@@ -128,6 +263,8 @@ fn units(text: &str, chars: &[Range<usize>]) -> Vec<Unit> {
             out.push(Unit {
                 bytes: start..chars[j - 1].end,
                 voice: i..j,
+                face: None,
+                art: LetterArt::default(),
                 gap,
             });
             i = j;
@@ -141,6 +278,8 @@ fn units(text: &str, chars: &[Range<usize>]) -> Vec<Unit> {
         out.push(Unit {
             bytes: 0..text.len(),
             voice: 0..chars.len(),
+            face: None,
+            art: LetterArt::default(),
             gap: 0.,
         });
     }
@@ -256,14 +395,14 @@ pub(super) fn measure(window: &Window, text: &str, plan: &[Unit], face: &gpui::T
     plan.iter()
         .map(|u| {
             let part = &text[u.bytes.clone()];
-            let face = fonts::unit_face(window, face, part);
+            let face = fonts::unit_face(window, u.face.as_deref().unwrap_or(face), part);
             let line = window.text_system().shape_line(
                 part.to_owned().into(),
                 px(48.),
                 &[face.to_run(part.len())],
                 None,
             );
-            u.gap + f32::from(line.width) / 48.
+            u.gap + u.art.scale * f32::from(line.width) / 48.
         })
         .sum()
 }
@@ -287,12 +426,12 @@ pub(super) fn shape(
     let mut letters = Vec::with_capacity(plan.len());
     for u in plan {
         let part = &text[u.bytes.clone()];
-        let face = fonts::unit_face(window, face, part);
+        let face = fonts::unit_face(window, u.face.as_deref().unwrap_or(face), part);
         let shape = window
             .text_system()
             .shape_text(
                 part.to_owned().into(),
-                px(em * ratio),
+                px(em * u.art.scale * ratio),
                 &[face.to_run(part.len())],
                 None,
                 None,
@@ -302,6 +441,7 @@ pub(super) fn shape(
         let width = f32::from(shape.unwrapped_layout.width) / ratio;
         cursor += em * u.gap;
         letters.push(Letter {
+            art: u.art,
             x: cursor + width * 0.5,
             width,
             shape,
@@ -419,9 +559,22 @@ mod tests {
     }
 
     #[test]
+    fn carved_units_have_distinct_weights_and_backgrounds() {
+        let (strike, face) = inscription('撞', false, false);
+        let (light, sunset) = inscription('明', false, false);
+        let (link, _) = inscription('的', false, false);
+        assert!(strike.scale > light.scale && light.scale > link.scale);
+        assert_ne!(face, sunset);
+        assert_eq!(strike.mark, Engraving::Chisel);
+        assert_eq!(light.mark, Engraving::Sun);
+        assert_eq!(link.mark, Engraving::Plain);
+    }
+
+    #[test]
     fn each_entrance_is_seekable_and_readable_at_the_onset() {
         for duration in [0.09, 0.25, 1.6] {
             let letter = Letter {
+                art: LetterArt::default(),
                 x: 0.,
                 width: 42.,
                 shape: WrappedLine::default(),

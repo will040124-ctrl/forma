@@ -41,10 +41,11 @@ pub enum StageBackdropMode {
     Travertine,
     Garden,
     Spectrum,
+    Coast,
 }
 
 impl StageBackdropMode {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Latent,
         Self::LatentDither,
         Self::CinemaBokeh,
@@ -61,6 +62,7 @@ impl StageBackdropMode {
         Self::Travertine,
         Self::Garden,
         Self::Spectrum,
+        Self::Coast,
     ];
 
     pub fn id(self) -> &'static str {
@@ -81,6 +83,7 @@ impl StageBackdropMode {
             Self::Travertine => "travertine",
             Self::Garden => "garden",
             Self::Spectrum => "spectrum",
+            Self::Coast => "coast",
         }
     }
 
@@ -102,6 +105,7 @@ impl StageBackdropMode {
             Self::Travertine => "洞石拱廊",
             Self::Garden => "印象花园",
             Self::Spectrum => "唱片色谱",
+            Self::Coast => "海岸线",
         }
     }
 
@@ -114,13 +118,13 @@ impl StageBackdropMode {
 
     pub fn is_kinetic(self) -> bool {
         matches!(self, Self::Newsprint | Self::Midnight | Self::Duotone | Self::Aqua | Self::Resonance
-            | Self::Travertine | Self::Garden | Self::Spectrum)
+            | Self::Travertine | Self::Garden | Self::Spectrum | Self::Coast)
     }
 
     pub fn lyric_palette(self, default: forma_ui::ControlPalette) -> forma_ui::ControlPalette {
         match self {
             Self::Newsprint | Self::Travertine | Self::Garden => forma_ui::ControlPalette::LIGHT,
-            Self::Spectrum | Self::Aqua | Self::NebbiaNight | Self::NebbiaCover | Self::Midnight | Self::Duotone | Self::Resonance => {
+            Self::Spectrum | Self::Coast | Self::Aqua | Self::NebbiaNight | Self::NebbiaCover | Self::Midnight | Self::Duotone | Self::Resonance => {
                 forma_ui::ControlPalette::DARK
             }
             _ => default,
@@ -971,6 +975,7 @@ impl StageBackdropCache {
                 StageBackdropMode::Travertine => 0xefe3cc,
                 StageBackdropMode::Garden => 0xe0ecd9,
                 StageBackdropMode::Spectrum => 0x171324,
+                StageBackdropMode::Coast => 0x133059,
                 StageBackdropMode::NebbiaCover | StageBackdropMode::NebbiaNight => 0x354c59,
                 _ => return None,
             };
@@ -1252,7 +1257,7 @@ impl StageBackdropCache {
         match mode {
             StageBackdropMode::Newsprint | StageBackdropMode::Midnight | StageBackdropMode::Duotone
             | StageBackdropMode::Aqua | StageBackdropMode::Resonance
-            | StageBackdropMode::Travertine | StageBackdropMode::Garden | StageBackdropMode::Spectrum => {
+            | StageBackdropMode::Travertine | StageBackdropMode::Garden | StageBackdropMode::Spectrum | StageBackdropMode::Coast => {
                 let album=self.palette6;
                 // Cache the detailed grain, animate the lighting over it in
                 // render_cached_layer without texture uploads on every beat.
@@ -1919,7 +1924,7 @@ mod tests {
 
     #[test]
     fn stage_backdrop_modes_roundtrip() {
-        assert_eq!(StageBackdropMode::ALL.len(), 16);
+        assert_eq!(StageBackdropMode::ALL.len(), 17);
         assert_eq!(StageBackdropMode::from_id("monet"), StageBackdropMode::Latent);
         assert_eq!(StageBackdropMode::CinemaBokeh.id(), "cinema-bokeh");
         assert_eq!(StageBackdropMode::LiquidChrome.id(), "liquid-chrome");

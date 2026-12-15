@@ -27,12 +27,22 @@ use gpui::{
 
 use crate::lyric_sources::{LyricSourceChoice, OFFSET_LIMIT_MS};
 use crate::netease;
-use crate::state::{AppState, QueueTrack};
+use crate::state::{AppState, QueuePlacement, QueueTrack};
 use crate::surface_preferences::SurfaceTarget;
 use crate::visual::{clock, db_from_linear, meter_ratio, EqCurve, Goniometer, PlayingBars, Spectrum};
 
 #[cfg(all(windows, test))]
-mod native_preview;
+pub(crate) mod native_preview;
+mod history;
+mod queue_layout;
+mod discovery;
+mod sound_shelf;
+mod sleeve;
+pub(crate) mod editor;
+mod atlas;
+mod preferences;
+mod signal;
+pub(crate) use atlas::Atlas;
 
 pub const SPACE_INSET: f32 = 16.0;
 
@@ -123,6 +133,7 @@ const OVERVIEW_CENTER: [f32; 2] = [0.0, 0.0];
 
 mod album_transition;
 mod command_palette;
+pub(crate) mod local_search;
 mod collection_layout;
 use collection_layout::{CollectionLayout, DetailLayout};
 pub(crate) mod navigation;
@@ -590,6 +601,34 @@ fn rect_lerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     ]
 }
 
+struct ShelfTile {
+    title: String,
+    sub: String,
+    meta: String,
+    badge: Option<&'static str>,
+    indices: std::sync::Arc<Vec<usize>>,
+    disc_count: usize,
+    is_folder: bool,
+    is_favorites: bool,
+    local_playlist_id: Option<String>,
+    smart_idx: Option<usize>,
+    empty_hint: &'static str,
+}
+
+type ShelfKey = (CollectionView, QualityFilter, Option<String>, Option<u32>);
+
+struct ShelfProjection {
+    items: Vec<ShelfTile>,
+    total: usize,
+}
+
+/// Discard on each catalogue replacement, even if the track count is unchanged.
+#[derive(Default)]
+pub(crate) struct ShelfCache {
+    current: Option<(ShelfKey, Rc<ShelfProjection>)>,
+    codecs: Option<Vec<String>>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CollectionView {
     #[default]
@@ -709,11 +748,14 @@ pub fn smart_playlists(tracks: &[forma_library::Track]) -> Vec<(&'static str, &'
 
 fn smart_playlist_style(index: usize) -> (&'static str, u32, u32, &'static str) {
     match index {
-        0 => ("HR", 0x3f2d6e, 0x1b1430, "将 24-bit、96kHz+ 或 DSD 母带文件放入曲库即可自动收录"),
-        1 => ("96K+", 0x1d4e66, 0x102736, "将 96 kHz 及以上高采样音轨放入曲库即可自动收录"),
-        2 => ("LOSSLESS", 0x1b4d3e, 0x0f2922, "支持 FLAC / WAV / ALAC / DSF / DFF 等无损格式"),
-        3 => ("DSD", 0x5c2b50, 0x2a1426, "将 .dsf 或 .dff 1-bit 母带文件放入曲库即可自动收录"),
-        4 => ("CUE", 0x614422, 0x2c1f0f, "将整轨镜像（FLAC/WAV/APE）与同名 .cue 放入同一目录即可自动分轨"),
+        0 => ("MIX", 0x3f2d6e, 0x1b1430, "调整上方的组合条件，或重置后重新选择"),
+        1 => ("90D", 0x1d4e66, 0x102736, "有播放记录且 90 天未听的收藏会出现在这里"),
+        2 => ("NEW", 0x1b4d3e, 0x0f2922, "首次扫描建立基线，之后新增的曲目会自动记录入库时间"),
+        3 => ("HR", 0x3f2d6e, 0x1b1430, "将 24-bit、96kHz+ 或 DSD 母带文件放入曲库即可自动收录"),
+        4 => ("96K+", 0x1d4e66, 0x102736, "将 96 kHz 及以上高采样音轨放入曲库即可自动收录"),
+        5 => ("LOSSLESS", 0x1b4d3e, 0x0f2922, "支持 FLAC / WAV / ALAC / DSF / DFF 等无损格式"),
+        6 => ("DSD", 0x5c2b50, 0x2a1426, "将 .dsf 或 .dff 1-bit 母带文件放入曲库即可自动收录"),
+        7 => ("CUE", 0x614422, 0x2c1f0f, "将整轨镜像（FLAC/WAV/APE）与同名 .cue 放入同一目录即可自动分轨"),
         _ => ("RG", 0x2c405c, 0x141f2e, "扫描带有 REPLAYGAIN_* 响度标签的音频后自动归集"),
     }
 }
@@ -1101,6 +1143,7 @@ impl AppState {
             self.hub_canvas.step(dt)
         };
         let mut active = camera_moving || viewport_changed || workspace_moving;
+        active |= self.atlas.tick(dt, self.reduced);
         for motion in [&mut self.page_mix, &mut self.pl_mix, &mut self.lyrics_mix, &mut self.recommendation_mix] {
             if motion.is_reduced() != self.reduced {
                 motion.set_reduced(self.reduced);
@@ -1364,6 +1407,19 @@ impl AppState {
             self.hub_close_top(cx);
             return true;
         }
+        if self.immersive.back_to_cover && self.lyrics_view && self.hub_page_open
+            && self.page_owner() == Some(2) && !self.immersive.enabled {
+            self.show_player_face(false, cx);
+            return true;
+        }
+        if self.atlas.open && self.page_owner() == Some(1) {
+            if self.atlas.back() {
+                cx.notify();
+            } else {
+                self.close_atlas(cx);
+            }
+            return true;
+        }
         // A second Back belongs to the parent even while the drawer is leaving.
         if !self.hub_detail_closing && (self.hub_album.is_some() || self.hub_playlist.is_some()) {
             self.close_collection_detail(cx);
@@ -1382,7 +1438,7 @@ impl AppState {
                 self.navigate_back(cx);
             }
             "space" if self.hub_stack.is_empty()
-                && ((self.hub_page_open && self.page_owner() == Some(2))
+                && ((self.hub_page_open && (self.page_owner() == Some(2) || self.atlas.open))
                     || (!self.hub_page_open && self.hub_card_focus.is_none())) =>
             {
                 self.toggle_play_in(false, cx);
@@ -1564,6 +1620,7 @@ impl AppState {
     }
 
     pub(crate) fn focus_entity(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.atlas.open = false;
         if self.page_owner() == Some(2) && self.page_progress() > 0.001 {
             self.play_closing = true;
         }
@@ -1586,6 +1643,9 @@ impl AppState {
     }
 
     fn open_canvas_page(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index != 1 {
+            self.atlas.open = false;
+        }
         if self.hub_page_open && self.page_owner() == Some(index) {
             return;
         }
@@ -1625,6 +1685,7 @@ impl AppState {
     }
 
     fn unfocus(&mut self, cx: &mut Context<Self>) {
+        self.atlas.open = false;
         if self.page_owner() == Some(2)
             && let Some(mut route) = self.play_return.take()
             && let Some(origin) = route.resume
@@ -1706,6 +1767,10 @@ impl AppState {
     /// Selecting a face never restarts the track or replaces the queue. When
     /// entering from another page, reuse its existing return route.
     pub(crate) fn show_player_face(&mut self, lyrics: bool, cx: &mut Context<Self>) {
+        if !self.immersive.enabled && (!lyrics || !self.lyrics_view || self.page_owner() != Some(2)) {
+            self.immersive.back_to_cover = lyrics && !self.lyrics_view
+                && self.hub_page_open && self.page_owner() == Some(2) && self.page_progress() > 0.98;
+        }
         self.set_lyrics_view(lyrics, cx);
         if self.immersive.enabled {
             return;
@@ -1723,7 +1788,7 @@ impl AppState {
         self.show_player_face(!self.player_showing_lyrics(), cx);
     }
 
-    fn player_showing_lyrics(&self) -> bool {
+    pub(crate) fn player_showing_lyrics(&self) -> bool {
         self.lyrics_view && (self.immersive.enabled
             || (self.hub_page_open && self.page_owner() == Some(2))
             || self.hub_play_handoff.as_ref().is_some_and(|h| h.progress.target() == 1.0))
@@ -2011,6 +2076,11 @@ impl AppState {
     }
 
     fn zoom_from_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        if self.editor.visible() || self.immersive.sheet_open
+            || (self.hub_page_open && self.page_owner()==Some(3) && !event.modifiers.control)
+            || (self.atlas.open && self.page_owner()==Some(1)) {
+            return;
+        }
         if self.full_seek_preview.get().is_some() {
             return;
         }
@@ -2088,7 +2158,13 @@ impl AppState {
     pub fn render_hub(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let exps = self.hub_stack.clone();
         let capture_zoom = cx.listener(|this, event: &ScrollEvent, _, cx| {
-            if this.search_open || this.search_mix.value() > 0.0
+            // Let EQ controls and the device list keep ordinary wheel events
+            // even at a scroll boundary. Ctrl+wheel still navigates the desk.
+            if (this.hub_page_open && this.page_owner()==Some(3) && !event.modifiers.control)
+                || (this.atlas.open && this.page_owner() == Some(1)) {
+                return;
+            }
+            if this.editor.visible() || this.immersive.sheet_open || this.search_open || this.search_mix.value() > 0.0
                 || this.login_open || this.online_open || this.overlay.read(cx).is_visible() {
                 return;
             }
@@ -2201,12 +2277,26 @@ impl AppState {
             .track_focus(&self.hub_focus)
             .child(zoom_capture)
             .focus(move |s| s.border_color(rgba(0x1a1d2226)))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let key = ev.keystroke.key.as_str();
+                if this.naming_district() { return; }
                 if ev.keystroke.modifiers.control && key.eq_ignore_ascii_case("k") {
                     cx.stop_propagation();
                     this.open_search(cx);
                     return;
+                }
+                if this.atlas.open && !this.search_open && this.page_owner()==Some(1) {
+                    if ev.keystroke.modifiers.control && key.eq_ignore_ascii_case("f") {
+                        this.focus_atlas_search(window,cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if this.atlas_search_editing(window,cx) { return; }
+                    if ev.keystroke.modifiers.alt && matches!(key,"left"|"right") {
+                        if !ev.is_held { this.atlas.travel(key=="right"); cx.notify(); }
+                        cx.stop_propagation();
+                        return;
+                    }
                 }
                 if ev.keystroke.modifiers.control
                     && ev.keystroke.modifiers.shift
@@ -2218,8 +2308,13 @@ impl AppState {
                     this.set_desktop_lyrics_locked(next, cx);
                     return;
                 }
+                if matches!(key, "escape" | "backspace") && ev.is_held {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.search_open && key == "escape" {
                     this.close_search(cx);
+                    cx.stop_propagation();
                     return;
                 }
                 this.hub_key(key, cx);
@@ -2362,6 +2457,7 @@ impl AppState {
             .size_full()
             .on_drop(cx.listener(
                 |this, paths: &gpui::ExternalPaths, _window, cx| {
+                    if this.editor.visible() || this.has_library_modal_open() {return;}
                     if let Some(first) = paths.paths().first() {
                         let dir = if first.is_dir() {
                             first.clone()
@@ -2788,38 +2884,26 @@ impl AppState {
             .into_any_element()
     }
 
-    fn render_collection_content(
+    fn shelf_projection(
         &mut self,
-        w: f32,
-        h: f32,
-        page: f32,
+        active_view: CollectionView,
+        has_filters: bool,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let palette = self.palette();
-        let detail = if self.hub_album.is_some() { self.pl_mix.value().clamp(0.0, 1.0) } else { 0.0 };
-        let expanded_bar = page > 0.5;
-        let [_, _, page_w, page_h] = self.page_rect();
-        let layout = CollectionLayout::new(w, h, page_h, page, detail);
-        let expanded = CollectionLayout::new(page_w, page_h, page_h, 1.0, 0.0);
-        let opened = CollectionLayout::new(page_w, page_h, page_h, 1.0, 1.0);
-        let drawer_layout = DetailLayout::new(opened.shelf_width, opened.shelf_height);
-        let grid = expanded.page_grid();
-        let show_controls = expanded_bar && layout.controls > 0.01;
-
-        struct ShelfTile {
-            title: String,
-            sub: String,
-            meta: String,
-            badge: Option<&'static str>,
-            indices: Vec<usize>,
-            disc_count: usize,
-            is_folder: bool,
-            is_favorites: bool,
-            local_playlist_id: Option<String>,
-            smart_idx: Option<usize>,
-            empty_hint: &'static str,
+    ) -> Rc<ShelfProjection> {
+        // The compact shelf always shows unfiltered albums. Playlists use
+        // their own revision/selection logic and must not reuse catalogue rows.
+        let cacheable = matches!(active_view,
+            CollectionView::Albums | CollectionView::Folders | CollectionView::Artists);
+        let key = if has_filters {
+            (active_view, self.quality_filter, self.codec_filter.clone(), self.rate_filter)
+        } else {
+            (active_view, QualityFilter::All, None, None)
+        };
+        if cacheable && let Some((cached, value)) = &self.shelf_cache.current
+            && *cached == key
+        {
+            return value.clone();
         }
-
         let matches_track = |ti: usize| -> bool {
             self.tracks.get(ti).is_some_and(|t| {
                 track_matches_filter(
@@ -2830,16 +2914,6 @@ impl AppState {
                 )
             })
         };
-
-        let active_view = if expanded_bar {
-            self.collection_view
-        } else {
-            CollectionView::Albums
-        };
-        let has_filters = expanded_bar
-            && (self.quality_filter != QualityFilter::All
-                || self.codec_filter.is_some()
-                || self.rate_filter.is_some());
 
         let items: Vec<ShelfTile> = match active_view {
             CollectionView::Albums => self
@@ -2879,7 +2953,7 @@ impl AppState {
                         sub: album.artist.clone(),
                         meta: meta_parts.join(" · "),
                         badge,
-                        indices,
+                        indices: indices.into(),
                         disc_count: album.disc_count,
                         is_folder: false,
                         is_favorites: false,
@@ -2908,7 +2982,7 @@ impl AppState {
                         sub: format!("{} 张专辑", artist.albums.len()),
                         meta: format!("{} 首", indices.len()),
                         badge: if hires { Some("Hi-Res") } else if lossless { Some("无损") } else { None },
-                        indices,
+                        indices: indices.into(),
                         disc_count: 1,
                         is_folder: false,
                         is_favorites: false,
@@ -2942,7 +3016,7 @@ impl AppState {
                         sub: folder.path.display().to_string(),
                         meta: format!("{} · {} 首", folder.codec, indices.len()),
                         badge,
-                        indices,
+                        indices: indices.into(),
                         disc_count: 1,
                         is_folder: true,
                         is_favorites: false,
@@ -2979,7 +3053,7 @@ impl AppState {
                         } else {
                             None
                         },
-                        indices: fav_indices,
+                        indices: fav_indices.into(),
                         disc_count: 1,
                         is_folder: false,
                         is_favorites: true,
@@ -3016,7 +3090,7 @@ impl AppState {
                         } else {
                             None
                         },
-                        indices,
+                        indices: indices.into(),
                         disc_count: 1,
                         is_folder: false,
                         is_favorites: false,
@@ -3027,20 +3101,12 @@ impl AppState {
                 }
                 tiles
             }
-            CollectionView::SmartPlaylists => smart_playlists(&self.tracks)
+            CollectionView::SmartPlaylists => self.listening_playlists(cx)
                 .into_iter()
                 .enumerate()
-                .filter_map(|(idx, (name, desc, raw_indices, hires, lossless))| {
-                    let indices: Vec<usize> = if has_filters {
-                        raw_indices.into_iter().filter(|&ti| matches_track(ti)).collect()
-                    } else {
-                        raw_indices
-                    };
-                    if indices.is_empty() && has_filters {
-                        return None;
-                    }
+                .map(|(idx, (name, desc, indices, hires, lossless))| {
                     let empty_hint = smart_playlist_style(idx).3;
-                    Some(ShelfTile {
+                    ShelfTile {
                         title: name.to_owned(),
                         sub: desc.to_owned(),
                         meta: format!("{} 首", indices.len()),
@@ -3058,10 +3124,78 @@ impl AppState {
                         local_playlist_id: None,
                         smart_idx: Some(idx),
                         empty_hint,
-                    })
+                    }
                 })
                 .collect(),
         };
+
+        let total = items.iter().map(|item| item.indices.len()).sum();
+        let projection = Rc::new(ShelfProjection { items, total });
+        if cacheable {
+            self.shelf_cache.current = Some((key, projection.clone()));
+        }
+        projection
+    }
+
+    fn render_collection_content(
+        &mut self,
+        w: f32,
+        h: f32,
+        page: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mix = self.atlas.reveal();
+        if page > 0.5 && (self.atlas.open || mix > 0.001) {
+            if mix >= 0.997 {
+                return self.render_atlas(w, h, page, cx);
+            }
+            // Keep the departing shelf in place until the first frame of
+            // the chart. Neither view may intercept a click meant for the other.
+            let mut stage = div().relative().w(px(w)).h(px(h)).overflow_hidden();
+            if mix < 0.68 {
+                stage = stage.child(div().absolute().left(px(-32.*mix)).top_0()
+                    .opacity(1.-smooth_progress(mix,0.,0.68))
+                    .child(self.render_library_shelf(w,h,page,cx)));
+            }
+            return stage.child(div().absolute().left(px(44.*(1.-mix))).top_0()
+                .opacity(smooth_progress(mix,0.14,0.99))
+                .child(self.render_atlas(w,h,page,cx)))
+                .when(mix<0.85 || !self.atlas.open, |d|d.child(div().absolute().inset_0().occlude()))
+                .into_any_element();
+        }
+        self.render_library_shelf(w,h,page,cx)
+    }
+
+    fn render_library_shelf(
+        &mut self,
+        w: f32,
+        h: f32,
+        page: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = self.palette();
+        let detail = if self.hub_album.is_some() { self.pl_mix.value().clamp(0.0, 1.0) } else { 0.0 };
+        let expanded_bar = page > 0.5;
+        let [_, _, page_w, page_h] = self.page_rect();
+        let layout = CollectionLayout::new(w, h, page_h, page, detail);
+        let expanded = CollectionLayout::new(page_w, page_h, page_h, 1.0, 0.0);
+        let opened = CollectionLayout::new(page_w, page_h, page_h, 1.0, 1.0);
+        let drawer_layout = DetailLayout::new(opened.shelf_width, opened.shelf_height);
+        let grid = expanded.page_grid();
+        let show_controls = expanded_bar && layout.controls > 0.01;
+
+        let active_view = if expanded_bar {
+            self.collection_view
+        } else {
+            CollectionView::Albums
+        };
+        let has_filters = expanded_bar && active_view != CollectionView::SmartPlaylists
+            && (self.quality_filter != QualityFilter::All
+                || self.codec_filter.is_some()
+                || self.rate_filter.is_some());
+
+        let projection = self.shelf_projection(active_view, has_filters, cx);
+        let items = &projection.items;
 
         let available = layout.shelf_width;
         let shelf_width = available;
@@ -3240,11 +3374,11 @@ impl AppState {
                         .into_any_element()
                 }
             } else {
-                Self::collection_artwork(cover, size, palette)
+                self.shelf_sleeve(cover,item.indices.first().copied(),size)
             };
             let badge_el = item.badge.filter(|_| page > 0.55 && !grid.list && size >= 96.0).map(|tag| {
                 let bg = if tag == "Hi-Res" { palette.accent } else { palette.card };
-                let fg = if tag == "Hi-Res" { 0xffffff } else { palette.text };
+                let fg = if tag == "Hi-Res" { palette.on_accent } else { palette.text };
                 div()
                     .absolute().right(px(6.0)).top(px(6.0))
                     .px(px(5.0)).py(px(2.0)).rounded(px(RadiusScale::CHIP))
@@ -3378,7 +3512,7 @@ impl AppState {
                         visible.filter_map(|row| {
                             let index = *detail_indices.get(row)?;
                             Some(this.canvas_local_track_row(
-                                row,
+                                detail_indices.clone(), row,
                                 index,
                                 disc_count,
                                 show_album_subtitle,
@@ -3449,7 +3583,7 @@ impl AppState {
                         .pill()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.open_tag_editor_for_album(tag_idx.clone(), cx);
+                            this.open_tag_editor_for_album(tag_idx.as_ref().clone(), cx);
                         }))
                         .into_element(palette, metrics)
                         .into_any_element(),
@@ -3461,7 +3595,7 @@ impl AppState {
                         .disabled(self.library_mgr.loudness_job.is_some())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.start_loudness_scan(rg_idx.clone(), cx);
+                            this.start_loudness_scan(rg_idx.as_ref().clone(), cx);
                         }))
                         .into_element(palette, metrics)
                         .into_any_element(),
@@ -3473,7 +3607,7 @@ impl AppState {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.request_delete_tracks(
-                                del_idx.clone(),
+                                del_idx.as_ref().clone(),
                                 format!("删除专辑「{del_title}」"),
                                 cx,
                             );
@@ -3541,7 +3675,7 @@ impl AppState {
                         .child(if let Some(transfer) = self.shared_album_art() {
                             transfer.album_slot(side).into_any_element()
                         } else {
-                            Self::collection_artwork(cover, side, palette)
+                            self.shelf_sleeve(cover,item.indices.first().copied(),side)
                         }))
                     .child(div().absolute().left(px(left)).top_0()
                         .w(px((available - left).max(1.0))).h(px(shelf_height))
@@ -3603,6 +3737,11 @@ impl AppState {
             .w(px(tab_width)).flex_none()
         });
         let filter_row = show_controls.then(|| {
+            if active_view == CollectionView::SmartPlaylists {
+                return div().w_full().flex().items_center().gap(px(6.))
+                    .child(div().flex_none().text_size(px(11.5)).text_color(rgb(palette.text_muted)).child("我的组合"))
+                    .child(self.smart_controls(cx,compact_tabs).min_w_0());
+            }
             let elev = palette.elevation();
             let chip_view = |id: String, label: &str, selected: bool, focus: gpui::FocusHandle| {
                 collection_filter_chip(id, label, selected, compact_tabs, palette).track_focus(&focus)
@@ -3654,22 +3793,20 @@ impl AppState {
                     },
                 )),
             );
-            let codecs: BTreeSet<String> = self
-                .tracks
-                .iter()
-                .map(|t| t.spec.codec.to_ascii_uppercase())
-                .filter(|c| !c.is_empty())
-                .collect();
-            let codec_list: Vec<String> = codecs.into_iter().take(4).collect();
+            let codec_list = self.shelf_cache.codecs.get_or_insert_with(|| {
+                self.tracks.iter().map(|t| t.spec.codec.to_ascii_uppercase())
+                    .filter(|c| !c.is_empty()).collect::<BTreeSet<_>>()
+                    .into_iter().take(4).collect()
+            });
             if !codec_list.is_empty() {
                 chips = chips.child(v_sep());
-                for codec in codec_list {
+                for codec in codec_list.iter() {
                     let selected = self.codec_filter.as_deref() == Some(codec.as_str());
                     let id = format!("hub:filter:codec:{codec}");
                     let focus = self.focus.get(&id, cx);
                     let codec_val = codec.clone();
                     chips = chips.child(
-                        chip_view(id, &codec, selected, focus).on_click(cx.listener(
+                        chip_view(id, codec, selected, focus).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.codec_filter = if this.codec_filter.as_deref() == Some(codec_val.as_str()) {
@@ -3753,6 +3890,20 @@ impl AppState {
                             .items_center()
                             .gap(px(6.0))
                             .child(
+                                Button::new("hub:library:atlas".into(), "音乐地图")
+                                    .leading_icon(IconSource::builtin(IconKind::Sparkles), 13.5)
+                                    .variant(ButtonVariant::Tinted)
+                                    .pill()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_atlas(cx);
+                                    }))
+                                    .into_element(palette, metrics),
+                            )
+                            .child(
+                                self.editor_shortcut(false, "library:clips", w<850.,palette,cx)
+                            )
+                            .child(
                                 Button::new("hub:library:tools".into(), tools_btn_label)
                                     .leading_icon(IconSource::builtin(tools_btn_icon), 13.5)
                                     .variant(if self.library_mgr.loudness_job.is_some() {
@@ -3771,7 +3922,7 @@ impl AppState {
                     )),
             ))
             .when(show_controls, |card| {
-                let total_filtered_tracks: usize = items.iter().map(|it| it.indices.len()).sum();
+                let total_filtered_tracks = projection.total;
                 card.child(
                     div().h(px(layout.controls)).mb(px(layout.controls_gap)).flex_none().overflow_hidden()
                         .opacity(layout.controls_opacity)
@@ -3820,15 +3971,40 @@ impl AppState {
 
     fn canvas_heading(&self, icon: IconKind, label: &str, description: String, width: f32, open: f32) -> gpui::Div {
         let palette = self.palette();
-        let heading_font = lerp((width * 0.07).clamp(12.0, 22.0), 30.0, open);
+        let heading_font = lerp((width * 0.07).clamp(13., 21.), if width<745.{19.}else{24.}, open);
         div().flex().flex_col().gap(px(4.0)).flex_none()
             .child(div().flex().items_center().gap(px(8.0))
-                .child(Icon::new(IconSource::builtin(icon), heading_font * 0.87, palette.text).into_element())
+                .child(Icon::new(IconSource::builtin(icon), heading_font * 0.83, palette.accent).into_element())
                 .child(div().text_size(px(heading_font)).line_height(px(heading_font * 1.18))
                     .font_weight(FontWeight::SEMIBOLD).text_color(rgb(palette.text)).child(label.to_owned())))
             .when(width >= 145.0 && !description.is_empty(), |header| header.child(
                 div().text_size(px(11.0)).line_height(px(14.0)).text_color(rgb(palette.text_muted)).child(description),
             ))
+    }
+
+    fn queue_actions(
+        &self,
+        id: String,
+        enqueue: impl Fn(&mut AppState, QueuePlacement, &mut Context<Self>) + Clone + 'static,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let mut buttons = div().flex().items_center().gap(px(2.0)).flex_none();
+        for (place, label) in [(QueuePlacement::Next, "下一首"), (QueuePlacement::Tail, "队尾")] {
+            let action = enqueue.clone();
+            let key = if place == QueuePlacement::Next { format!("{id}:next") } else { id.clone() };
+            buttons = buttons.child(
+                Button::new(ElementId::Name(key.into()), label)
+                    .variant(if place == QueuePlacement::Next { ButtonVariant::Ghost } else { ButtonVariant::Recessed })
+                    .pill()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        action(this, place, cx);
+                    }))
+                    .into_element(self.palette(), self.metrics())
+                    .px(px(6.0)).py(px(3.0)).flex_none()
+            );
+        }
+        buttons
     }
 
     pub(crate) fn canvas_track_row(
@@ -3876,21 +4052,15 @@ impl AppState {
                             this.download_online_track(song.clone(), cx);
                         })).into_element(palette, self.metrics()).px(px(8.0)).py(px(3.0)).flex_none()
                 ))
-                .child(
-                    Button::new(ElementId::Name(format!("hub:canvas:enqueue:{index}").into()), "排队")
-                        .leading_icon(IconSource::builtin(IconKind::Plus), 11.5)
-                        .variant(ButtonVariant::Recessed).pill()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.queue_track(track.clone(), cx);
-                        })).into_element(palette, self.metrics()).px(px(8.0)).py(px(3.0)).flex_none()
-                )
+                .child(self.queue_actions(format!("hub:canvas:enqueue:{index}"),
+                    move |this, place, cx| this.queue_track(track.clone(), place, cx), cx))
             })
             .into_any_element()
     }
 
     pub(crate) fn canvas_local_track_row(
         &self,
+        order: std::sync::Arc<Vec<usize>>,
         row: usize,
         track_index: usize,
         disc_count: usize,
@@ -3942,7 +4112,7 @@ impl AppState {
                 if this.hub_play_handoff.is_none() {
                     // The album's focusable children leave the tree during the handoff.
                     this.hub_focus.focus(window, cx);
-                    this.play_index(track_index, cx);
+                    this.play_from_selection(&order, row, cx);
                     // The selected file may be cold even though the sleeve in
                     // the drawer is already decoded (e.g. track 12 of an album).
                     if !this.lyrics_view && !this.reduced
@@ -4154,20 +4324,18 @@ impl AppState {
                         .flex_none(),
                 )
             })
-            .child(
-                Button::new(ElementId::Name(format!("hub:album:enqueue:{row}").into()), "排队")
-                    .leading_icon(IconSource::builtin(IconKind::Plus), 11.5)
-                    .variant(ButtonVariant::Recessed)
-                    .pill()
+            .when(tracks_width >= if playlist_ctx.is_some() { 930. } else { 780. }, |d| {
+                d.child(Button::new(ElementId::Name(format!("hub:album:radio:{row}").into()), "电台")
+                    .variant(ButtonVariant::Ghost).pill()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.queue_track(q_track.clone(), cx);
+                        this.radio_from_track(track_index, cx);
                     }))
                     .into_element(palette, metrics)
-                    .px(px(8.0))
-                    .py(px(3.0))
-                    .flex_none(),
-            )
+                    .px(px(6.)).py(px(3.)).flex_none())
+            })
+            .child(self.queue_actions(format!("hub:album:enqueue:{row}"),
+                move |this, place, cx| this.queue_track(q_track.clone(), place, cx), cx))
             .into_any_element()
     }
 
@@ -4246,7 +4414,13 @@ impl AppState {
         let row_gap = lerp(3.0, 6.0, preview_density);
         let show_counts = h >= 111.0;
         let list_interactive = self.hub_play_handoff.is_none() && !self.hub_returning;
-        let mut lists = div().flex().flex_col().gap(px(row_gap));
+        let mut stack=div().flex().flex_col().gap(px(row_gap));
+        if progress>0.56 && detail<0.45 && !self.tracks.is_empty(){
+            let fade=smooth_progress(progress,0.56,0.97)*(1.-smooth_progress(detail,0.,0.45));
+            stack=stack.child(div().w_full().opacity(fade).relative().top(px(8.*(1.-fade)))
+                .child(self.sound_shelf(available,cx)));
+        }
+        let mut lists = self.local_recommendations(cx, artwork, show_counts, list_interactive,stack);
         if let Some(home) = self.online_home.as_ref().filter(|home| !home.lists.is_empty()) {
             for (i, list) in home.lists.iter().enumerate() {
                 let title = list.name.clone();
@@ -4369,7 +4543,9 @@ impl AppState {
         }
         self.canvas_frame(RECOMMENDATIONS, [x, y, w, h], cx)
             .p(px(pad)).flex().flex_col().gap(px(pad * 0.6))
-            .child(self.canvas_heading(IconKind::Playlist, "每日推荐", if show_counts { "网易云音乐".into() } else { String::new() }, w, progress))
+            .child(self.canvas_heading(IconKind::Playlist, "每日推荐", if show_counts {
+                if self.login_confirmed {"本地 · 网易云音乐"} else {"根据本地曲库与聆听记录"}.into()
+            } else { String::new() }, w, progress))
             .child(body).into_any_element()
     }
 
@@ -4410,13 +4586,16 @@ impl AppState {
         let t = self.card_page_progress(0);
         let [x, y, w, h] = self.visual_card_rect(0);
         let (base_title, _, base_meta, base_row, mid_t, near_t) = self.zoom_metrics();
-        let t_title = lerp(base_title, 28.0, t);
+        let t_title = lerp(base_title, if w<745.{19.}else{24.}, t);
         let t_meta = lerp(base_meta, 12.0, t);
         let t_row = lerp(base_row, 14.0, t);
         let expanded = t > 0.55;
         let pad = (w * 0.064).min(h * 0.12).clamp(8.0, 24.0);
         let gap = (h * 0.045).clamp(4.0, 8.0);
-        let row_height = (t_row * 2.3).max(24.0);
+        if expanded && self.history_visible(cx) {
+            return self.render_history([x,y,w,h],pad,t_title,cx);
+        }
+        let row_height = lerp((t_row * 2.3).max(24.0), 42., t);
         let visible_rows = ((h - 2.0 * pad - t_title * 1.35 - gap + 2.0) / (row_height + 2.0))
             .floor().clamp(1.0, 5.0) as usize;
         #[derive(Clone, Copy)]
@@ -4425,7 +4604,9 @@ impl AppState {
             OnlineDaily(usize),
             Local(usize, usize),
         }
-        let source = if !self.online_queue.is_empty() {
+        let source = if self.itinerary.scoped {
+            QueueSource::Local(0, 0)
+        } else if !self.online_queue.is_empty() {
             let start = self.online_queue_pos + 1;
             let count = self.online_queue.len().saturating_sub(start);
             if count > 0 {
@@ -4447,44 +4628,52 @@ impl AppState {
         let has_rows = queue_len > 0;
         let max_artist_w = (w * 0.34).max(60.0);
         let metrics = self.metrics();
-        let item_at = move |this: &Self, row: usize| -> Option<(String, String, QAction)> {
+        let columns = queue_layout::Columns::new(w - 2. * pad, manual_len > 0);
+        let item_at = move |this: &Self, row: usize| -> Option<queue_layout::Entry> {
+            use queue_layout::Entry;
             if let Some(entry) = this.manual_queue.get(row) {
-                let (title, artist) = match &entry.track {
-                    QueueTrack::Local(path, cue_start) => this.find_local_track(path, *cue_start)
-                        .and_then(|idx| this.tracks.get(idx))
-                        .map(|track| (track.title.clone(), track.artist.clone()))
-                        .unwrap_or_else(|| ("曲目不可用".into(), String::new())),
-                    QueueTrack::Online(song) => (song.title.clone(), song.artist.clone()),
-                };
-                return Some((title, artist, QAction::Manual {
+                let action = QAction::Manual {
                     id: entry.id,
                     can_raise: row > 0,
                     can_lower: row + 1 < this.manual_queue.len(),
-                }));
+                };
+                return Some(match &entry.track {
+                    QueueTrack::Local(path, cue_start) => {
+                        let i = this.find_local_track(path, *cue_start);
+                        let mut item = Entry::local(i.and_then(|i| this.tracks.get(i)), action);
+                        if this.radio_active() {
+                            item.album = i.and_then(|i| this.radio_reason(i)).unwrap_or("手动加入").into();
+                        }
+                        item
+                    }
+                    QueueTrack::Online(song) => {
+                        let mut item = Entry::online(song, action);
+                        if this.radio_active() { item.album = "手动加入".into(); }
+                        item
+                    }
+                });
             }
             let index = row.checked_sub(this.manual_queue.len())?;
             match source {
                 QueueSource::OnlineQueue(_) => {
                     let song = this.online_queue.get(this.online_queue_pos + 1 + index)?;
-                    Some((song.title.clone(), song.artist.clone(), QAction::QueuedOnline(song.clone())))
+                    Some(Entry::online(song, QAction::QueuedOnline(song.clone())))
                 }
                 QueueSource::OnlineDaily(_) => {
                     let song = this.online_home.as_ref()?.daily.get(index)?;
-                    Some((song.title.clone(), song.artist.clone(), QAction::Online(song.clone())))
+                    Some(Entry::online(song, QAction::Online(song.clone())))
                 }
                 QueueSource::Local(start, _) => {
                     let index = start + index;
-                    let track = this.tracks.get(index)?;
-                    Some((track.title.clone(), track.artist.clone(), QAction::Local(index)))
+                    Some(Entry::local(Some(this.tracks.get(index)?), QAction::Local(index)))
                 }
             }
         };
-        let build_row = move |i: usize,
-                              title: String,
-                              artist: String,
-                              action: QAction,
-                              row_op: f32,
-                              cx: &mut Context<Self>| {
+        let station=self.radio_active();
+        let build_row = move |i: usize, entry: queue_layout::Entry, row_op: f32, cx: &mut Context<Self>| {
+            let queue_layout::Entry { title, artist, album, seconds, action } = entry;
+            let artist=if expanded && station && !columns.album(){album.clone()}else{artist};
+            let lead=expanded && i==0;
             let row_id = if let QAction::Manual { id, .. } = &action {
                 format!("hub:queue:manual:{id}")
             } else {
@@ -4494,33 +4683,40 @@ impl AppState {
                 QAction::Manual { id, can_raise, can_lower } if expanded => {
                     let id = *id;
                     let buttons = [
-                        ("上移", Some(-1), *can_raise),
-                        ("下移", Some(1), *can_lower),
-                        ("移除", None, true),
-                    ].into_iter().map(|(label, adjustment, enabled)| {
+                        ("上移", IconKind::ChevronUp, Some(-1), *can_raise),
+                        ("下移", IconKind::ChevronDown, Some(1), *can_lower),
+                        ("移除", IconKind::Close, None, true),
+                    ].into_iter().map(|(label, glyph, adjustment, enabled)| {
                         Button::new(ElementId::Name(format!("hub:queue:manual:{id}:{label}").into()), label)
+                            .with_icon(IconSource::builtin(glyph), 13.).square(true).pill()
                             .variant(ButtonVariant::Ghost).disabled(!enabled)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.edit_queue(id, adjustment, cx);
-                            })).into_element(palette, metrics).px(px(5.0)).py(px(3.0))
+                            })).into_element(palette, metrics).size(px(28.)).p_0()
                     });
-                    Some(div().id("hub:queue:edit").flex().items_center().gap(px(2.0)).flex_none()
+                    Some(div().id(ElementId::Name(format!("hub:queue:edit:{id}").into())).flex().items_center().gap(px(2.0)).flex_none()
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .children(buttons))
                 }
                 _ => None,
             };
-            div()
+            let row = div()
                 .id(ElementId::Name(row_id.into()))
+                .role(gpui::Role::Button)
+                .aria_label(format!("播放 {title}"))
+                .w_full()
+                .min_w_0()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
                 .h(px(row_height))
-                .px(px(6.0))
+                .when(!expanded, |r| r.px(px(6.0)))
                 .rounded(px(RadiusScale::CONTROL))
                 .opacity(row_op)
+                .when(lead,|r|r.bg(color_alpha(palette.accent,21)))
+                .when(expanded && i%2==1, |r|r.bg(color_alpha(palette.text,6)))
                 .cursor_pointer()
                 .hover(move |style| style.bg(rgb(palette.card_hover)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -4531,11 +4727,14 @@ impl AppState {
                         QAction::Local(index) => this.play_index(*index, cx),
                         QAction::Manual { id, .. } => this.play_manual_entry(*id, cx),
                     }
-                }))
-                .when(expanded, |row| row.child(
-                    div().w(px(32.0)).text_size(px(12.0)).text_color(rgb(palette.text_muted))
-                        .child(format!("{:02}", i + 1)),
-                ))
+                }));
+            if expanded {
+                let time = if seconds > 0. && seconds.is_finite() { clock(seconds) } else { "—".into() };
+                return row.child(columns.cells(palette,
+                    [format!("{:02}", i + 1), title, artist, album, time], false,
+                    actions.map(|buttons| buttons.into_any_element()))).into_any_element();
+            }
+            row
                 .child(
                     div()
                         .flex_1()
@@ -4553,7 +4752,6 @@ impl AppState {
                         .text_color(rgb(palette.text_muted))
                         .child(artist),
                 )
-                .when_some(actions, |row, actions| row.child(actions))
                 .into_any_element()
         };
 
@@ -4564,8 +4762,8 @@ impl AppState {
                 cx.processor(move |this, visible: Range<usize>, _, cx| {
                     visible
                         .filter_map(|i| {
-                            let (title, artist, action) = item_at(this, i)?;
-                            Some(build_row(i, title, artist, action, 1.0, cx))
+                            let entry = item_at(this, i)?;
+                            Some(build_row(i, entry, 1.0, cx))
                         })
                         .collect()
                 }),
@@ -4575,7 +4773,6 @@ impl AppState {
             .flex_1()
             .min_h_0()
             .w_full()
-            .max_w(px(840.0))
             .into_any_element()
         } else {
             let preview_n = queue_len.min(visible_rows);
@@ -4586,8 +4783,8 @@ impl AppState {
                     2 => mid_t,
                     _ => near_t,
                 };
-                if let Some((title, artist, action)) = item_at(self, i) {
-                    list = list.child(build_row(i, title, artist, action, row_op, cx));
+                if let Some(entry) = item_at(self, i) {
+                    list = list.child(build_row(i, entry, row_op, cx));
                 }
             }
             list.into_any_element()
@@ -4605,31 +4802,50 @@ impl AppState {
                     div()
                         .flex()
                         .flex_row()
-                        .items_baseline()
+                        .items_center()
                         .gap(px(10.0))
                         .child(
                             div()
                                 .flex().items_center().gap(px(8.0))
-                                .child(Icon::new(IconSource::builtin(IconKind::Queue), t_title * 0.86, palette.text).into_element())
-                                .child(div().text_size(px(t_title)).text_color(rgb(palette.text)).child("聆听序列")),
+                                .child(Icon::new(IconSource::builtin(IconKind::Queue), t_title * 0.83, palette.accent).into_element())
+                                .child(div().text_size(px(t_title)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(palette.text)).child("聆听序列")),
                         )
                         .child(
                             div()
                                 .text_size(px(t_meta))
                                 .text_color(rgb(palette.text_muted))
                                 .opacity(mid_t)
-                                .child(if manual_len > 0 {
+                                .min_w_0().truncate()
+                                .child(if expanded && w > 480. {
+                                    format!("接下来 {queue_len} 首")
+                                } else if expanded {
+                                    String::new()
+                                } else if manual_len > 0 {
                                     format!("已排队 {manual_len} 首")
                                 } else if !self.online_queue.is_empty() {
                                     "接下来".into()
                                 } else {
                                     "播放列表".into()
                                 }),
-                        ),
+                        )
+                        .when(expanded, |bar| bar.child(div().flex_1()).child(
+                            Button::new("queue:history".into(), "最近播放")
+                                .pill()
+                                .variant(ButtonVariant::Secondary)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.show_history(true, cx);
+                                })).into_element(palette, metrics)
+                        )),
                 )
+                .when(expanded, |column| column.child(self.queue_manager(cx)))
+                .when(expanded && has_rows, |column| column.child(columns.header(palette, self.radio_active())))
                 .when(has_rows, |column| column.child(body))
                 .when(!has_rows, |column| column.child(
-                    div().text_size(px(12.0)).text_color(rgb(palette.text_muted)).child("暂无曲目"),
+                    div().text_size(px(12.0)).text_color(rgb(palette.text_muted))
+                        .when(expanded, |d| d.flex_1().flex().flex_col().gap(px(12.)).items_center().justify_center()
+                            .child(Icon::builtin(IconKind::Queue, 30., palette.text_muted).into_element()))
+                        .child(if expanded { "在曲目旁选择「下一首」或「队尾」即可排队" } else { "暂无曲目" }),
                 )),
         )
         .into_any_element()
@@ -6380,11 +6596,13 @@ impl AppState {
                 if full_lyric { h } else { lyrics_height },
                 self.lyric_time(),
                 crate::lyrics_page::LyricDisplay {
+                    visual: self.track_visual.active(),
                     safe_edges: (52., vertical_pad),
                     corner_radius: canvas_card_radius(w, h),
                     song_id: self.stage_song_id(),
                     album: self.stage_backdrop.album_colors(self.lyric_style),
                     font: self.lyric_fonts.get(self.lyric_style),
+                    mad_element: self.mad_element(),
                     ink_ready: rain_mode && self.stage_backdrop.ink_ready(&stage.lyrics, self.lyric_time()),
                     style: if self.lyric_style == crate::lyrics_page::LyricStyle::Nebbia && self.reduced {
                         crate::lyrics_page::LyricStyle::Still
@@ -6641,8 +6859,10 @@ impl AppState {
             root = root.child(div().absolute().top(px(10.)).left(px(10.)).opacity(tools).child(back));
             root = root.child(div().absolute().top(px(10.0)).right(px(10.0))
                 .opacity(tools).flex().items_center().gap(px(6.0))
+                .child(self.editor_shortcut(false, "player:clips", w<810., if self.lyrics_view { lyric_palette } else { palette },cx))
                 .when(self.lyrics_view, |tools| {
-                    tools.child(self.scene_button("hub:player:scenes", w < 730., cx))
+                    tools.child(self.editor_shortcut(true,"player:studio",w<810.,lyric_palette,cx))
+                        .child(self.scene_button("hub:player:scenes", w < 730., cx))
                 })
                 .child(self.player_face_button(true, false, cx))
                 .child(self.immersive_entry_button("play.stage.immersive", cx)));
@@ -6676,6 +6896,7 @@ impl AppState {
             let focus = self.focus.get(id, cx);
             Button::new(id.into(), label)
                 .variant(if active { ButtonVariant::Primary } else { ButtonVariant::Secondary })
+                .pill()
                 .disabled(!enabled)
                 .focus(&focus)
         };
@@ -6693,7 +6914,7 @@ impl AppState {
                 ("hub:lyrics:imported", "已导入", LyricSourceChoice::Imported, preferences.imported.is_some()),
                 ("hub:lyrics:online", "已选在线", LyricSourceChoice::Online, preferences.online.is_some()),
             ].into_iter().filter_map(|(id, label, choice, available)| {
-                available.then(|| (button(id, label, choice == preferences.choice, true), choice))
+                available.then(|| (button(id, label, choice == preferences.choice && !preferences.workshop_active(), true), choice))
             }).collect::<Vec<_>>()
         } else {
             Vec::new()
@@ -6763,447 +6984,17 @@ impl AppState {
         controls
     }
 
-    /// Bottom control block shared by the cover and lyrics views.
-
     fn render_settings_room(&mut self, w: f32, h: f32, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let palette = self.palette();
-        let metrics = self.metrics();
-        let mode = if self.snap.bit_perfect {
-            "WASAPI 独占（bit-perfect）"
-        } else {
-            match self.snap.mode {
-                forma_audio::OutputMode::Exclusive => "WASAPI 独占（非 bit-perfect）",
-                forma_audio::OutputMode::Shared => "WASAPI 共享（非 bit-perfect）",
-            }
-        };
-        let row = |k: &str, v: String| {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(12.0))
-                .h(px(30.0))
-                .child(
-                    div()
-                        .w(px(88.0))
-                        .flex_none()
-                        .text_size(px(11.0))
-                        .text_color(rgb(palette.text_muted))
-                        .child(k.to_string()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .text_size(px(12.5))
-                        .text_color(rgb(palette.text))
-                        .child(v),
-                )
-                .into_any_element()
-        };
-        let section = |title: &str, rows: Vec<AnyElement>| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(rgb(palette.text))
-                        .child(title.to_string()),
-                )
-                .children(rows)
-                .into_any_element()
-        };
-        let path = if self.snap.mode == forma_audio::OutputMode::Exclusive {
-            "直通"
-        } else if self.snap.resampled {
-            "应用重采样"
-        } else {
-            "系统混音"
-        };
-        let mut rows = vec![
-            row("模式", mode.into()),
-            row(
-                "当前源流",
-                format!(
-                    "{} / {} ch",
-                    source_resolution(&self.snap.spec),
-                    self.snap.spec.channels
-                ),
-            ),
-            row(
-                "输出流",
-                format!(
-                    "{} kHz / {} bit · {}",
-                    rate_khz(self.snap.output_rate),
-                    self.snap.output_bits,
-                    path
-                ),
-            ),
-            row("缓冲", format!("{:.2} s", self.snap.buffered)),
-            row("欠载", format!("{} 次", self.snap.underruns)),
-        ];
-        let out_focus = self.focus.get("hub.settings.out", cx);
-        let open_dialog = Button::new(ElementId::Name("hub:settings:out".into()), "输出详情…")
-            .variant(ButtonVariant::Secondary)
-            .focus(&out_focus)
-            .on_click(cx.listener(|this, _, window, cx| {
-                let trigger = this.focus.get("hub.settings.out", cx);
-                this.overlay.update(cx, |o, cx| o.open(&trigger, cx));
-                let _ = window;
-                cx.notify();
-            }))
-            .into_element(palette, metrics);
-        rows.push(
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(8.0))
-                .mt(px(6.0))
-                .child(open_dialog)
-                .into_any_element(),
-        );
-
-        let theme_label = if self.theme_light { "深色" } else { "浅色" };
-        let theme_focus = self.focus.get("hub.settings.theme", cx);
-        let theme_btn = Button::new(ElementId::Name("hub:settings:theme".into()), theme_label)
-            .variant(ButtonVariant::Ghost)
-            .focus(&theme_focus)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.theme_light = !this.theme_light;
-                cx.notify();
-            }))
-            .into_element(palette, metrics);
-        let flow_focus = self.focus.get("hub.settings.flow", cx);
-        let flow_btn = Button::new(
-            ElementId::Name("hub:settings:flow".into()),
-            if self.reduced { "减少动效 · 开" } else { "减少动效 · 关" },
-        )
-        .variant(ButtonVariant::Ghost)
-        .focus(&flow_focus)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.reduced = !this.reduced;
-            cx.notify();
-        }))
-        .into_element(palette, metrics);
-        let look = vec![
-            row("主题", if self.theme_light { "暖白" } else { "深色" }.into()),
-            row(
-                "透明度",
-                if self.theme_light {
-                    "空间透出极光层"
-                } else {
-                    "不透明画布"
-                }
-                .into(),
-            ),
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(8.0))
-                .mt(px(4.0))
-                .child(theme_btn)
-                .child(flow_btn)
-                .into_any_element(),
-        ];
-
-        let login_focus = self.focus.get("hub.settings.login", cx);
-        let login_btn = Button::new(
-            ElementId::Name("hub:settings:login".into()),
-            if self.login_confirmed {
-                "网易云已登录"
-            } else {
-                "扫码登录网易云"
-            },
-        )
-        .variant(ButtonVariant::Secondary)
-        .focus(&login_focus)
-        .on_click(cx.listener(|this, _, _, cx| this.open_login(cx)))
-        .into_element(palette, metrics);
-        let mut account = vec![row(
-            "网易云",
-            if self.login_confirmed {
-                "已登录 · 会话由系统钥匙串保存"
-            } else {
-                "未登录 · folia-omni 扫码登录"
-            }
-            .into(),
-        )];
-        if h >= 420.0 {
-            account.push(row("每日推荐", "登录后自动同步".into()));
-            account.push(row("本地解密", "ncm 下载完成后离线解密入库".into()));
-        }
-        account.push(
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(8.0))
-                .mt(px(4.0))
-                .child(login_btn)
-                .into_any_element(),
-        );
-
-        let pick_focus = self.focus.get("hub.settings.pick", cx);
-        let rescan_focus = self.focus.get("hub.settings.rescan", cx);
-        let pick = Button::new(ElementId::Name("hub:settings:pick".into()), "选择文件夹")
-            .leading_icon(IconSource::builtin(IconKind::FolderPlus), 14.0)
-            .variant(ButtonVariant::Secondary)
-            .focus(&pick_focus)
-            .on_click(cx.listener(|this, _, window, cx| this.pick_library_folder(window, cx)))
-            .into_element(palette, metrics);
-        let rescan = Button::new(ElementId::Name("hub:settings:rescan".into()), "重新扫描")
-            .leading_icon(IconSource::builtin(IconKind::Refresh), 13.5)
-            .variant(ButtonVariant::Ghost)
-            .focus(&rescan_focus)
-            .on_click(cx.listener(|this, _, _, cx| this.rescan_library(cx)))
-            .into_element(palette, metrics);
-        let manage_focus = self.focus.get("hub.settings.manage", cx);
-        let manage = Button::new(ElementId::Name("hub:settings:manage".into()), "多目录与体检")
-            .leading_icon(IconSource::builtin(IconKind::Sliders), 13.5)
-            .variant(ButtonVariant::Tinted)
-            .focus(&manage_focus)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open_library_tools(crate::library_mgr::LibraryToolsTab::Folders, cx);
-            }))
-            .into_element(palette, metrics);
-        let dir_label = if self.library_dirs.len() > 1 {
-            format!(
-                "{}（共 {} 个目录）",
-                self.library_dir.display(),
-                self.library_dirs.len()
-            )
-        } else {
-            self.library_dir.display().to_string()
-        };
-        let scan_state = if self.scan_rx.is_some() {
-            "扫描中…".to_string()
-        } else {
-            format!("{} 首", self.tracks.len())
-        };
-        let library_rows = vec![
-            row("目录", dir_label),
-            row(
-                "支持",
-                "FLAC · WAV · MP3 · M4A/AAC · OGG/Opus · ALAC · ncm（自动解密）".into(),
-            ),
-            row("状态", scan_state),
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(8.0))
-                .mt(px(4.0))
-                .child(pick)
-                .child(rescan)
-                .child(manage)
-                .into_any_element(),
-        ];
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .p(px(16.0))
-            .w_full()
-            .child(section("曲库", library_rows))
-            .child(div().h(px(1.0)).w(px((w - 32.0).max(120.0))).bg(rgba(0x1a1d220f)))
-            .child(section("输出", rows))
-            .child(div().h(px(1.0)).w(px((w - 32.0).max(120.0))).bg(rgba(0x1a1d220f)));
-        if h >= 380.0 {
-            col = col
-                .child(section("外观", look))
-                .child(div().h(px(1.0)).w(px((w - 32.0).max(120.0))).bg(rgba(0x1a1d220f)));
-        }
-        col.child(section("账号", account)).into_any_element()
-    }
-
-    /* ══════════ Hi-Fi signal path & meters ══════════ */
-
-    pub(crate) fn render_signal_path(&self, header_action: Option<AnyElement>) -> AnyElement {
-        let palette = self.palette();
-        let (status_label, status_color) = if !self.snap.output_open {
-            ("待机", palette.text_muted)
-        } else if self.snap.dsd_dop {
-            ("DoP v1.1 · 硬件直通", 0x9c6ade)
-        } else if self.snap.bit_perfect {
-            ("Bit-Perfect · 硬件直通", 0x9c6ade)
-        } else if !self.snap.resampled && self.snap.exact_pcm && self.snap.spec.bit_depth > 0 {
-            ("无损路径", 0x2fb36d)
-        } else {
-            ("重采样 / 混音", 0xe59f24)
-        };
-
-        let has_track = !self.snap.track.as_os_str().is_empty();
-        let codec_upper = self.snap.spec.codec.to_ascii_uppercase();
-        let source_desc = if !has_track {
-            "未选择曲目".to_owned()
-        } else {
-            let quality = if self.snap.exact_pcm && (self.snap.spec.sample_rate > 48_000 || self.snap.spec.bit_depth > 16) {
-                "Hi-Res"
-            } else if self.snap.exact_pcm {
-                "无损"
-            } else {
-                "有损"
-            };
-            format!("{codec_upper} · {} · {}ch · {quality}", source_resolution(&self.snap.spec), self.snap.spec.channels)
-        };
-        let decode_desc = if !has_track && !self.snap.output_open {
-            "等待音频流".to_owned()
-        } else if self.snap.dsd_dop {
-            format!("DSD 1-bit 原生流 · DoP v1.1 · 缓冲 {:.2}s", self.snap.buffered)
-        } else if codec_upper.starts_with("DSD") {
-            format!("DSD 1-bit · 64-tap FIR → PCM · 缓冲 {:.2}s", self.snap.buffered)
-        } else {
-            format!("Symphonia 32-bit Float · 缓冲 {:.2}s", self.snap.buffered)
-        };
-        let proc_desc = {
-            let vol = if self.snap.dsd_dop {
-                "DoP 直通 100%".to_owned()
-            } else if (self.snap.volume - 1.0).abs() < 1e-3 {
-                "音量 100% 直通".to_owned()
-            } else {
-                format!("软件音量 {:.0}%", self.snap.volume * 100.0)
-            };
-            let rs = if self.snap.dsd_dop || !self.snap.resampled {
-                "零重采样".to_owned()
-            } else {
-                format!("Rubato Sinc → {} kHz", rate_khz(self.snap.output_rate))
-            };
-            if self.snap.dsp_active && !self.snap.dsd_dop {
-                format!("{} · {vol} · {rs}", self.snap.dsp_summary)
-            } else {
-                format!("{vol} · {rs}")
-            }
-        };
-        let out_desc = if !self.snap.output_open {
-            self.snap.output_error.as_deref().unwrap_or("等待打开音频设备").to_owned()
-        } else {
-            let mode = match self.snap.mode {
-                forma_audio::OutputMode::Exclusive => "WASAPI 独占",
-                forma_audio::OutputMode::Shared => "WASAPI 共享",
-            };
-            let endpoint = self.snap.route.endpoint.as_deref().unwrap_or("默认端点");
-            format!("{mode} · {}k / {}bit · {endpoint}", rate_khz(self.snap.output_rate), self.snap.output_bits)
-        };
-
-        let source_dot = if has_track { 0x2fb36d } else { palette.text_muted };
-        let decode_dot = if self.snap.dsd_dop {
-            0x9c6ade
-        } else if self.snap.output_open {
-            0x2fb36d
-        } else {
-            palette.text_muted
-        };
-        let proc_dot = if !self.snap.output_open {
-            palette.text_muted
-        } else if self.snap.dsd_dop || (self.snap.bit_perfect && !self.snap.dsp_active) {
-            0x9c6ade
-        } else if self.snap.dsp_active || self.snap.resampled || self.snap.volume < 0.999 {
-            0xe59f24
-        } else {
-            0x2fb36d
-        };
-        let out_dot = if self.snap.output_open { status_color } else { palette.text_muted };
-
-        let stages: [(&str, String, u32, bool); 4] = [
-            ("音源", source_desc, source_dot, false),
-            ("解码", decode_desc, decode_dot, true),
-            ("处理", proc_desc, proc_dot, true),
-            ("输出", out_desc, out_dot, true),
-        ];
-
-        let mut chain_col = div().relative().flex().flex_col().gap(px(5.0));
-        if self.snap.output_open || has_track {
-            chain_col = chain_col.child(
-                div()
-                    .absolute()
-                    .left(px(3.0))
-                    .top(px(8.0))
-                    .bottom(px(8.0))
-                    .w(px(1.5))
-                    .bg(rgba(palette.elevation().hairline)),
-            );
-        }
-        for (label, detail, dot_color, _) in stages {
-            chain_col = chain_col.child(
-                div()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.0))
-                            .flex_none()
-                            .child(div().w(px(7.5)).h(px(7.5)).rounded_full().bg(rgb(dot_color)))
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(palette.text))
-                                    .child(label),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_family("Consolas")
-                            .text_size(px(10.5))
-                            .text_color(rgb(palette.text_muted))
-                            .child(detail),
-                    ),
-            );
-        }
-
-        div()
-            .w_full()
-            .rounded(px(RadiusScale::TILE))
-            .p(px(12.0))
-            .bg(rgba(palette.glass().plate_sub_tint))
-            .border_1()
-            .border_color(rgba(palette.elevation().cap_border))
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(palette.text))
-                            .child("信号链路"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .px(px(8.0))
-                                    .py(px(2.5))
-                                    .rounded(px(99.0))
-                                    .bg(color_alpha(status_color, 0x26))
-                                    .text_size(px(10.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(status_color))
-                                    .child(status_label),
-                            )
-                            .children(header_action),
-                    ),
-            )
-            .child(chain_col)
+        let width = (w - 24.).max(1.);
+        let nav = self.settings_nav(width.min(624.), cx);
+        let body = self.render_settings_body(width, self.palette(), self.metrics(), cx);
+        div().w(px(w)).h(px(h)).p(px(12.)).flex().flex_col().gap(px(10.))
+            .child(nav)
+            .child(div().flex_1().min_h_0().w_full().child(body))
             .into_any_element()
     }
+
+    /* ══════════ Hi-Fi meters ══════════ */
 
     pub(crate) fn render_hifi_meters(&self, width: f32) -> AnyElement {
         let palette = self.palette();
@@ -7559,7 +7350,9 @@ impl AppState {
     ) -> AnyElement {
         let palette = self.palette();
         let metrics = self.metrics();
-        let inner_w = (width - 24.0).max(200.0);
+        let split = id_prefix == "hub" && width >= 790.;
+        let eq_w = if split { (width - 12.) * 0.54 } else { width };
+        let inner_w = (eq_w - 26.).max(200.0);
 
         let peq_toggle = PillSwitch::new(
             ElementId::Name(format!("{id_prefix}:dsp:peq:toggle").into()),
@@ -7663,7 +7456,8 @@ impl AppState {
             .data(curve_db, band_nodes, self.dsp.peq_enabled);
 
         // 10 interactive vertical faders (positions spring-morphed on preset transitions)
-        let fader_h = 78.0_f32;
+        let small = id_prefix == "hub" && self.vh < 410.;
+        let fader_h = if small { 53.0_f32 } else { 78.0_f32 };
         let rail_pad = 7.0_f32;
         let active_peq = self.dsp.peq_enabled;
         let active_drag_band = self.eq_band_drag.get();
@@ -7897,16 +7691,42 @@ impl AppState {
         .on_click(cx.listener(|this, _, _, cx| this.apply_auto_preamp(cx)))
         .into_element(palette, metrics);
 
+        let response = div()
+                    .relative()
+                    .w_full()
+                    .rounded(px(RadiusScale::CHIP))
+                    .p(px(4.0))
+                    .bg(rgba(palette.elevation().well_bg))
+                    .border_1()
+                    .border_color(rgba(palette.elevation().hairline))
+                    .child(eq_curve)
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(6.0))
+                            .top(px(4.0))
+                            .bottom(px(4.0))
+                            .flex()
+                            .flex_col()
+                            .justify_between()
+                            .font_family("Consolas")
+                            .text_size(px(8.5))
+                            .text_color(rgb(palette.text_muted))
+                            .opacity(0.65)
+                            .child("+12")
+                            .child("0")
+                            .child("-12"),
+                    );
         let eq_card = div()
             .w_full()
             .rounded(px(RadiusScale::TILE))
-            .p(px(12.0))
+            .px(px(12.0)).py(px(if small { 9. } else { 12. }))
             .bg(rgba(palette.glass().plate_sub_tint))
             .border_1()
             .border_color(rgba(palette.elevation().cap_border))
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(if small { 5. } else { 8. }))
             .child(
                 div()
                     .flex()
@@ -7962,35 +7782,11 @@ impl AppState {
                         .child(err),
                 )
             })
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .rounded(px(RadiusScale::CHIP))
-                    .p(px(4.0))
-                    .bg(rgba(palette.elevation().well_bg))
-                    .border_1()
-                    .border_color(rgba(palette.elevation().hairline))
-                    .child(eq_curve)
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(6.0))
-                            .top(px(4.0))
-                            .bottom(px(4.0))
-                            .flex()
-                            .flex_col()
-                            .justify_between()
-                            .font_family("Consolas")
-                            .text_size(px(8.5))
-                            .text_color(rgb(palette.text_muted))
-                            .opacity(0.65)
-                            .child("+12")
-                            .child("0")
-                            .child("-12"),
-                    ),
-            )
-            .child(fader_rack)
+            .children(if small {
+                [fader_rack.into_any_element(), response.into_any_element()]
+            } else {
+                [response.into_any_element(), fader_rack.into_any_element()]
+            })
             .child(
                 div()
                     .text_size(px(10.0))
@@ -8177,14 +7973,16 @@ impl AppState {
                     .child(dsd_tabs),
             );
 
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(eq_card)
-            .child(proc_card)
-            .into_any_element()
+        if split {
+            div().w_full().flex().items_start().gap(px(12.))
+                .child(div().flex_none().w(px(eq_w)).child(eq_card))
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(12.))
+                    .child(proc_card).child(self.output_explanation()))
+                .into_any_element()
+        } else {
+            div().w_full().flex().flex_col().gap(px(10.))
+                .child(eq_card).child(proc_card).into_any_element()
+        }
     }
 
     /* ══════════ output dialog ══════════ */
@@ -8207,20 +8005,12 @@ impl AppState {
             .mix_format
             .map(|(rate, bits)| format!("{} kHz / {} bit", rate_khz(rate), bits))
             .unwrap_or_else(|| "待探测".to_owned());
-        let excl_txt = if let Some(reason) = &self.snap.route.exclusive_error {
-            if self.snap.output_open {
-                format!("已回退共享 · {reason}")
-            } else {
-                format!("独占失败 · {reason}")
-            }
-        } else if self.snap.dsd_dop {
-            "DoP v1.1 独占激活".to_owned()
-        } else if self.snap.mode == forma_audio::OutputMode::Exclusive && self.snap.output_open {
-            "WASAPI 独占激活".to_owned()
-        } else {
-            "标准共享混音".to_owned()
-        };
-
+        let actual = if self.snap.output_reconnecting { "正在重连" }
+            else if self.snap.output_error.is_some() { "输出失败" }
+            else if !self.snap.output_open { "待播放" }
+            else if self.snap.dsd_dop { "DoP 直通" }
+            else if self.snap.mode == forma_audio::OutputMode::Exclusive { "独占" }
+            else { "共享" };
         let stat_cell = |label: &'static str, value: String| {
             div()
                 .flex_1()
@@ -8237,9 +8027,7 @@ impl AppState {
                 .child(div().text_size(px(10.0)).text_color(rgb(palette.text_muted)).child(label))
                 .child(
                     div()
-                        .truncate()
-                        .font_family("Consolas")
-                        .text_size(px(11.0))
+                        .text_size(px(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(palette.text))
                         .child(value),
@@ -8249,14 +8037,14 @@ impl AppState {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(px(6.0)).flex_none()
             .child(
                 div()
                     .w_full()
                     .flex()
                     .gap(px(6.0))
                     .child(stat_cell("音频端点", device.to_owned()))
-                    .child(stat_cell("请求 / 状态", format!("{request} · {excl_txt}"))),
+                    .child(stat_cell("请求 / 状态", format!("{request} → {actual}"))),
             )
             .child(
                 div()
@@ -8278,15 +8066,18 @@ impl AppState {
                 cx.notify();
             }))
             .into_element(palette, metrics);
-        let meter_w = (464.0 - metrics.card_padding * 2.0 - 2.0).max(320.0);
-        let details_content = div()
-            .w_full()
-            .flex().flex_col().gap(px(8.0))
-            .child(diag_grid)
-            .child(self.render_signal_path(None))
-            .child(self.render_hifi_meters(meter_w));
+        let dialog_w = (self.vw - 36.).clamp(300., 560.);
+        let meter_w = (dialog_w - metrics.card_padding * 2.0 - 2.0).max(232.);
+        let scroll_h = (self.vh - 66.).clamp(110., 576.);
+        let details_content = div().id("hub:output:detail-scroll")
+            .w_full().max_h(px(scroll_h)).overflow_y_scroll()
+            .child(div().w_full().flex().flex_col().gap(px(10.0))
+                .child(self.render_signal_path(None))
+                .child(self.output_explanation())
+                .child(diag_grid)
+                .child(self.render_hifi_meters(meter_w)));
         Dialog::<Self>::new(ElementId::Name("hub:dlg".into()), "信号链路与输出详情", &focus)
-            .width(464.0)
+            .width(dialog_w)
             .content(details_content)
             .action(close)
             .transition(progress)
@@ -8468,9 +8259,9 @@ impl AppState {
                     .child(close.into_element(palette, metrics)))
                 .child(self.search_input.clone())
         };
-        let scopes = [SearchScope::All, SearchScope::Local, SearchScope::Online];
+        let scopes = [SearchScope::All, SearchScope::Local, SearchScope::Clips, SearchScope::Online];
         let scope = scopes.iter().position(|scope| *scope == self.search_scope).unwrap_or(0);
-        let filters = Tabs::new("hub:search:scope".into(), ["全部", "本地曲库", "网易云"].map(str::to_owned).to_vec(),
+        let filters = Tabs::new("hub:search:scope".into(), ["全部", "本地曲库", "片段", "网易云"].map(str::to_owned).to_vec(),
             scope, &self.focus.get("hub.search.scope", cx), move |this: &mut Self, index, window, cx| {
                 let scope = scopes[index];
                 if this.search_scope != scope {
@@ -8499,7 +8290,7 @@ impl AppState {
                 .child(div().w_full().h(px(height))
                     .opacity(smooth_progress(progress, 0.15, 0.95)).child(child))
         };
-        let command_section = self.render_command_palette_section(&self.result_query, cx);
+        let command_section = (self.search_scope != SearchScope::Clips).then(|| self.render_command_palette_section(&self.result_query, cx)).flatten();
         let generation = self.search_generation;
         let row = |local: bool, index: usize, title: String, detail: String, duration: f64| {
             let selection = if local { SearchSelection::Local(index) } else { SearchSelection::Online(index) };
@@ -8520,31 +8311,63 @@ impl AppState {
                     .child(div().truncate().text_size(px(11.0)).text_color(rgb(palette.text_muted)).child(detail)))
                 .child(div().flex_none().text_color(rgb(palette.text_muted)).text_size(px(11.0))
                     .child(if duration > 0.0 { clock(duration) } else { String::new() }))
-                .child(Button::new(ElementId::Name(format!("hub:search:enqueue:{section}:{index}").into()), "排队")
-                    .leading_icon(IconSource::builtin(IconKind::Plus), 11.5)
-                    .variant(ButtonVariant::Ghost)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
+                .child(self.queue_actions(format!("hub:search:enqueue:{section}:{index}"),
+                    move |this, place, cx| {
                         if this.search_generation == generation {
-                            this.queue_search_result(selection, cx);
+                            this.queue_search_result(selection, place, cx);
                         }
-                    })).into_element(palette, metrics).px(px(8.0)).py(px(3.0)).flex_none())
+                    }, cx))
         };
-        if let Some(commands) = command_section {
-            list = list.child(commands);
-        }
         let command_only = self.result_query.trim().starts_with('>')
             || self.result_query.trim().starts_with('＞');
-        if query_empty {
-            list = list.child(header("按歌曲、歌手、专辑搜索，或输入 > 执行全局指令".into()));
+        let indexing = matches!(self.search_scope, SearchScope::All | SearchScope::Local) && self.search_index.pending();
+        if !self.search_clips.is_empty() {
+            list = list.child(header(format!("收藏片段 · {}", self.search_clips.len())));
+            for (index, (_, title, subtitle)) in self.search_clips.iter().enumerate() {
+                let selection = SearchSelection::Clip(index);
+                list = list.child(div().id(ElementId::named_usize("hub:clip-hit", index))
+                    .role(gpui::Role::Button).aria_label(format!("播放片段 {title}"))
+                    .w_full().h(px(49.)).flex_none().px(px(10.)).gap(px(11.))
+                    .flex().items_center().rounded(px(12.)).cursor_pointer()
+                    .when(Some(selection) == self.search_selected, |d|d.bg(rgb(palette.surface_hover)))
+                    .hover(move |d|d.bg(rgb(palette.surface_pressed)))
+                    .on_click(cx.listener(move |this,_,_,cx|{
+                        cx.stop_propagation();
+                        if this.search_generation==generation {this.choose_search_result(selection,cx);}
+                    }))
+                    .child(Icon::builtin(IconKind::WaveScan,18.,palette.accent).into_element())
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
+                        .child(div().truncate().text_color(rgb(palette.text)).text_size(px(13.)).child(title.clone()))
+                        .child(div().truncate().text_color(rgb(palette.text_muted)).text_size(px(11.)).child(subtitle.clone())))
+                    .child(Icon::builtin(IconKind::Play,13.,palette.text_muted).into_element()));
+            }
+        }
+        if self.search_scope == SearchScope::Clips {
+            if self.search_clips.is_empty() {
+                list = list.child(header(if query_empty {"还没有收藏片段，播放本地歌曲后可选取喜欢的部分。"}else{"没有符合条件的收藏片段"}.into()));
+            }
+            list=list.child(div().mt(px(8.)).child(self.editor_shortcut(false,"search:open-clips",false,palette,cx)));
+        } else if query_empty {
+            list = list.child(header(if self.search_scope == SearchScope::Online {
+                "按歌曲、歌手、专辑搜索，或输入 > 执行全局指令"
+            } else {
+                "可搜索拼音、歌词和收藏片段，输入 > 查看全部指令"
+            }.into()));
         } else if !command_only {
             if !self.search_local.is_empty() {
                 list = list.child(reveal_item(header(format!("本地曲库 · {}", self.search_local.len()))
                     .into_any_element(), RESULT_HEADER_HEIGHT, local_reveal));
                 for (index, &track) in self.search_local.iter().enumerate() {
                     if let Some(track) = self.tracks.get(track) {
-                        list = list.child(reveal_item(row(true, index, track.title.clone(),
-                            format!("{} · {}", track.artist, track.album), track.duration)
+                        let (title, detail) = match self.search_lyrics.get(index).and_then(Option::as_ref) {
+                            Some(hit) => {
+                                let label = hit.seconds.map_or_else(|| "歌词".to_owned(),
+                                    |t| format!("歌词 · {}", clock(t)));
+                                (format!("「{}」", hit.text), format!("{label} · {} · {}", track.title, track.artist))
+                            }
+                            None => (track.title.clone(), format!("{} · {}", track.artist, track.album)),
+                        };
+                        list = list.child(reveal_item(row(true, index, title, detail, track.duration)
                             .into_any_element(), RESULT_ROW_HEIGHT, local_reveal));
                     }
                 }
@@ -8581,6 +8404,8 @@ impl AppState {
             }
             if self.local_search_pending() && self.search_scope != SearchScope::Online {
                 list = list.child(header("正在搜索本地曲库…".into()));
+            } else if indexing {
+                list = list.child(header("正在索引本地歌词，完成后自动更新…".into()));
             }
             if self.search_loading {
                 list = list.child(header("正在搜索网易云…".into()));
@@ -8590,9 +8415,12 @@ impl AppState {
                     .variant(ButtonVariant::Ghost).focus(&retry_focus)
                     .on_click(cx.listener(|this, _, _, cx| this.search_changed(cx)))
                     .into_element(palette, metrics)));
-            } else if !self.local_search_pending() && self.search_local.is_empty() && self.search_online.is_empty() {
+            } else if !indexing && !self.local_search_pending() && self.search_local.is_empty() && self.search_online.is_empty() && self.search_clips.is_empty() && command_section.is_none() {
                 list = list.child(header("没有匹配的歌曲。试试其他关键词。".into()));
             }
+        }
+        if let Some(commands) = command_section {
+            list = list.child(commands);
         }
         let has_anchor = self.search_anchor(self.search_from_library).is_some() || self.search_origin.is_some();
         let (_, handoff_opacity, raw_label_opacity) = search_handoff_opacities(reveal);
@@ -8612,7 +8440,8 @@ impl AppState {
             .child(div().id("hub:search:panel").absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).overflow_hidden().rounded(px(radius))
                 .opacity(panel_opacity).flex().flex_col().gap(px(10.0))
                 .child(GlassSheet::new("hub.search.glass".into(), GlassTier::Popover)
-                    .material(self.surfaces.get(SurfaceTarget::Search))
+                    .material_config(SurfaceMaterialConfig::new(self.surfaces.get(SurfaceTarget::Search))
+                        .with_body_opacity(0.96).with_optics_intensity(0.26))
                     .radius(radius).backdrop(self.surface_backdrop(false))
                     .background(palette))
                 .when(card_tint_opacity > 0.005, |panel| {
@@ -8640,7 +8469,7 @@ impl AppState {
                     )
                 })
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     let input = this.search_input.read(cx);
                     if input.is_composing(cx) { return; }
                     let focus = input.focus_handle(cx);
@@ -8655,7 +8484,15 @@ impl AppState {
                         }
                         "up" if editing => this.step_search_result(-1, cx),
                         "down" if editing => this.step_search_result(1, cx),
-                        "enter" if editing && event.keystroke.modifiers.shift => this.queue_selected_search_result(cx),
+                        "enter" if editing && event.keystroke.modifiers.control => this.queue_selected_search_result(QueuePlacement::Next, cx),
+                        "enter" if editing && event.keystroke.modifiers.shift => this.queue_selected_search_result(QueuePlacement::Tail, cx),
+                        "enter" if editing && this.search_scope != SearchScope::Clips && !this.local_search_pending()
+                            && (command_only || (this.search_clips.is_empty() && this.search_local.is_empty() && this.search_online.is_empty()
+                            && !this.local_search_pending() && !this.search_loading && !query_empty)) => {
+                            if let Some(command) = command_palette::matching_commands(&this.result_query, this).first() {
+                                this.execute_palette_command(command.id, window, cx);
+                            }
+                        }
                         "enter" if editing => this.play_selected_search_result(cx),
                         "escape" => this.close_search(cx),
                         _ => return,
@@ -8670,7 +8507,7 @@ impl AppState {
                 .when(!query_empty && !compact, |panel| panel.child(
                     div().flex().justify_between().gap(px(8.0)).text_size(px(11.0))
                         .text_color(rgb(palette.text_muted))
-                        .child("↑ ↓ 选择  ·  Enter 播放  ·  Shift+Enter 排队  ·  Esc 关闭")
+                        .child(if self.search_scope == SearchScope::Clips || matches!(self.search_selected,Some(SearchSelection::Clip(_))) {"↑ ↓ 选择片段  ·  回车从收藏位置播放"} else if command_only {"回车执行第一条指令"} else {"Enter 播放  ·  Ctrl+Enter 下一首  ·  Shift+Enter 队尾"})
                         .when(!self.manual_queue.is_empty(), |footer| {
                             footer.child(format!("已排队 {} 首", self.manual_queue.len()))
                         }),
@@ -8977,9 +8814,10 @@ impl AppState {
             (w, h)
         };
         let bar_title = (bar_w * 0.07).clamp(11.0, 20.0);
-        let title_size = lerp(bar_title, 26.0, page);
-        let header_h = title_size * 1.35;
-        let header_y = lerp(((bar_h - bar_title * 1.35) * 0.5).max(0.0), 16.0, page);
+        let compact = content_width < 640. || page_height < 380.;
+        let title_size = lerp(bar_title, if compact { 19. } else { 24. }, page);
+        let header_h = (title_size * 1.35).max(36. * page);
+        let header_y = lerp(((bar_h - bar_title * 1.35) * 0.5).max(0.0), if compact { 8. } else { 15. }, page);
         let reveal = smooth_progress(page, 0.22, 0.92);
         let focus = self.focus.get("hub:settings:header", cx);
         let header = div().id("hub:settings:header").absolute().top(px(header_y))
@@ -9010,17 +8848,35 @@ impl AppState {
                 .text_color(rgb(palette.text_muted))
                 .child(div().absolute().inset_0().flex().items_center().justify_end().opacity(1.0 - reveal)
                     .child(if self.theme_light { "暖白" } else { "深色" }))
-                .child(div().absolute().inset_0().flex().items_center().justify_end().opacity(reveal).child("收起")));
-        let mut frame = self.canvas_frame(3, rect, cx);
+                .child(div().absolute().inset_0().flex().items_center().justify_end().opacity(reveal).gap(px(3.))
+                    .child("收起").child(Icon::builtin(IconKind::ChevronUp, 12., palette.text_muted).into_element())));
+        let mut frame = self.canvas_frame(3, rect, cx).child(header);
         if reveal > 0.0 {
-            let top = header_y + header_h + 12.0;
-            let details_height = (page_height - (16.0 + 26.0 * 1.35 + 12.0)).max(1.0);
+            let stacked = content_width < 435.;
+            let nav_width = if stacked { content_width } else { (content_width - if compact { 148. } else { 198. }).min(624.) };
+            let nav_y = if stacked { header_y + header_h + 5. } else { header_y + 1. };
+            let top = nav_y + 48.;
+            let details_height = (page_height - top).max(1.0);
+            let nav = self.settings_nav(nav_width, cx);
+            frame = frame.child(div().absolute().top(px(nav_y)).left(px(inset + (content_width - nav_width) * 0.5))
+                .occlude().opacity(reveal).child(nav));
             let details = self.render_settings_body(content_width, palette, metrics, cx);
+            let scroll = self.hub_settings_scroll.clone();
             frame = frame.child(div().absolute().top(px(top)).bottom_0().left(px(inset)).right_0()
                 .overflow_hidden().opacity(reveal)
-                .child(div().w(px(content_width)).h(px(details_height)).child(details)));
+                .child(div().w(px(content_width)).h(px(details_height)).child(details))
+                .child(canvas(|_, _, _| (), move |b, _, win, _| {
+                    let max = f32::from(scroll.max_offset().y);
+                    if max < 10. { return; }
+                    let height = f32::from(b.size.height);
+                    let thumb = (height * height / (height + max)).max(22.).min(height);
+                    let t = (-f32::from(scroll.offset().y) / max).clamp(0., 1.);
+                    let origin = gpui::point(b.origin.x, b.origin.y + px((height - thumb) * t));
+                    let bounds = gpui::Bounds::new(origin, gpui::size(b.size.width, px(thumb)));
+                    win.paint_quad(gpui::fill(bounds, color_alpha(palette.text_muted, 110)).corner_radii(px(2.)));
+                }).absolute().top_0().bottom(px(16.)).w(px(3.)).left(px(content_width + 7.))));
         }
-        frame.child(header).into_any_element()
+        frame.into_any_element()
     }
 
     pub(crate) fn render_output_settings(
@@ -9039,14 +8895,16 @@ impl AppState {
                 }
             }).variant(TabsVariant::Segmented).reduced_motion(self.reduced).into_element(palette, metrics, cx);
         let refresh_focus = self.focus.get("hub:output:refresh", cx);
-        let refresh = Button::new("hub:output:refresh".into(), "刷新设备")
+        let refresh = Button::new("hub:output:refresh".into(), if self.output_list_loading { "刷新中…" } else { "刷新设备" })
+            .leading_icon(IconSource::builtin(IconKind::Refresh), 12.)
             .variant(ButtonVariant::Recessed).pill().focus(&refresh_focus)
             .disabled(self.output_list_loading)
             .on_click(cx.listener(|this, _, _, cx| this.refresh_output_devices(cx)))
             .into_element(palette, metrics);
         let devices = std::iter::once((None, "跟随系统默认".to_owned())).chain(
             self.output_devices.iter().map(|device| (Some(device.id.clone()), device.name.clone())));
-        let mut list = div().flex().flex_col().gap(px(3.0));
+        let mut list = div().id("hub:output:devices").flex().flex_col().gap(px(5.))
+            .role(gpui::Role::RadioGroup).aria_label("输出设备");
         for (index, (id, name)) in devices.enumerate() {
             let key = format!("hub:output:device:{index}");
             let focus = self.focus.get(&key, cx);
@@ -9056,12 +8914,14 @@ impl AppState {
                     .id(ElementId::Name(key.into()))
                     .role(gpui::Role::RadioButton)
                     .aria_label(name.clone())
+                    .aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
+                    .focus_visible(move |s| s.border_color(rgb(palette.focus_ring)))
                     .track_focus(&focus)
                     .tab_index(0)
                     .cursor_pointer()
                     .w_full()
                     .px(px(10.0))
-                    .py(px(7.0))
+                    .py(px(9.))
                     .rounded(px(RadiusScale::CONTROL))
                     .bg(rgba(if selected {
                         palette.elevation().cap_bg
@@ -9120,7 +8980,7 @@ impl AppState {
                                 .text_size(px(9.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(palette.accent))
-                                .child("当前"),
+                                .child("已选"),
                         )
                     }),
             );
@@ -9135,367 +8995,23 @@ impl AppState {
             self.audio_output.device_id.as_ref().filter(|id|
                 !self.output_list_loading && !self.output_devices.iter().any(|device| &device.id == *id))
                 .map(|_| "已选设备未连接".to_owned())
-        }).or_else(|| self.snap.route.exclusive_error.as_ref().map(|_| "独占协商失败，已回退共享".to_owned()));
-        let endpoint = self.snap.route.endpoint.as_deref().unwrap_or("待播放时打开");
+        }).or_else(|| {
+            (self.snap.output_open && self.snap.mode == OutputMode::Shared && self.snap.route.exclusive_error.is_some())
+                .then(|| "独占协商失败，已回退共享".to_owned())
+        });
+        let endpoint = if self.snap.output_open {
+            self.snap.route.endpoint.as_deref().unwrap_or("未返回设备名称")
+        } else {
+            "待播放时打开"
+        };
         div().flex().flex_col().gap(px(8.0))
-            .child(div().flex().flex_wrap().items_center().gap(px(6.0))
-                .child(div().w(px(204.0)).child(modes)).child(refresh).child(details))
+            .child(div().w_full().child(modes))
+            .child(div().flex().flex_wrap().items_center().gap(px(6.0)).child(refresh).child(details))
             .child(list)
             .child(div().text_size(px(11.0)).text_color(rgb(palette.text_muted))
                 .child(format!("当前设备 · {endpoint}")))
             .when_some(status, |panel, message| panel.child(
-                div().text_size(px(11.0)).text_color(rgb(palette.text_muted)).child(message)))
-            .into_any_element()
-    }
-
-    fn render_settings_body(
-        &mut self,
-        width: f32,
-        palette: ControlPalette,
-        metrics: ControlMetrics,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let row = |k: &str, v: String| {
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .w(px(68.0))
-                        .flex_none()
-                        .text_size(px(10.5))
-                        .text_color(rgb(palette.text_muted))
-                        .child(k.to_string()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .text_size(px(12.0))
-                        .text_color(rgb(palette.text))
-                        .child(v),
-                )
-                .into_any_element()
-        };
-        let section = |title: &str, rows: Vec<AnyElement>| -> AnyElement {
-            let mut col = div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .p(px(14.0))
-                .rounded(px(RadiusScale::TILE))
-                .bg(color_alpha(palette.surface, 100))
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(palette.text))
-                        .child(title.to_string()),
-                );
-            for r in rows {
-                col = col.child(r);
-            }
-            col.into_any_element()
-        };
-
-        let pick_focus = self.focus.get("hub.tool.pick", cx);
-        let rescan_focus = self.focus.get("hub.tool.rescan", cx);
-        let out_focus = self.focus.get("hub.tool.out", cx);
-        let theme_focus = self.focus.get("hub.tool.theme", cx);
-        let flow_focus = self.focus.get("hub.tool.flow", cx);
-        let login_focus = self.focus.get("hub.tool.login", cx);
-
-        let pick = Button::new(ElementId::Name("hub:tool:pick".into()), "选择文件夹")
-            .leading_icon(IconSource::builtin(IconKind::FolderPlus), 14.0)
-            .variant(ButtonVariant::Secondary)
-            .focus(&pick_focus)
-            .on_click(cx.listener(|this, _, window, cx| this.pick_library_folder(window, cx)))
-            .into_element(palette, metrics);
-        let rescan = Button::new(ElementId::Name("hub:tool:rescan".into()), "重新扫描")
-            .leading_icon(IconSource::builtin(IconKind::Refresh), 13.5)
-            .variant(ButtonVariant::Ghost)
-            .focus(&rescan_focus)
-            .on_click(cx.listener(|this, _, _, cx| this.rescan_library(cx)))
-            .into_element(palette, metrics);
-        let out = Button::new(ElementId::Name("hub:tool:out".into()), "输出详情")
-            .leading_icon(IconSource::builtin(IconKind::Sliders), 13.5)
-            .variant(ButtonVariant::Ghost)
-            .focus(&out_focus)
-            .on_click(cx.listener(|this, _, _, cx| {
-                let trigger = this.focus.get("hub.tool.out", cx);
-                this.dialog_focus_pending = true;
-                this.overlay.update(cx, |o, cx| o.open(&trigger, cx));
-                cx.notify();
-            }))
-            .into_element(palette, metrics);
-        let theme = Button::new(
-            ElementId::Name("hub:tool:theme".into()),
-            if self.theme_light { "深色" } else { "浅色" },
-        )
-        .variant(ButtonVariant::Ghost)
-        .focus(&theme_focus)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.theme_light = !this.theme_light;
-            this.save_settings();
-            cx.notify();
-        }))
-        .into_element(palette, metrics);
-        let flow = Button::new(
-            ElementId::Name("hub:tool:flow".into()),
-            if self.reduced { "减少动效 · 开" } else { "减少动效 · 关" },
-        )
-        .variant(ButtonVariant::Ghost)
-        .focus(&flow_focus)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.reduced = !this.reduced;
-            this.save_settings();
-            cx.notify();
-        }))
-        .into_element(palette, metrics);
-        let login = Button::new(
-            ElementId::Name("hub:tool:login".into()),
-            if self.login_confirmed {
-                "网易云已登录"
-            } else {
-                "扫码登录网易云"
-            },
-        )
-        .variant(ButtonVariant::Ghost)
-        .focus(&login_focus)
-        .on_click(cx.listener(|this, _, _, cx| this.open_login(cx)))
-        .into_element(palette, metrics);
-
-        let manage_focus = self.focus.get("hub.tool.manage", cx);
-        let manage = Button::new(ElementId::Name("hub:tool:manage".into()), "曲库管理与体检")
-            .leading_icon(IconSource::builtin(IconKind::Sliders), 13.5)
-            .variant(ButtonVariant::Tinted)
-            .focus(&manage_focus)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open_library_tools(crate::library_mgr::LibraryToolsTab::Folders, cx);
-            }))
-            .into_element(palette, metrics);
-        let dir_label = if self.library_dirs.len() > 1 {
-            format!(
-                "{}（共 {} 个目录）",
-                self.library_dir.display(),
-                self.library_dirs.len()
-            )
-        } else {
-            self.library_dir.display().to_string()
-        };
-        let hires_count = self.tracks.iter().filter(|t| t.is_hires()).count();
-        let dsd_count = self.tracks.iter().filter(|t| t.spec.codec.starts_with("DSD")).count();
-        let library = section(
-            "曲库",
-            vec![
-                row("目录", dir_label),
-                row(
-                    "统计",
-                    format!(
-                        "{} 首曲目 · {} 张专辑 · Hi-Res {} · DSD {}",
-                        self.tracks.len(),
-                        self.album_shelf.len(),
-                        hires_count,
-                        dsd_count
-                    ),
-                ),
-                row("格式", "FLAC · WAV · DSF/DFF · CUE · ALAC · MP3 · Opus · ncm".into()),
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(6.0))
-                    .child(pick)
-                    .child(rescan)
-                    .child(manage)
-                    .into_any_element(),
-            ],
-        );
-        let output = section("音频输出", vec![self.render_output_settings(out, cx)]);
-        let col_w = if width >= 792.0 {
-            (width - 14.0) * 0.5 - 28.0
-        } else {
-            width - 28.0
-        };
-        let dsp_section = section("64-bit DSP 调音", vec![self.render_dsp_controls("hub", col_w, cx)]);
-        let target = self.settings_surface;
-        let mut surface_choices = div().flex().flex_wrap().gap(px(4.0));
-        for (index, surface) in SurfaceTarget::ALL.into_iter().enumerate() {
-            let id = format!("hub:material:surface:{index}");
-            let focus = self.focus.get(&id, cx);
-            surface_choices = surface_choices.child(
-                Button::new(ElementId::Name(id.into()), surface.label())
-                    .variant(if target == surface { ButtonVariant::Primary } else { ButtonVariant::Secondary })
-                    .focus(&focus)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.settings_surface = surface;
-                        cx.notify();
-                    }))
-                    .into_element(palette, metrics),
-            );
-        }
-        let mut material_choices = div().flex().flex_wrap().gap(px(4.0));
-        for material in SurfaceMaterial::ALL {
-            let id = format!("hub:material:{}", material.id());
-            let focus = self.focus.get(&id, cx);
-            material_choices = material_choices.child(
-                Button::new(ElementId::Name(id.into()), material.name_zh())
-                    .variant(if self.surfaces.get(target) == material { ButtonVariant::Primary } else { ButtonVariant::Ghost })
-                    .focus(&focus)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.surfaces.set(target, material);
-                        this.save_settings();
-                        cx.notify();
-                    }))
-                    .into_element(palette, metrics),
-            );
-        }
-        let background_name = self.backdrop_error.clone().or_else(|| {
-            self.backdrop_path.as_deref().map(|path| {
-                let mut name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
-                #[cfg(target_os = "windows")]
-                if crate::video_backdrop::is_video(path) {
-                    if let Some(image) = &self.backdrop_image {
-                        let size = image.size(0);
-                        name.push_str(&format!(" · {}×{}", size.width.0, size.height.0));
-                    } else {
-                        name.push_str(" · 视频");
-                    }
-                    return name;
-                }
-                if self.backdrop_image.as_ref().is_some_and(|image| image.frame_count() > 1) {
-                    name.push_str(" · 动图");
-                }
-                name
-            })
-        }).unwrap_or_else(|| "默认".into());
-        #[cfg(target_os = "windows")]
-        let show_video_quality = self.backdrop_path.as_deref().is_some_and(crate::video_backdrop::is_video);
-        #[cfg(not(target_os = "windows"))]
-        let show_video_quality = false;
-        let video_quality_label = if self.video_backdrop_save_resources {
-            "视频 · 省资源"
-        } else {
-            "视频 · 屏幕像素"
-        };
-        let background_actions = div().flex().flex_wrap().gap(px(6.0))
-            .child(Button::new("hub:background:choose".into(), if cfg!(windows) { "选择图片或 MP4" } else { "选择图片或动图" })
-                .variant(ButtonVariant::Secondary)
-                .on_click(cx.listener(|this, _, window, cx| this.pick_backdrop(window, cx)))
-                .into_element(palette, metrics))
-            .when(cfg!(windows), |actions| actions.child(
-                Button::new("hub:background:desktop".into(), if self.desktop_backdrop { "关闭透出桌面" } else { "透出桌面" })
-                    .variant(if self.desktop_backdrop { ButtonVariant::Primary } else { ButtonVariant::Secondary })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_desktop_backdrop(cx)))
-                    .into_element(palette, metrics)))
-            .child(
-                Button::new(
-                    "hub:desktop-lyrics:toggle".into(),
-                    if self.desktop_lyrics.is_some() { "关闭桌面歌词" } else { "桌面歌词" },
-                )
-                .variant(if self.desktop_lyrics.is_some() { ButtonVariant::Primary } else { ButtonVariant::Secondary })
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_desktop_lyrics(window, cx)))
-                .into_element(palette, metrics),
-            )
-            .when(self.desktop_lyrics.is_some(), |actions| {
-                actions.child(
-                    Button::new(
-                        "hub:desktop-lyrics:lock".into(),
-                        if self.desktop_lyrics_locked { "解除歌词穿透" } else { "锁定歌词穿透" },
-                    )
-                    .variant(if self.desktop_lyrics_locked { ButtonVariant::Primary } else { ButtonVariant::Secondary })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let next = !this.desktop_lyrics_locked;
-                        this.set_desktop_lyrics_locked(next, cx);
-                    }))
-                    .into_element(palette, metrics),
-                )
-            })
-            .when(show_video_quality, |actions| actions.child(
-                Button::new("hub:background:video-quality".into(), video_quality_label)
-                    .variant(ButtonVariant::Secondary)
-                    .focus(&self.focus.get("hub:background:video-quality", cx))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.video_backdrop_save_resources = !this.video_backdrop_save_resources;
-                        this.save_settings();
-                        cx.notify();
-                    }))
-                    .into_element(palette, metrics)))
-            .child(Button::new("hub:background:reset".into(), "恢复默认")
-                .variant(ButtonVariant::Ghost)
-                .on_click(cx.listener(|this, _, _, cx| this.clear_backdrop(cx)))
-                .into_element(palette, metrics));
-        let mut stage_backdrop_choices = div().flex().flex_wrap().gap(px(6.0));
-        for style in crate::lyrics_page::LyricStyle::CURATED {
-            stage_backdrop_choices = stage_backdrop_choices.child(
-                Button::new(
-                    ElementId::Name(format!("hub:stage-scene:{}", style.id()).into()),
-                    style.scene_label_zh(),
-                )
-                .variant(if self.lyric_style == style {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.select_stage_scene(style, cx);
-                }))
-                .into_element(palette, metrics),
-            );
-        }
-        let look = section(
-            "外观",
-            vec![
-                row(
-                    "主题",
-                    if self.theme_light { "暖白" } else { "深色" }.to_string(),
-                ),
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(6.0))
-                    .child(theme)
-                    .child(flow)
-                    .into_any_element(),
-                row("沉浸场景与歌词", self.lyric_style.scene_label_zh().to_owned()),
-                stage_backdrop_choices.into_any_element(),
-                row("全景壁纸", background_name),
-                background_actions.into_any_element(),
-                row("卡片与播放栏材质", String::new()),
-                surface_choices.into_any_element(),
-                row(target.label(), self.surfaces.get(target).name_zh().to_owned()),
-                material_choices.into_any_element(),
-            ],
-        );
-        let account = section(
-            "账号",
-            vec![
-                row(
-                    "网易云",
-                    if self.login_confirmed { "已登录" } else { "未登录" }.to_string(),
-                ),
-                div().flex().child(login).into_any_element(),
-            ],
-        );
-
-        let groups = if width >= 792.0 {
-            div().flex().items_start().gap(px(14.0))
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(14.0)).child(output).child(library).child(account))
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(14.0)).child(dsp_section).child(look))
-        } else {
-            div().flex().flex_col().gap(px(12.0)).child(output).child(dsp_section).child(library).child(look).child(account)
-        };
-        div()
-            .id("hub:settings:scroll")
-            .relative()
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.hub_settings_scroll)
-            .child(groups.pb(px(16.0)))
+                div().text_size(px(11.5)).text_color(rgb(palette.text)).child(message)))
             .into_any_element()
     }
 

@@ -78,15 +78,17 @@ impl StageFonts {
 
 const INSCRIPTION: &[&str] = &["ZCOOL XiaoWei", "站酷小薇体", "站酷小薇体 常规"];
 const BRUSH: &[&str] = &["Ma Shan Zheng"];
+const MARKER: &[&str] = &["LXGW Marker Gothic", "霞鹜漫黑", "霞鶩漫黑"];
 const SLEEVE: &[&str] = &["ZCOOL QingKe HuangYou", "站酷庆科黄油体"];
 
 fn families(system: &gpui::TextSystem) -> &'static [String] {
     static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
     FAMILIES.get_or_init(|| {
-        let fonts: [&'static [u8]; 3] = [
+        let fonts: [&'static [u8]; 4] = [
             include_bytes!("../../../resources/fonts/ZCOOLXiaoWei-Regular.ttf"),
             include_bytes!("../../../resources/fonts/MaShanZheng-Regular.ttf"),
             include_bytes!("../../../resources/fonts/ZCOOLQingKeHuangYou-Regular.ttf"),
+            include_bytes!("../../../resources/fonts/LXGWMarkerGothic-Regular.ttf"),
         ];
         if let Err(error) =
             system.add_fonts(fonts.into_iter().map(std::borrow::Cow::Borrowed).collect())
@@ -220,6 +222,7 @@ fn east_asian_face(
             LyricStyle::Monet => (BRUSH, FontWeight::NORMAL),
             LyricStyle::Album => (SLEEVE, FontWeight::NORMAL),
             LyricStyle::Mad => (SANS, FontWeight::BLACK),
+            LyricStyle::Coast => (MARKER, FontWeight::NORMAL),
             LyricStyle::Scatter => (FANGSONG, FontWeight::NORMAL),
             LyricStyle::Inversion if hero => (SANS, FontWeight::BOLD),
             LyricStyle::Inversion => (SANS, FontWeight::MEDIUM),
@@ -253,6 +256,7 @@ pub(super) fn typeface(
     let jp = if serif { JP_SERIF } else { JP_SANS };
     if latin && choice == LyricFont::Auto {
         preferred = match style {
+            LyricStyle::Coast => MARKER,
             LyricStyle::Roma => &[
                 "Trajan Pro",
                 "Palatino Linotype",
@@ -398,6 +402,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn coast_and_mad_keep_independent_typefaces() {
+        let mut fonts = StageFonts::default();
+        fonts.read_setting("lyric_font.coast", "kai");
+        fonts.read_setting("lyric_font.mad", "song");
+        assert_eq!(fonts.get(LyricStyle::Coast), LyricFont::Kai);
+        assert_eq!(fonts.get(LyricStyle::Mad), LyricFont::Song);
+        let mut encoded = String::new();
+        fonts.write_settings(&mut encoded);
+        assert!(encoded.contains("lyric_font.coast=kai"));
     }
 
     #[test]

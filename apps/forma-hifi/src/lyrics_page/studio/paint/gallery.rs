@@ -122,10 +122,11 @@ impl Canvas<'_> {
         let mut first = 0;
         for p in pieces {
             let [cx, cy] = p.place.area.center();
-            let em = p.place.font * frame.zoom;
             let skip = frame.shot.focus.unwrap_or(0).saturating_sub(first);
             first += p.letters().len();
             for g in p.letters().iter().skip(skip) {
+                let font = p.place.font * g.art.scale;
+                let em = font * frame.zoom;
                 let a = if moving { g.enter(self.clock) } else { 1. };
                 if a < 0.002 {
                     continue;
@@ -158,7 +159,7 @@ impl Canvas<'_> {
                         let depth = (em * 0.02).clamp(0.9, 4.);
                         self.impression(
                             g,
-                            p.place.font,
+                            font,
                             [x + depth, center[1] + depth],
                             0.,
                             scale,
@@ -168,7 +169,7 @@ impl Canvas<'_> {
                         );
                         self.impression(
                             g,
-                            p.place.font,
+                            font,
                             [x - depth * 0.47, center[1] - depth * 0.47],
                             0.,
                             scale,
@@ -196,18 +197,11 @@ impl Canvas<'_> {
                     }
                     LyricStyle::Monet if frame.garden.is_some() => {
                         let pale = frame.garden.unwrap().pale_ink;
-                        let grain =
-                            scatter(frame.shot.seed, g.start.to_bits().rotate_left(11) as u32)
-                                - 0.5;
-                        let progress = if moving { frame.shot.time } else { 0. };
-                        let lean = (0.72 * progress + 0.006 * x).sin();
-                        center[0] -= em * (0.105 * wait + 0.012 * lean);
-                        center[1] += em * (0.057 * wait + 0.041 * grain);
-                        let slope = p.place.angle;
-                        center[0] += frame.zoom * g.x * (slope.cos() - 1.);
-                        center[1] += frame.zoom * g.x * slope.sin();
-                        angle = slope + 0.042 * grain - 0.055 * wait;
-                        scale = [frame.zoom * (1. + 0.082 * grain - 0.053 * wait); 2];
+                        let pose = letter_motion::Pose::at(p, g, frame, self.display, self.clock);
+                        center = pose.center;
+                        angle = pose.angle;
+                        scale = pose.scale;
+                        self.wash(g, &pose, em, pale, alpha);
                         let (base, fresh, relief) = if pale {
                             (0xfff6da, 0xffedd2, 0x172039)
                         } else {
@@ -217,7 +211,7 @@ impl Canvas<'_> {
                         let depth = em * (0.016 + 0.043 * wait);
                         self.impression(
                             g,
-                            p.place.font,
+                            font,
                             [center[0] - 0.3 * depth, center[1] + depth],
                             angle,
                             scale,
@@ -227,21 +221,16 @@ impl Canvas<'_> {
                         );
                     }
                     LyricStyle::Monet => {
-                        let sign = frame.shot.side;
-                        center[0] += sign * wait * em * 0.24;
-                        center[1] += em
-                            * (0.078 * wait + 0.014 * (frame.shot.time * 1.65 + cx * 0.009).sin());
-                        let mark =
-                            scatter(frame.shot.seed, g.start.to_bits().rotate_left(16) as u32)
-                                - 0.5;
-                        angle = sign * wait * 0.075 + 0.050 * mark;
-                        center[1] += mark * em * 0.043;
-                        scale = [frame.zoom * (1. + 0.074 * mark); 2];
+                        let pose = letter_motion::Pose::at(p, g, frame, self.display, self.clock);
+                        center = pose.center;
+                        angle = pose.angle;
+                        scale = pose.scale;
+                        self.wash(g, &pose, em, false, alpha);
                         let bleed = em * (0.013 + 0.105 * wait);
                         for (dx, d, op) in [(-bleed, 0, 0.43), (bleed, 3, 0.53)] {
                             self.impression(
                                 g,
-                                p.place.font,
+                                font,
                                 [center[0] + dx, center[1] + bleed * 0.36],
                                 angle,
                                 scale,
@@ -252,7 +241,7 @@ impl Canvas<'_> {
                         }
                         self.impression(
                             g,
-                            p.place.font,
+                            font,
                             [center[0], center[1] + em * 0.017],
                             angle,
                             scale,
@@ -269,7 +258,7 @@ impl Canvas<'_> {
                             for (dx, i) in [(-split, 0), (split, 3)] {
                                 self.impression(
                                     g,
-                                    p.place.font,
+                                    font,
                                     [x + dx, center[1]],
                                     0.,
                                     scale,
@@ -283,7 +272,7 @@ impl Canvas<'_> {
                 }
                 self.impression(
                     g,
-                    p.place.font,
+                    font,
                     center,
                     angle,
                     scale,

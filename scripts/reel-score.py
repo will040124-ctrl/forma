@@ -1,4 +1,4 @@
-"""Three short original instrumental scores for the lyric stage.
+"""Original instrumental scores for the lyric stage.
 Run with an output directory. Requires NumPy and SciPy. No sample libraries.
 The cuts and rests are shared with resources/reels/*.ttml.
 """
@@ -360,6 +360,168 @@ def mad():
     save("Break", 12, 0.127, (4.478, 4.503))
 
 
-roma()
-sleeve()
-mad()
+def first_light(waltz=False):
+    """Same 96 two-second bars and lyrics, in 4/4 at 120 or 3/4 at 90 BPM."""
+    global mix
+    mix = np.zeros((192 * SR, 2))
+    hook = ["把边界", "撞成黎明", "再等一秒", "天就亮了"]
+    scenes = [
+        (16, "Verse", ["沿着最后一班电车", "去找天亮以前的海", "楼群还在梦里", "风翻过旧站牌", "我把车票折成小船", "让它先出发"]),
+        (40, "Pre-Chorus", ["听见远处的钟", "在胸口倒数"]),
+        (48, "Chorus", hook),
+        (72, "Verse", ["广告牌背后的光", "漏进无人的车厢", "玻璃倒映的城", "被一条线分开", "谁在隧道的另一端", "轻轻敲了两下"]),
+        (96, "Pre-Chorus", ["列车掠过海堤", "呼吸追上节拍"]),
+        (104, "Chorus", hook),
+        (120, "Bridge", ["风停了", "车门打开", "请留一点安静", "让旧的夜退潮", "我轻轻抬起手", "接住那一束光"]),
+        (152, "Chorus", hook),
+        (168, "Outro", ["第一班车驶过", "潮水擦亮了站台", "你的影子", "和我一样长", "天亮了"]),
+    ]
+    tt = ['<tt xmlns="http://www.w3.org/ns/ttml" xml:lang="zh-Hans"><body dur="192s">']
+    for start, part, lines in scenes:
+        tt.append(f'<div songPart="{part}">')
+        for i, text in enumerate(lines):
+            at = start + 4 * i
+            onset = [at + k * (6 // max(1, len(text)-1)) * .5 for k in range(len(text))]
+            if len(text) >= 8:
+                onset = [at + j * .25 for j in (0, 2, 3, 5, 6, 8, 10, 12)[:len(text)]]
+            onset.append(at + 3.85)
+            spans = ''.join(f'<span begin="{a}s" end="{b}s">{c}</span>'
+                            for a, b, c in zip(onset, onset[1:], text))
+            tt.append(f'<p begin="{at}s" end="{onset[-1]}s">{spans}</p>')
+        tt.append('</div>')
+    name = "FirstLightWaltz" if waltz else "FirstLight"
+    (OUT / (name + ".ttml")).write_text('\n'.join(tt + ['</body></tt>']), encoding="utf8")
+    # A minor, then F -> C -> G. Change register and instrumentation at each return.
+    chords = [(45, 60, 64, 71), (41, 57, 60, 67), (48, 55, 64, 71), (43, 59, 62, 69)]
+    tune = [(76, 79, 81, 84), (83, 81, 79, 76), (72, 76, 79, 83), (81, 79, 74, 76)]
+    for bar in range(96):
+        at = bar * 2
+        chorus = next((i+1 for i, start in enumerate([48,104,152]) if start <= at < start+16), 0)
+        quiet = at < 12 or 120 <= at < 144 or at >= 176
+        idx = bar % 4 if not chorus else ((at - [0,48,104,152][chorus]) // 2) % 4
+        root, *upper = chords[idx]
+        if at >= 184:
+            root, *upper = (48, 55, 64, 72)
+        if waltz:
+            # Same harmony and phrase boundaries. Leave air before each return.
+            if at in (46, 102, 150):
+                note(at, upper[-1]+12, .55, .14, "bell")
+                continue
+            if at >= 190:
+                break
+            for beat in range(3):
+                onset = at + beat * 2 / 3
+                gain = .50 if quiet else (1. if chorus else .79)
+                if beat == 0:
+                    note(onset, root-12, .92, .23*gain, "bass")
+                    drum(onset, "k", .26*gain)
+                else:
+                    for j, key in enumerate(upper):
+                        note(onset, key, .42, .078*gain, "wire", (j-1)*.43)
+                    drum(onset, "s", .088*gain)
+                if not quiet:
+                    drum(onset, "h", .026*gain, -.2)
+                key = tune[idx][beat] if chorus else upper[(bar//4+beat)%3]+12
+                note(onset, key, .67, .117*gain, "bell", .2)
+                if chorus:
+                    note(onset, key-12, .88, .115, "bow", -.21)
+            continue
+        if at in (46, 102, 150):
+            air(at, 1.76, .05)
+            for j in range(6):
+                drum(at+j*.25, "s", .03+.017*j)
+            continue
+        if at >= 190:
+            break
+        note(at, root-12, 1.98, .14 if quiet else .245, "bass")
+        for j, key in enumerate(upper):
+            note(at+j*.035, key, 2.23, .077 if quiet else .092, "bow", (j-1)*.58)
+        if not quiet:
+            for off in ([0,.75,1.,1.75] if chorus == 2 else [0, 1.]):
+                drum(at+off, "k", .32)
+            for off in [.5, 1.5]:
+                drum(at+off, "s", .104, -.12)
+            for j in range(8):
+                drum(at+j*.25, "o" if j==7 else "h", .025 if j%2 else .014, .34)
+            note(at+1.25,root,.43,.117,"bass")
+        if chorus:
+            for j,key in enumerate(tune[idx]):
+                onset=at+j*.5
+                note(onset,key,.59,.175,"wire")
+                note(onset+.375,key,.43,.055,"bell",.61)
+                if chorus==2:
+                    note(onset,key-12,.34,.126,"saw",-.32)
+                if chorus==3:
+                    note(onset,key-12,.86,.17,"bow",-.2)
+                    note(onset,key+12,.62,.046,"bell",.4)
+        else:
+            for j in range(2 if quiet else 6):
+                key=upper[(j+bar//4)%3]
+                note(at + j*(.75 if quiet else .3125), key+12, 1.3 if quiet else .48,
+                     .109, "bell" if quiet or j%2 else "wire", -.38 if j%2 else .38)
+    save(name, 192, .141, (149.8, 150.02))
+
+
+def element_studies():
+    """A hard, regular pulse with a repeated hook and a free-time instrumental."""
+    global mix
+    mix = np.zeros((40 * SR, 2))
+    for bar in range(24):
+        at = 1.6 * bar
+        root = [38, 34, 41, 36][bar % 4]
+        if bar in (7, 19):
+            air(at, 1.4, .05)
+            continue
+        for i in range(4):
+            t = at + i * .4
+            drum(t, "k", .4)
+            if i % 2:
+                drum(t, "s", .145)
+            drum(t + .2, "o" if i == 3 else "h", .029, (-1)**i * .36)
+            note(t, root - 12, .31, .31, "bass")
+            if bar >= 4:
+                key = root + [24, 31, 36, 38][(i + bar) % 4]
+                note(t + .15, key, .23, .13, "wire", -.45 if i % 2 else .45)
+        if 8 <= bar < 12 or bar >= 20:
+            for i, n in enumerate((74, 72, 69, 65)):
+                note(at + i * .4, n + (5 if bar % 2 else 0), .36, .118, "saw")
+                note(at + i * .4 + .2, n + 12, .17, .06, "wire", -.35)
+    note(38.4, 38, 1.5, .3, "bass")
+    note(38.4, 74, 1.4, .18)
+    save("FaultLine", 40, .12)
+    lines = [
+        ("Verse", 3.2, "倒数最后一秒"), ("Verse", 6.4, "穿过城市的背面"),
+        ("Pre-Chorus", 9.6, "把风声调大"),
+        ("Chorus", 12.8, "沿着裂缝"), ("Chorus", 16, "冲出黑夜"),
+        ("Verse", 19.2, "玻璃映着闪电"), ("Verse", 22.4, "列车驶过零点"),
+        ("Bridge", 25.6, "一瞬间"), ("Chorus", 32, "沿着裂缝"), ("Chorus", 35.2, "冲出黑夜"),
+    ]
+    doc = ['<tt xmlns="http://www.w3.org/ns/ttml" xml:lang="zh-Hans"><body dur="40s">']
+    for part, at, text in lines:
+        stamps = [at + .4 * round(i * 6 / (len(text)-1)) for i in range(len(text))] + [at + 3.]
+        spans = ''.join(f'<span begin="{stamps[i]:.2f}s" end="{stamps[i+1]:.2f}s">{c}</span>'
+                        for i, c in enumerate(text))
+        doc.append(f'<div songPart="{part}"><p begin="{at}s" end="{at+3:.2f}s">{spans}</p></div>')
+    (OUT / "FaultLine.ttml").write_text('\n'.join(doc + ['</body></tt>']), encoding="utf8")
+
+    chords = [(43, 55, 62, 69), (40, 59, 66, 71), (36, 55, 64, 74),
+              (38, 54, 62, 69), (43, 55, 62, 71)]
+    for j, (at, chord) in enumerate(zip((0, 6.83, 14.46, 21.65, 29.39), chords)):
+        air(at, 9.5, .008)
+        for i, key in enumerate(chord):
+            note(at + .34 * i, key, 9.42, .143, "bow", (i - 1.5) * .43)
+        note(at + 2.14 + .25*j, chord[-1]+12, 3.6, .073, "bell", .37)
+    save("Drift", 40, .35)
+
+
+if __name__ == "__main__":
+    if "--elements" in sys.argv[2:]:
+        element_studies()
+    elif "--waltz" in sys.argv[2:]:
+        first_light(waltz=True)
+    elif "--full" in sys.argv[2:]:
+        first_light()
+    else:
+        roma()
+        sleeve()
+        mad()

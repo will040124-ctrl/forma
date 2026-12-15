@@ -8,6 +8,9 @@ cbuffer Film : register(b2) {
     float4 motion;
     float4 words;
     float4 inks[4];
+    // Signed shutter, destination plate (-1 for shorts), onset, stillness.
+    float4 edit;
+    float4 syllable; // centre xy, em in viewport heights (negative for MAD rings), note envelope
 };
 
 #define TIME camera.y

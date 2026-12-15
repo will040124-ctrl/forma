@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+mad-studies = []
+
 [dependencies]
 forma-material = { path = "../forma-material" }
 bytemuck = { version = "1", features = ["derive"] }

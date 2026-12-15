@@ -308,6 +308,8 @@ pub struct SurfaceMaterialConfig {
     pub material: SurfaceMaterial,
     /// Multiplies base body translucency (`0.4..=1.6`, default `1.0`).
     pub opacity_scale: f32,
+    /// Fixed coverage for unbacked floating windows, independent of the family.
+    pub body_opacity: Option<f32>,
     /// Multiplies subsurface bloom / chromatic dispersion / iridescence (`0.0..=2.0`, default `1.0`).
     pub optics_intensity: f32,
     /// Optional flute density override for `FlutedRibbed` (`8..=48`).
@@ -329,6 +331,7 @@ impl SurfaceMaterialConfig {
         Self {
             material,
             opacity_scale: 1.0,
+            body_opacity: None,
             optics_intensity: 1.0,
             flute_count_override: None,
             bloom_override: None,
@@ -338,6 +341,11 @@ impl SurfaceMaterialConfig {
 
     pub const fn with_opacity_scale(mut self, scale: f32) -> Self {
         self.opacity_scale = scale;
+        self
+    }
+
+    pub const fn with_body_opacity(mut self, alpha: f32) -> Self {
+        self.body_opacity = Some(alpha);
         self
     }
 
@@ -368,7 +376,7 @@ impl SurfaceMaterialConfig {
         }
         let op = self.opacity_scale.clamp(0.35, 1.65);
         let opt = self.optics_intensity.clamp(0.0, 2.0);
-        t.body_alpha = (t.body_alpha * op).clamp(0.08, 0.98);
+        t.body_alpha = self.body_opacity.unwrap_or(t.body_alpha * op).clamp(0.08, 0.98);
         t.backdrop_tint_alpha = (t.backdrop_tint_alpha * op).clamp(0.06, 0.96);
         t.bloom_strength = (t.bloom_strength * opt).clamp(0.0, 0.85);
         t.dispersion = (t.dispersion * opt).clamp(0.0, 1.5);

@@ -742,12 +742,35 @@ impl NebbiaScene {
                 rng.range(0.068, 0.088)
             };
 
+            // Keep a cursive Latin word joined. Give the brush more room on
+            // a sustained ideograph and lift it lightly over small particles.
+            let timings = build_char_timings(line, &chars);
+            let mut pressure = vec![1.0_f32; chars.len()];
+            for row in &chunks {
+                let mut peak = None;
+                let mut best = 0.;
+                for i in row.clone() {
+                    let c = chars[i];
+                    if "的了和着与のはにをへが".contains(c) {
+                        pressure[i] = 0.83;
+                    } else if matches!(c, '一'..='鿿' | 'ァ'..='ヺ') {
+                        let score = timings[i].1 + if "海风光雨雪花明梦夜空".contains(c) { 0.23 } else { 0. };
+                        if score > best {
+                            best = score;
+                            peak = Some(i);
+                        }
+                    }
+                }
+                if let Some(i) = peak {
+                    pressure[i] = if line.is_chorus { 1.22 } else { 1.15 };
+                }
+            }
             // Measure row widths in normalized x units (vh / aspect).
             let mut max_row_w = 0.0_f32;
             let row_em_widths: Vec<f32> = chunks
                 .iter()
                 .map(|row| {
-                    let w: f32 = chars[row.clone()].iter().copied().map(char_advance_em).sum();
+                    let w: f32 = row.clone().map(|i| char_advance_em(chars[i]) * pressure[i]).sum();
                     max_row_w = max_row_w.max(w);
                     w
                 })
@@ -807,7 +830,6 @@ impl NebbiaScene {
             let mut max_x = 0.0_f32;
             let mut max_y = 0.0_f32;
 
-            let timings = build_char_timings(line, &chars);
             for (ri, (row, &row_em)) in chunks.iter().zip(&row_em_widths).enumerate()
             {
                 let row_vh = size_vh * if ri == 0 { 1.0 } else { 0.88 };
@@ -822,14 +844,15 @@ impl NebbiaScene {
                     + (ri as f32 - (chunks.len() as f32 - 1.0) * 0.5) * (size_vh * 1.44);
                 let mut cursor_x = start_x;
                 for (ci, (&ch, &(cs, cd))) in chars[row.clone()].iter().zip(&timings[row.clone()]).enumerate() {
-                    let adv = char_advance_em(ch) * row_vh / aspect;
+                    let strength = pressure[row.start + ci];
+                    let adv = char_advance_em(ch) * row_vh * strength / aspect;
                     if ch.is_whitespace() {
                         cursor_x += adv;
                         continue;
                     }
-                    let char_scale = row_vh * rng.range(0.94, 1.08);
+                    let char_scale = row_vh * strength * rng.range(0.94, 1.08);
                     let nx = cursor_x + adv * 0.5;
-                    let ny = row_y + (nx - best_cx) * line_tilt + rng.range(-0.008, 0.008);
+                    let ny = row_y - row_vh * (strength - 1.) * 0.28 + (nx - best_cx) * line_tilt + rng.range(-0.008, 0.008);
                     let rot = line_tilt + rng.range(-0.075, 0.075);
                     let seed = rng.next_f32();
                     let drip = if rng.next_f32() < 0.15 {
@@ -1343,6 +1366,7 @@ mod tests {
                 ],
                 background: Vec::new(),
                 is_chorus: true,
+                ..Default::default()
             }],
         };
         let mut painter = NebbiaPainter::default();

@@ -124,6 +124,7 @@ impl GpuContext {
     }
 }
 
+pub mod atlas;
 pub mod oil_stage;
 pub mod reels;
 

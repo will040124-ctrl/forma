@@ -5,13 +5,28 @@ use super::{
     director::{Block, Frame},
 };
 use crate::lyric_backdrop::pigment::mix;
+mod mad;
+#[cfg(feature = "mad-studies")]
+mod studies;
+
+// Coast and MAD share the beat analysis but not the visual score.
+pub(super) fn cache_slot(style: LyricStyle) -> usize {
+    match style {
+        LyricStyle::Roma => 0,
+        LyricStyle::Album => 1,
+        LyricStyle::Mad => 2,
+        LyricStyle::Coast => 3,
+        _ => unreachable!("not a film style"),
+    }
+}
 #[cfg(windows)]
 pub(super) mod native;
+mod roma;
 
 pub(super) fn enabled(style: LyricStyle) -> bool {
     matches!(
         style,
-        LyricStyle::Roma | LyricStyle::Album | LyricStyle::Mad
+        LyricStyle::Roma | LyricStyle::Album | LyricStyle::Mad | LyricStyle::Coast
     )
 }
 
@@ -97,9 +112,89 @@ pub(super) fn layout(
     widths: &[f32],
     focus: usize,
     motif: usize,
+    plate: Option<u8>,
 ) -> Vec<Placement> {
-    let mad = style == LyricStyle::Mad;
+    let mad = style.uses_rhythm();
+    let carriage = style == LyricStyle::Coast && plate == Some(mad::FRACTURE);
+    let axial = style == LyricStyle::Roma && matches!(plate, Some(roma::DOME | roma::SUN));
+    // A split poster reads along one diagonal, with unequal halves. Keep
+    // their horizontal extents disjoint even at the largest font ratio.
+    if style == LyricStyle::Mad
+        && plate == Some(mad::FRACTURE)
+        && widths.len() == 2
+        && widths.iter().sum::<f32>() < 9.
+        && zone.w > zone.h * 0.96
+    {
+        let scale = if focus == 0 { [1., 0.74] } else { [0.72, 1.] };
+        let advance = [(widths[0] + 0.14) * scale[0], (widths[1] + 0.14) * scale[1]];
+        let total = advance[0] + advance[1] + 0.063;
+        let em = (zone.w / total).min(zone.h / 3.1).min(236.);
+        let rising = motif % 2 == 0;
+        return (0..2)
+            .map(|i| {
+                let sign = if (i == 0) == rising { 1. } else { -1. };
+                let tilt = if rising { -0.206 } else { 0.142 };
+                let height = 1.91 * scale[i] + (advance[i] - scale[i]).max(0.) * 0.21;
+                Placement {
+                    area: Rect {
+                        x: zone.x
+                            + if i == 0 {
+                                0.
+                            } else {
+                                (advance[0] + 0.063) * em
+                            },
+                        y: zone.y + (1.55 + sign * 0.37 - height * 0.5) * em,
+                        w: advance[i] * em,
+                        h: height * em,
+                    },
+                    font: scale[i] * em,
+                    angle: tilt,
+                }
+            })
+            .collect();
+    }
+    if carriage
+        || ((axial
+            || (style == LyricStyle::Mad && plate == Some(mad::DAYLIGHT))
+            || (mad && plate == Some(mad::HORIZON)))
+            && widths.iter().sum::<f32>() < 8.5)
+    {
+        // The carriage and the opening horizon each have one unbroken baseline.
+        let length = widths.iter().sum::<f32>() + widths.len() as f32 * 0.12;
+        let height = match style {
+            LyricStyle::Mad if plate == Some(mad::DAYLIGHT) => 1.57,
+            LyricStyle::Mad | LyricStyle::Coast => 1.34,
+            _ => 1.1,
+        };
+        let font = (zone.w / length).min(zone.h / height).min(214.);
+        let mut x = zone.x;
+        return widths
+            .iter()
+            .map(|units| {
+                let w = (units + 0.08) * font;
+                let area = Rect {
+                    x,
+                    y: zone.y,
+                    w,
+                    h: font * height,
+                };
+                x += w + font * 0.04;
+                Placement {
+                    area,
+                    font,
+                    angle: 0.,
+                }
+            })
+            .collect();
+    }
     let single = widths.len() == 1;
+    // Long captions may already consume two rows below the lyrics. Trade
+    // the steep baseline and the hierarchy of a poster for legible type.
+    let verse = widths.len() >= 3
+        && matches!(
+            style,
+            LyricStyle::Mad | LyricStyle::Coast | LyricStyle::Album
+        );
     let mut max_w = 1f32;
     let mut y = 0.;
     let mut result = Vec::with_capacity(widths.len());
@@ -107,6 +202,8 @@ pub(super) fn layout(
         let hero = i == focus || single;
         let scale = if hero {
             1.
+        } else if verse {
+            0.91
         } else if mad {
             0.59
         } else if style == LyricStyle::Album {
@@ -115,6 +212,16 @@ pub(super) fn layout(
             0.75
         };
         let slope = match style {
+            LyricStyle::Mad | LyricStyle::Album if verse => {
+                if motif % 2 == 0 {
+                    0.029
+                } else {
+                    -0.039
+                }
+            }
+            LyricStyle::Roma if plate == Some(roma::STAIRS) && widths.len() <= 2 => 0.135,
+            LyricStyle::Mad if matches!(plate, Some(mad::HORIZON | mad::DAYLIGHT)) => 0.,
+            LyricStyle::Mad if plate == Some(mad::FRACTURE) => -0.213,
             LyricStyle::Mad => {
                 [-0.168, -0.087, 0.084, -0.196, -0.032, 0.123, -0.14, -0.062][motif % 8]
             }
@@ -122,10 +229,20 @@ pub(super) fn layout(
             _ => 0.,
         } as f32;
         let w = (*units + 0.08) * scale;
-        let h = scale * 1.10 + (w - 0.75 * scale).max(0.) * slope.sin().abs();
+        let line_height = match style {
+            _ if verse => 1.35,
+            LyricStyle::Mad if plate == Some(mad::FRACTURE) => 1.92,
+            LyricStyle::Mad if plate == Some(mad::REST) => 1.34,
+            LyricStyle::Mad => 1.65,
+            LyricStyle::Coast | LyricStyle::Album => 1.34,
+            _ => 1.23,
+        };
+        let h = scale * line_height + (w - 0.75 * scale).max(0.) * slope.sin().abs();
         let pad = if mad { 0.075 } else { 0.128 };
-        let x = if single {
+        let x = if single || axial {
             0.
+        } else if style == LyricStyle::Roma && plate == Some(roma::STAIRS) {
+            (widths.len() - i - 1) as f32 * 0.45
         } else if i % 2 == 1 {
             if mad { 0.64 } else { 0.49 }
         } else {
@@ -142,6 +259,9 @@ pub(super) fn layout(
     let factor = (zone.w / max_w).min(zone.h / y.max(1.)).min(214.);
     for place in &mut result {
         let r = &mut place.area;
+        if axial {
+            r.x = (max_w - r.w) * 0.5;
+        }
         r.x = zone.x + r.x * factor;
         r.y = zone.y + r.y * factor;
         r.w *= factor;
@@ -169,7 +289,12 @@ struct Mark {
 #[derive(Default)]
 pub(super) struct Sequence {
     marks: Vec<Mark>,
+    journey: Option<roma::Journey>,
+    #[cfg(feature = "mad-studies")]
+    study: Option<studies::Story>,
     mad: Vec<(f64, u8)>,
+    mad_end: Option<f64>,
+    music: Option<crate::music_map::SyncMap>,
 }
 
 fn vocal(l: &LoadedLine) -> bool {
@@ -177,28 +302,53 @@ fn vocal(l: &LoadedLine) -> bool {
 }
 
 impl Sequence {
+    #[cfg(test)]
     pub(super) fn compile(lines: &[LoadedLine], style: LyricStyle, seed: u64) -> Self {
+        Self::with_music(lines, style, seed, None)
+    }
+
+    pub(super) fn with_music(
+        lines: &[LoadedLine],
+        style: LyricStyle,
+        seed: u64,
+        music: Option<&crate::music_map::SyncMap>,
+    ) -> Self {
         let mut s = Self::default();
         let end = lines.last().map_or(0., |l| l.start.max(l.end));
-        if style == LyricStyle::Mad {
-            let short = end <= 16.;
+        if style == LyricStyle::Roma && end > roma::SHORT {
+            s.journey = Some(roma::Journey::compile(lines, end, music));
+            s.music = music.cloned();
+            return s;
+        }
+        if style.uses_rhythm() {
+            if end > 16. {
+                s.music = music.cloned();
+                s.mad = mad::compile(lines, seed, music);
+                #[cfg(test)]
+                if music.is_some() && std::env::var_os("FORMA_PV_AUDIO").is_some() {
+                    println!("MAD cuts {:?}", s.mad);
+                }
+                s.mad_end = Some(end);
+                #[cfg(feature = "mad-studies")]
+                if style == LyricStyle::Mad
+                    && let Some(music) = music
+                {
+                    s.study = studies::Story::edit(lines, seed, music, end);
+                }
+                return s;
+            }
             let mut n = 0;
             let mut last = usize::MAX;
             let mut at = -2.;
-            for (i, l) in lines.iter().enumerate() {
+            for l in lines {
                 // Even a rapid duet must not alternate light/dark at syllable rate.
                 if l.start - at < 0.92 {
                     continue;
                 }
-                let key = seed.rotate_left((i * 13) as u32);
                 let mut take = if !vocal(l) {
                     4
-                } else if short {
-                    [0, 1, 3, 4, 2, 5, 1, 3][n % 8]
-                } else if l.is_chorus {
-                    [0, 2, 5][key as usize % 3]
                 } else {
-                    [1, 3, 0, 5, 2][key as usize % 5]
+                    [0, 1, 3, 4, 2, 5, 1, 3][n % 8]
                 };
                 if last == take {
                     take = (take + 2) % 6
@@ -319,18 +469,82 @@ impl Sequence {
             )
         }
     }
+    pub(super) fn final_phrase(style: LyricStyle, plate: Option<u8>) -> bool {
+        if style == LyricStyle::Roma {
+            plate == Some(roma::DOME)
+        } else {
+            plate == Some(mad::DAYLIGHT)
+        }
+    }
+
+    pub(super) fn roma_face(plate: Option<u8>, font: super::LyricFont) -> super::LyricFont {
+        use super::LyricFont::*;
+        match (font, plate) {
+            (Auto, Some(roma::STAIRS | roma::DOME)) => Song,
+            (Auto, Some(roma::HILLS)) => Kai,
+            _ => font,
+        }
+    }
+
+    pub(super) fn auto_song_face(plate: Option<u8>) -> bool {
+        matches!(plate, Some(mad::HORIZON | mad::DAYLIGHT))
+    }
+
+    pub(super) fn coastal_plate(plate: Option<u8>) -> Option<u8> {
+        match plate {
+            Some(0 | mad::FRACTURE) => Some(mad::FRACTURE),
+            Some(mad::DAYLIGHT) => plate,
+            _ => Some(mad::HORIZON),
+        }
+    }
+
+    pub(super) fn plate(&self, time: f64) -> Option<u8> {
+        #[cfg(feature = "mad-studies")]
+        if let Some(story) = &self.study {
+            return Some(story.plate(time));
+        }
+        if let Some(journey) = &self.journey {
+            return Some(journey.kind(time));
+        }
+        let i = self
+            .mad
+            .partition_point(|(at, _)| *at <= time)
+            .saturating_sub(1);
+        self.mad.get(i).map(|&(_, k)| k)
+    }
+
     fn cue(&self, style: LyricStyle, seed: u64, time: f64, reduced: bool) -> Take {
+        if let Some(journey) = &self.journey {
+            return journey.cue(time, self.music.as_ref().map(|s| s.motion(time)), reduced);
+        }
         let now = if reduced { 0. } else { time.max(0.) };
+        #[cfg(feature = "mad-studies")]
+        if let Some(story) = &self.study {
+            return story.sample(now, reduced, self.music.as_ref());
+        }
         let mut take = Take {
             clock: now as f32,
+            song_phase: (now / 12.).min(1.) as f32,
             ..Default::default()
         };
-        if style == LyricStyle::Mad {
+        if style.uses_rhythm() {
             let i = self
                 .mad
                 .partition_point(|(at, _)| *at <= now)
                 .saturating_sub(1);
             let (at, shot) = self.mad.get(i).copied().unwrap_or((0., 0));
+            if let Some(end) = self.mad_end {
+                let next = self.mad.get(i + 1).copied();
+                let rhythm = self.music.as_ref().map(|m| m.motion(time));
+                let mut take = Take::long_mad(now, (at, shot), next, end, reduced, rhythm);
+                if let Some(sync) = &self.music
+                    && !reduced
+                {
+                    take.song_phase =
+                        ((time + sync.offset) / sync.map.duration()).clamp(0., 1.) as f32;
+                }
+                return take;
+            }
             let next = self.mad.get(i + 1).map_or(at + 2.4, |e| e.0);
             let span = next - at;
             let local = now - at;
@@ -378,6 +592,17 @@ impl Sequence {
         let anchor = self.cue(style, shot.seed, page.start, reduced);
         shot.focus = None;
         shot.bridge = None;
+        #[cfg(feature = "mad-studies")]
+        if take.study.is_some() && !reduced {
+            let start = if take.destination == 5 {
+                0.715
+            } else if take.shutter < 0. {
+                0.805
+            } else {
+                0.56
+            };
+            shot.vocal *= 1. - smooth(start, 0.985, take.shutter.abs() as f64);
+        }
         if !reduced {
             let sung = page.pieces.last().map_or(page.end, |p| p.end);
             let last = page
@@ -385,18 +610,10 @@ impl Sequence {
                 .last()
                 .and_then(|p| p.letters.last())
                 .map_or(page.start, |g| g.start);
-            let tail = page.end.min(
-                sung + if style == LyricStyle::Mad {
-                    0.355
-                } else {
-                    0.185
-                },
-            );
-            let release: f64 = if style == LyricStyle::Mad {
-                0.101
-            } else {
-                0.243
-            };
+            let tail = page
+                .end
+                .min(sung + if style.uses_rhythm() { 0.355 } else { 0.185 });
+            let release: f64 = if style.uses_rhythm() { 0.101 } else { 0.243 };
             shot.vocal *= 1.
                 - smooth(
                     tail - release.min((tail - last).max(0.02) * 0.41),
@@ -428,6 +645,21 @@ impl Sequence {
             }
             let narrow = w < 1.23 * body;
             let mut layout = anchor.composition(style, count);
+            #[cfg(feature = "mad-studies")]
+            if take.study.is_some() {
+                layout = take.composition(style, count);
+            }
+            if style == LyricStyle::Coast {
+                // Keep the type in the open sky, opposite the crossing mast.
+                layout = match anchor.kind {
+                    1 | 5 => [0.685, 0.339, 0.438, 0.285],
+                    2 => [0.392, 0.397, 0.49, 0.224],
+                    4 => [0.405, 0.341, 0.47, 0.298],
+                    mad::FRACTURE => [0.357, 0.348, 0.489, 0.52],
+                    mad::DAYLIGHT => [0.29, 0.366, 0.412, 0.438],
+                    _ => [0.299, 0.344, 0.429, 0.298],
+                };
+            }
             if anchor.flip {
                 layout[0] = 1. - layout[0];
             }
@@ -443,7 +675,29 @@ impl Sequence {
                 layout[2] = 0.81;
                 layout[3] = layout[3].min(0.65);
             }
-            let motion = if !reduced && style == LyricStyle::Mad {
+            let ride = style == LyricStyle::Coast
+                && !reduced
+                && matches!(take.kind, 0 | mad::FRACTURE)
+                && page.end > page.start;
+            if ride {
+                // The shader uses the same projected centre as the letters and hit targets.
+                // A negative scale tells it to leave open track ahead of the first carriage.
+                let lead = f64::from(take.time) <= time - page.start + 0.001;
+                let scale = body / h;
+                take.carriage = if lead { -scale } else { scale };
+                layout = [
+                    carriage_center(page.start, page.end, time, lead),
+                    0.642,
+                    0.624,
+                    0.177,
+                ];
+            }
+            let motion = if !reduced && self.journey.is_some() {
+                // Let the inscription travel with the slow push into the stone.
+                let drift = smooth(page.start, page.end, time);
+                layout[1] -= 0.018 * drift;
+                0.974 + 0.026 * drift
+            } else if !reduced && style == LyricStyle::Mad && anchor.kind < 6 {
                 1. - 0.039 * (1. - smooth(page.start, page.end, time))
             } else {
                 1.
@@ -454,7 +708,11 @@ impl Sequence {
                 * motion;
             let half = bounds.w * frame.zoom * 0.5;
             let height = bounds.h * frame.zoom * 0.5;
-            let cx = (w * layout[0]).clamp(half + 0.042 * w, 0.958 * w - half);
+            let cx = if ride {
+                w * layout[0]
+            } else {
+                (w * layout[0]).clamp(half + 0.042 * w, 0.958 * w - half)
+            };
             let cy = top + (body * layout[1]).clamp(height, body - height);
             frame.left = cx - (bounds.x + bounds.w * 0.5) * frame.zoom;
             frame.water = cy - (bounds.y + bounds.h * 0.5) * frame.zoom;
@@ -471,31 +729,170 @@ impl Sequence {
                 half / w,
                 height / h,
             ];
+            if self.journey.is_some() {
+                // A beat can anticipate the next lyric by up to 230 ms.
+                // Keep this line's ink and caption contrast through its tail.
+                take.inscription_light = Some(anchor.sunlit());
+                take.glint = if reduced {
+                    [x, cy / h]
+                } else {
+                    roma::glint(page, time, &frame, w, h)
+                };
+            }
         }
         frame.take = Some(take);
+        #[cfg(feature = "mad-studies")]
+        if take.study.is_some() && take.destination == 5 && take.shutter > 0. {
+            // Same homothety as the outgoing sky. Hit tests share this camera.
+            let zoom = 2f32.powf(-5.6 * take.shutter);
+            frame.zoom *= zoom;
+            frame.left = (frame.left - w * 0.5) * zoom + w * 0.5;
+            frame.water = (frame.water - h * 0.5) * zoom + h * 0.5;
+        }
         frame
     }
+}
+
+// Each coach is 1.18 screens wide. The camera catches up with the car,
+// tracks it briefly, then falls back to the following car at the next line.
+fn carriage_center(start: f64, end: f64, now: f64, lead: bool) -> f32 {
+    let span = (end - start).max(0.001);
+    let t = (now - start).clamp(0., span);
+    let entry = (1. - t / (span * 0.35).min(0.88)).max(0.).powi(3);
+    let exit = (1. - (span - t) / (span * 0.25).min(0.58)).max(0.).powi(2);
+    (0.54 - 0.08 * t / span + (if lead { 1.05 } else { 0.55 }) * entry - 0.55 * exit) as f32
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Take {
     pub time: f32,
     pub clock: f32,
+    pub song_phase: f32,
+    pub carriage: f32,
     pub kind: u8,
     pub phase: f32,
     pub flip: bool,
     pub hit: f32,
     pub words: [f32; 4],
+    pub glint: [f32; 2],
+    pub syllable: [f32; 4],
+    #[cfg(feature = "mad-studies")]
+    pub study: Option<u8>,
+    #[cfg(feature = "mad-studies")]
+    pub study_next: f32,
+    #[cfg(feature = "mad-studies")]
+    pub study_bias: f32,
+    pub inscription_light: Option<bool>,
     pub legibility: f32,
     pub caption: f32,
+    pub shutter: f32,
+    pub destination: u8,
+    pub mapped: bool,
+    pub long_form: bool,
+    pub rhythm: crate::music_map::Motion,
 }
 impl Take {
-    pub(super) fn instrumental(style: LyricStyle, seed: u64, time: f64, reduced: bool) -> Self {
-        Sequence::default().cue(style, seed, time, reduced)
+    // Both sides of a transition evaluate the same destination geometry.
+    // Signed coverage is positive before the cut, negative after it.
+    fn long_mad(
+        now: f64,
+        (at, kind): (f64, u8),
+        next: Option<(f64, u8)>,
+        end: f64,
+        reduced: bool,
+        rhythm: Option<crate::music_map::Motion>,
+    ) -> Self {
+        let span = (next.map_or(end, |m| m.0) - at).max(0.01);
+        let elapsed = (now - at).max(0.);
+        let mut take = Self {
+            clock: now as f32,
+            song_phase: (now / end.max(0.01)).min(1.) as f32,
+            kind,
+            time: elapsed as f32,
+            phase: (elapsed / span).min(1.) as f32,
+            long_form: true,
+            ..Default::default()
+        };
+        if !reduced {
+            if let Some(motion) = rhythm {
+                take.mapped = true;
+                take.rhythm = motion;
+            }
+            let opening = if kind >= mad::HORIZON { 0.46 } else { 0.32 };
+            if at > 0. && elapsed < opening {
+                take.shutter = smooth(0., opening, elapsed) - 1.;
+                take.destination = kind;
+            } else if let Some((_, target)) = next {
+                let closing = if target >= mad::HORIZON { 0.42 } else { 0.28 };
+                take.shutter = smooth(span - closing, span, elapsed);
+                take.destination = target;
+            }
+        }
+        take
+    }
+
+    pub(super) fn instrumental(
+        style: LyricStyle,
+        seed: u64,
+        time: f64,
+        reduced: bool,
+        duration: f64,
+        music: Option<&crate::music_map::MusicMap>,
+    ) -> Self {
+        if style == LyricStyle::Roma {
+            let duration = music.map_or(duration, |m| m.duration());
+            if duration > roma::SHORT {
+                return roma::Journey::instrumental(time, duration, music, reduced);
+            }
+        }
+        if style.uses_rhythm()
+            && !reduced
+            && let Some(map) = music
+        {
+            let now = time.max(0.);
+            let (i, current, next) = map.phrases_at(now);
+            let shot = |index: usize, p: crate::music_map::Phrase| {
+                let kind = if p.energy < 38 {
+                    mad::REST
+                } else if !p.pulsed {
+                    mad::HORIZON
+                } else if p.energy < 100 {
+                    [mad::REST, mad::HORIZON, 3][index % 3]
+                } else if p.energy >= 185 {
+                    [mad::FRACTURE, 2, 5, 1][index % 4]
+                } else {
+                    [0, 1, 3, 2, 5][(index + (seed % 5) as usize) % 5]
+                };
+                (p.at, kind)
+            };
+            return Self::long_mad(
+                now,
+                shot(i, current),
+                next.map(|p| shot(i + 1, p)),
+                map.duration(),
+                false,
+                Some(map.sample(now)),
+            );
+        }
+        let mut take = Sequence::default().cue(style, seed, time, reduced);
+        if style == LyricStyle::Coast && !reduced && duration > 0. {
+            take.song_phase = (time / duration).clamp(0., 1.) as f32;
+        }
+        take
     }
     fn composition(self, style: LyricStyle, count: usize) -> [f32; 4] {
+        #[cfg(feature = "mad-studies")]
+        if let Some(scene) = self.study {
+            let mut place = studies::composition(scene, self.phase, count);
+            place[0] += 0.049 * self.study_bias;
+            place[1] += 0.093 * self.study_bias;
+            place[2] *= 1. + 0.087 * self.study_bias;
+            place[3] *= 1. + 0.072 * self.study_bias;
+            return place;
+        }
         let tiny = count <= 2;
         match style {
+            LyricStyle::Roma if self.long_form => roma::composition(self.kind, tiny),
             LyricStyle::Roma => match self.kind {
                 0 => [0.249, 0.481, 0.348, 0.42],
                 1 => [0.741, 0.337, 0.325, 0.466],
@@ -512,12 +909,15 @@ impl Take {
                 _ => [0.226, 0.452, 0.342, 0.476],
             },
             _ => match self.kind {
-                0 => [0.322, 0.478, 0.518, 0.687],
-                1 => [0.643, 0.507, 0.576, 0.708],
-                2 => [0.50, 0.49, 0.572, if tiny { 0.613 } else { 0.661 }],
-                3 => [0.277, 0.519, 0.446, 0.672],
+                mad::HORIZON => [0.278, 0.401, 0.419, 0.31],
+                mad::FRACTURE => [0.5, 0.476, 0.842, 0.888],
+                mad::DAYLIGHT => [0.544, 0.428, 0.653, 0.57],
+                0 => [0.344, 0.478, 0.604, 0.798],
+                1 => [0.603, 0.507, 0.674, 0.82],
+                2 => [0.50, 0.49, 0.693, if tiny { 0.673 } else { 0.786 }],
+                3 => [0.30, 0.519, 0.503, 0.742],
                 4 => [0.493, 0.473, 0.392, 0.302],
-                _ => [0.664, 0.492, 0.547, 0.721],
+                _ => [0.639, 0.492, 0.626, 0.837],
             },
         }
     }
@@ -525,9 +925,12 @@ impl Take {
         lighter(self.backdrop(style, p))
     }
     pub fn backdrop(self, style: LyricStyle, p: Pigments) -> u32 {
+        if style == LyricStyle::Coast {
+            return 0x133059;
+        }
         match style {
             LyricStyle::Roma => {
-                if matches!(self.kind, 1 | 3 | 5) {
+                if self.sunlit() {
                     0xedc196
                 } else {
                     0x24150f
@@ -540,11 +943,18 @@ impl Take {
                 _ => p.ink,
             },
             _ => match self.kind {
-                0 | 5 => p.paper,
+                0 | 5 | mad::DAYLIGHT => p.paper,
                 3 => p.field,
                 _ => p.ink,
             },
         }
+    }
+
+    pub(in crate::lyrics_page::studio) fn sunlit(self) -> bool {
+        self.inscription_light.unwrap_or(
+            matches!(self.kind, roma::STAIRS | roma::DOME | roma::HILLS)
+                || (self.long_form && self.kind == roma::SUN),
+        )
     }
 }
 
@@ -613,6 +1023,133 @@ mod tests {
             assert_eq!(at.kind, k);
             assert!((at.time - t as f32).abs() < 0.00001);
         }
+    }
+
+    #[test]
+    fn three_returns_are_sections_and_seek_in_both_directions() {
+        let mut lines: Vec<_> = (0..48)
+            .map(|i| {
+                let mut line = lyric(i as f64 * 4.);
+                line.end = line.start + 3.75;
+                line.song_part = Some(
+                    match i {
+                        12..=15 | 26..=29 | 38..=41 => "Chorus",
+                        30..=35 => "Bridge",
+                        42..=47 => "Outro",
+                        _ => "Verse",
+                    }
+                    .into(),
+                );
+                line.block_index = Some(i / 4);
+                line
+            })
+            .collect();
+        let score = Sequence::compile(&lines, Mad, 73);
+        let sample = |t| score.cue(Mad, 73, t, false);
+        for (onset, kind) in [(48., 6), (104., 7), (152., 8)] {
+            let before = sample(onset + 7.);
+            assert_eq!(sample(onset).kind, kind);
+            assert_eq!(sample(onset + 15.9).kind, kind);
+            assert_eq!(sample(onset + 7.), before);
+            assert!((sample(onset - 0.001).shutter - 1.).abs() < 0.001);
+            assert_eq!(sample(onset).shutter, -1.);
+            assert_eq!(sample(onset - 0.01).destination, kind);
+            assert_eq!(sample(onset + 0.01).destination, kind);
+        }
+        assert_eq!(sample(129.).kind, 4);
+        assert_eq!(sample(211.).phase, 1.);
+        assert_eq!(sample(211.).kind, 8);
+        assert_eq!(score.cue(Mad, 73, 0., true), score.cue(Mad, 73, 154., true));
+        for line in &mut lines {
+            line.song_part = None;
+        }
+        let plain = Sequence::compile(&lines, Mad, 73);
+        assert!(plain.mad.iter().all(|(_, k)| *k < 6));
+        for i in [12, 26, 38] {
+            lines[i].text = "把边界".into();
+            lines[i + 1].text = "撞成黎明".into();
+        }
+        let inferred = Sequence::compile(&lines, Mad, 73);
+        for (t, kind) in [(49., 6), (109., 7), (155., 8)] {
+            assert_eq!(inferred.plate(t), Some(kind));
+        }
+    }
+
+    #[test]
+    fn same_song_and_lyrics_edit_differently_for_two_performances() {
+        let mut lines: Vec<_> = (0..12)
+            .map(|i| {
+                let mut row = lyric(i as f64 * 2. + 0.23);
+                row.end = row.start + 1.85;
+                row
+            })
+            .collect();
+        lines[11].song_part = Some("Chorus".into());
+        let build = |step| {
+            let sync = crate::music_map::tests::pulses(step);
+            Sequence::with_music(&lines, Mad, 42, Some(&sync))
+        };
+        let fast = build(40);
+        let slow = build(67);
+        assert_ne!(fast.mad, slow.mad);
+        assert!(fast.mad.len() > slow.mad.len());
+        for score in [&fast, &slow] {
+            assert!(score.mad.windows(2).all(|p| p[1].0 - p[0].0 >= 0.92));
+            let t = score.cue(Mad, 42, 5.32, false);
+            assert_eq!(score.cue(Mad, 42, 13., false).rhythm.quiet, 1.);
+            assert_eq!(score.cue(Mad, 42, 5.32, false), t);
+            assert_eq!(score.cue(Mad, 42, 5.32, true).rhythm, Default::default());
+        }
+        assert_eq!(lines[2].start, 4.23);
+    }
+
+    #[test]
+    fn successive_lyrics_ride_consecutive_carriages_without_a_jump() {
+        let at = |t| carriage_center(4., 8., t, false);
+        let enter = carriage_center(0., 4., 0., true);
+        assert!((enter - 1.59).abs() < 1e-5);
+        assert!((at(4.) - at(8.) - 1.18).abs() < 1e-5);
+        assert!((at(6.) - 0.5).abs() < 1e-5);
+        assert!(at(4.18) > at(5.) && at(5.) > at(7.) && at(7.) > at(7.92));
+        assert!(carriage_center(2., 2., 2., false).is_finite());
+    }
+
+    #[test]
+    fn coastal_day_tracks_transport_and_survives_seeks() {
+        let solo = |t, quiet| Take::instrumental(LyricStyle::Coast, 18, t, quiet, 180., None);
+        assert_eq!(solo(90., false).song_phase, 0.5);
+        assert_eq!(solo(90., true).song_phase, 0.);
+        let mut time = crate::music_map::tests::pulses(50);
+        time.offset = 0.35;
+        let lines = (0..11).map(|i| lyric(i as f64 * 2.)).collect::<Vec<_>>();
+        let film = Sequence::with_music(&lines, LyricStyle::Coast, 18, Some(&time));
+        let midpoint = film.cue(LyricStyle::Coast, 18, 11.65, false);
+        assert!((midpoint.song_phase - 0.5).abs() < 0.0001);
+        assert!(film.cue(LyricStyle::Coast, 18, 22., false).song_phase > 0.9);
+        assert_eq!(midpoint, film.cue(LyricStyle::Coast, 18, 11.65, false));
+        assert_eq!(film.cue(LyricStyle::Coast, 18, 11.65, true).song_phase, 0.);
+        assert_eq!(
+            Take::instrumental(LyricStyle::Coast, 18, 12., false, 24., Some(&time.map)).song_phase,
+            0.5
+        );
+    }
+
+    #[test]
+    fn instrumental_cuts_are_seekable_and_follow_the_recording() {
+        let fast = crate::music_map::tests::pulses(40);
+        let slow = crate::music_map::tests::pulses(67);
+        let sample = |t, sync: &crate::music_map::SyncMap| {
+            Take::instrumental(Mad, 55, t, false, 24., Some(&sync.map))
+        };
+        let frame = sample(4., &fast);
+        assert!(frame.time < 2.);
+        assert_eq!(sample(4., &slow).time, 4.);
+        assert_eq!(sample(13., &fast).rhythm.quiet, 1.);
+        assert_eq!(frame, sample(4., &fast));
+        assert_eq!(
+            Take::instrumental(Mad, 55, 0., true, 24., None),
+            Take::instrumental(Mad, 55, 4., true, 24., Some(&fast.map))
+        );
     }
 
     #[test]

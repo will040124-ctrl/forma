@@ -130,9 +130,16 @@ impl TextInput {
     }
 
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit.replace_utf16(None, "");
-        window.notify_text_input_changed(&self.focus);
+        self.clear_silent(window, cx);
         self.fire_change(window, cx);
+    }
+
+    pub(crate) fn clear_silent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Clearing replaces the entire document, even with an empty caret
+        // selection or a marked IME range.
+        self.edit = TextEdit::new();
+        window.notify_text_input_changed(&self.focus);
+        window.notify_text_selection_changed(&self.focus);
         cx.notify();
     }
 

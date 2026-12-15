@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::lyrics_page::{self, LoadedLyrics, LyricStage};
+use crate::music_map::MadElement;
 use crate::netease::{self, LyricRequest, OnlineSong};
 use crate::state::AppState;
+use crate::state::track_visual::SavedScene;
 use gpui::{Context, Window};
 
 const MAX_IMPORT_BYTES: u64 = 2 * 1024 * 1024;
@@ -31,7 +33,7 @@ impl From<&OnlineSong> for LyricQuery {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct TrackKey(String);
 
 impl TrackKey {
@@ -106,16 +108,129 @@ pub(crate) struct LyricPreferences {
     pub choice: LyricSourceChoice,
     pub imported: Option<SavedLyrics>,
     pub online: Option<SavedLyrics>,
+    // The lyric record is keyed by file. An unsplit file and CUE subtracks
+    // (including the one starting at zero) must not share a visual override.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    mad_elements: std::collections::BTreeMap<u64, MadElement>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    scenes: std::collections::BTreeMap<u64, SavedScene>,
+    // The source sidecar and imported/online versions are always recoverable.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    workshop: std::collections::BTreeMap<u64, (bool, SavedLyrics)>,
+    #[serde(skip)]
+    pub(crate) active_cue: Option<f64>,
 }
 
 impl LyricPreferences {
+    pub(crate) fn scene(&self, cue: Option<f64>) -> Option<&SavedScene> {
+        self.scenes.get(&cue.map_or(u64::MAX, f64::to_bits))
+    }
+
+    pub(crate) fn choose_scene(&mut self, cue: Option<f64>, scene: Option<SavedScene>) {
+        let key = cue.map_or(u64::MAX, f64::to_bits);
+        if let Some(scene) = scene {
+            self.scenes.insert(key, scene);
+        } else {
+            self.scenes.remove(&key);
+            self.choose_mad_element(cue, MadElement::Auto);
+        }
+    }
+
+    fn mad_element(&self, cue: Option<f64>) -> MadElement {
+        self.mad_elements.get(&cue.map_or(u64::MAX, f64::to_bits)).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn choose_mad_element(&mut self, cue: Option<f64>, element: MadElement) {
+        let key = cue.map_or(u64::MAX, f64::to_bits);
+        if element == MadElement::Auto {
+            self.mad_elements.remove(&key);
+        } else {
+            self.mad_elements.insert(key, element);
+        }
+    }
+
     pub fn selected(&self) -> Option<&SavedLyrics> {
+        if self.workshop_active() {
+            return self.workshop_copy();
+        }
         match self.choice {
             LyricSourceChoice::Automatic => None,
             LyricSourceChoice::Imported => self.imported.as_ref(),
             LyricSourceChoice::Online => self.online.as_ref(),
         }
     }
+
+    pub(crate) fn workshop_active(&self) -> bool {
+        self.workshop.get(&self.active_cue.map_or(u64::MAX, f64::to_bits)).is_some_and(|p| p.0)
+    }
+
+    pub(crate) fn workshop_copy(&self) -> Option<&SavedLyrics> {
+        self.workshop.get(&self.active_cue.map_or(u64::MAX, f64::to_bits)).map(|p| &p.1)
+    }
+
+    pub(crate) fn set_workshop(&mut self, draft: Option<SavedLyrics>) {
+        let k = self.active_cue.map_or(u64::MAX, f64::to_bits);
+        if let Some(lyrics) = draft {
+            self.workshop.insert(k, (true, lyrics));
+        } else if let Some(copy) = self.workshop.get_mut(&k) {
+            copy.0 = false;
+        }
+    }
+}
+
+#[test]
+fn mad_choice_is_per_cue_and_preserves_legacy_lyrics() {
+    let mut prefs: LyricPreferences = serde_json::from_str(r#"{"offset_ms":-89}"#).unwrap();
+    assert_eq!(prefs.mad_element(None), MadElement::Auto);
+    prefs.choose_mad_element(None, MadElement::Sun);
+    prefs.choose_mad_element(Some(0.), MadElement::Rift);
+    prefs.choose_mad_element(Some(46.125), MadElement::Orbit);
+    let mut saved: LyricPreferences = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+    saved.choose_mad_element(Some(0.), MadElement::Auto);
+    assert_eq!(saved.mad_element(None), MadElement::Sun);
+    assert_eq!(saved.mad_element(Some(0.)), MadElement::Auto);
+    assert_eq!(saved.mad_element(Some(46.125)), MadElement::Orbit);
+    assert_eq!(saved.offset_ms, -89);
+}
+
+#[test]
+fn scene_roundtrip_and_reset_are_scoped_to_one_cue_and_preserve_lyrics() {
+    use crate::{lyrics_page::LyricStyle, state::track_visual::Intensity};
+    let mut prefs: LyricPreferences = serde_json::from_str(
+        r#"{"choice":"Imported","offset_ms":-320,"imported":{"label":"manual","lyrics":{"word_timed":false,"lines":[]}}}"#
+    ).unwrap();
+    let mut scene = SavedScene::new(LyricStyle::Mad, LyricStyle::Mad.paired_backdrop(), 77);
+    scene.performance.intensity = Intensity::Gentle;
+    scene.performance.version = 2;
+    prefs.choose_scene(Some(0.), Some(scene.clone()));
+    prefs.choose_mad_element(Some(0.), MadElement::Sun);
+    prefs.choose_mad_element(Some(50.), MadElement::Tide);
+    let other = SavedScene::new(LyricStyle::Album, LyricStyle::Album.paired_backdrop(), 79);
+    prefs.choose_scene(Some(50.), Some(other.clone()));
+    let mut prefs: LyricPreferences = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+    assert_eq!(prefs.scene(None), None);
+    assert_eq!(prefs.scene(Some(0.)), Some(&scene));
+    prefs.choose_scene(Some(0.), None);
+    assert_eq!(prefs.scene(Some(0.)), None);
+    assert_eq!(prefs.mad_element(Some(0.)), MadElement::Auto);
+    assert_eq!(prefs.scene(Some(50.)), Some(&other));
+    assert_eq!(prefs.mad_element(Some(50.)), MadElement::Tide);
+    assert_eq!(prefs.selected().unwrap().label, "manual");
+    assert_eq!(prefs.offset_ms, -320);
+}
+
+#[test]
+fn online_visual_identity_separates_providers_and_ignores_title_changes() {
+    let mut song = OnlineSong {
+        provider: "a".into(), id: "42".into(), title: "original".into(),
+        artist: String::new(), album: String::new(), album_id: None, duration: 10., cover_url: None,
+    };
+    let key = TrackKey::online(&song);
+    song.title = "renamed".into();
+    assert_eq!(TrackKey::online(&song).0, key.0);
+    song.provider = "b".into();
+    assert_ne!(TrackKey::online(&song).0, key.0);
+    assert_ne!(TrackKey::local(Path::new("42")).0, key.0);
 }
 
 #[derive(Default)]
@@ -127,6 +242,7 @@ pub(crate) struct LyricSources {
     pub automatic: Option<Arc<LoadedLyrics>>,
     pub local: bool,
     pub ready: bool,
+    pub(crate) load_failed: bool,
     pub menu_open: bool,
     pub candidates: Vec<OnlineSong>,
     pub searching: bool,
@@ -139,6 +255,16 @@ pub(crate) struct LyricSources {
 }
 
 impl AppState {
+    pub(crate) fn clear_missing_local_lyrics(&mut self) {
+        if self.selected.is_none() && self.lyric_sources.local {
+            self.lyric_sources = LyricSources::default();
+            self.lyric = None;
+            self.lyric_browse = None;
+            self.lyrics_pending = false;
+            self.apply_track_visual();
+        }
+    }
+
     pub(crate) fn prepare_lyric_sources(
         &mut self,
         track: u64,
@@ -148,6 +274,9 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let local = audio_path.is_some();
+        // A paused online session only loads the saved lyric record. There
+        // is no outstanding network request until playback actually resumes.
+        let offline_resume = !local && self.pending_online.is_none();
         self.lyric_sources = LyricSources {
             track,
             key: Some(key.clone()),
@@ -156,13 +285,28 @@ impl AppState {
             ..LyricSources::default()
         };
         self.lyric = None;
+        // Do not show the previous track's settings during the async load.
+        self.apply_track_visual();
         self.lyric_browse = None;
         self.lyric_scroll_spring.jump_to(0.0);
         self.lyrics_pending = true;
+        let cue_range = self.current_track().and_then(|song| {
+            let start = song.cue_start?;
+            let end = song.cue_end.unwrap_or_else(|| {
+                if song.duration > 0. { start + song.duration } else { f64::INFINITY }
+            });
+            (end > start).then_some((start, end))
+        });
         let load = cx.background_executor().spawn(async move {
             let preferences = key.load();
             let automatic = audio_path.as_deref().and_then(forma_library::lyrics_source)
-                .map(|source| lyrics_page::load(&source))
+                .map(|source| {
+                    let mut lyrics = lyrics_page::load(&source);
+                    if let Some((start, end)) = cue_range {
+                        cue_slice(&mut lyrics, start, end);
+                    }
+                    lyrics
+                })
                 .filter(|lyrics| !lyrics.lines.is_empty());
             (preferences, automatic)
         });
@@ -172,16 +316,24 @@ impl AppState {
                 if state.lyric_sources.track != track || state.lyric_sources.key.is_none() {
                     return;
                 }
+                let cue = state.visual_cue();
                 let sources = &mut state.lyric_sources;
                 sources.ready = true;
                 match preferences {
                     Ok(loaded) => sources.preferences = loaded,
-                    Err(_) => sources.status = Some("无法读取这首歌的歌词设置".into()),
+                    Err(_) => {
+                        sources.load_failed = true;
+                        sources.status = Some("无法读取这首歌的歌词设置".into());
+                    }
                 }
+                sources.preferences.active_cue = cue;
                 if local {
                     sources.automatic = automatic.map(Arc::new);
+                }
+                if local || offline_resume {
                     state.lyrics_pending = false;
                 }
+                state.apply_track_visual();
                 state.update_lyric_stage();
                 if local && state.lyric.is_none() {
                     state.request_lyrics(cx);
@@ -208,15 +360,77 @@ impl AppState {
         }
     }
 
-    fn save_lyric_preferences(&mut self, next: LyricPreferences, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn visual_cue(&self) -> Option<f64> {
+        if self.lyric_sources.local { self.current_track().and_then(|t| t.cue_start) } else { None }
+    }
+
+    pub(crate) fn mad_choice(&self) -> MadElement {
+        self.lyric_sources.preferences.mad_element(self.visual_cue())
+    }
+
+    pub(crate) fn mad_element(&self) -> MadElement {
+        self.mad_choice().resolve(self.analysis.ready.as_deref())
+    }
+
+    pub(crate) fn set_mad_element(&mut self, choice: MadElement, cx: &mut Context<Self>) {
+        if self.mad_choice() == choice {
+            return;
+        }
+        if !self.lyric_sources.ready || self.lyric_sources.key.is_none() || self.lyric_sources.load_failed {
+            self.show_toast("暂时无法读取单曲设置", self.palette().accent, cx);
+            return;
+        }
+        let mut next = self.lyric_sources.preferences.clone();
+        next.choose_mad_element(self.visual_cue(), choice);
+        if !self.save_lyric_preferences(next, cx) {
+            self.show_toast("无法保存本曲的 MAD 元素", self.palette().accent, cx);
+        }
+    }
+
+    pub(crate) fn save_track_scene(&mut self, scene: Option<SavedScene>, cx: &mut Context<Self>) -> bool {
+        if scene.is_none() && self.clips.scene_for(self.playback_generation).is_some() {
+            self.clips.clear_scene();
+            self.apply_track_visual();
+            cx.notify();
+            return true;
+        }
+        if !self.lyric_sources.ready || self.lyric_sources.key.is_none() || self.lyric_sources.load_failed {
+            self.show_toast("暂时无法读取单曲设置", self.palette().accent, cx);
+            return false;
+        }
+        let mut next = self.lyric_sources.preferences.clone();
+        next.choose_scene(self.visual_cue(), scene);
+        if !self.save_lyric_preferences(next, cx) {
+            self.show_toast("无法保存本曲场景", self.palette().accent, cx);
+            return false;
+        }
+        self.clips.clear_scene();
+        self.apply_track_visual();
+        true
+    }
+
+    pub(crate) fn save_lyric_preferences(&mut self, next: LyricPreferences, cx: &mut Context<Self>) -> bool {
         let Some(key) = &self.lyric_sources.key else { return false; };
-        if !self.lyric_sources.ready {
+        if !self.lyric_sources.ready || self.lyric_sources.load_failed {
             return false;
         }
         if key.save(&next).is_err() {
             self.lyric_sources.status = Some("无法保存这首歌的歌词设置，请重试".into());
             cx.notify();
             return false;
+        }
+        let prev = &self.lyric_sources.preferences;
+        let changed = match (prev.selected(), next.selected()) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(&a.lyrics, &b.lyrics),
+            (None, None) => false,
+            _ => true,
+        };
+        if self.lyric_sources.local && (changed || prev.offset_ms != next.offset_ms)
+            && let Some(track) = self.selected
+        {
+            let lyrics = next.selected().map(|s| s.lyrics.as_ref())
+                .or(self.lyric_sources.automatic.as_deref());
+            self.search_index.update_lyrics(track, lyrics, next.offset_ms);
         }
         self.lyric_sources.preferences = next;
         self.lyric_sources.status = None;
@@ -239,12 +453,13 @@ impl AppState {
 
     pub(crate) fn use_lyric_source(&mut self, choice: LyricSourceChoice, cx: &mut Context<Self>) {
         let mut next = self.lyric_sources.preferences.clone();
-        if next.choice == choice {
+        if next.choice == choice && !next.workshop_active() {
             if choice == LyricSourceChoice::Automatic {
                 self.request_lyrics(cx);
             }
             return;
         }
+        next.set_workshop(None);
         next.choice = choice;
         if choice != LyricSourceChoice::Automatic && next.selected().is_none() {
             return;
@@ -300,6 +515,7 @@ impl AppState {
         let Some(preview) = self.lyric_sources.preview.clone() else { return; };
         let mut next = self.lyric_sources.preferences.clone();
         next.online = Some(preview);
+        next.set_workshop(None);
         next.choice = LyricSourceChoice::Online;
         if self.save_lyric_preferences(next, cx) {
             self.lyric_sources.preview = None;
@@ -332,6 +548,7 @@ impl AppState {
                     Ok(imported) => {
                         let mut next = sources.preferences.clone();
                         next.imported = Some(imported);
+                        next.set_workshop(None);
                         next.choice = LyricSourceChoice::Imported;
                         if state.save_lyric_preferences(next, cx) {
                             state.update_lyric_stage();
@@ -348,6 +565,28 @@ impl LyricSources {
     pub fn current_lyrics(&self) -> Option<Arc<LoadedLyrics>> {
         self.preferences.selected().map(|saved| saved.lyrics.clone()).or_else(|| self.automatic.clone())
     }
+}
+
+// A sidecar belongs to the whole disc. A workshop copy belongs to the
+// selected subtrack, so shift only on the way in from the shared sidecar.
+fn cue_slice(lyrics: &mut LoadedLyrics, start: f64, end: f64) {
+    lyrics.lines.retain(|l| (start..end).contains(&l.start));
+    for line in &mut lyrics.lines {
+        line.shift_time(-start, end - start);
+    }
+}
+
+#[test]
+fn cue_sidecar_clips_once_at_subtrack_boundaries() {
+    let mut lyrics = lyrics_page::from_parsed(folia_lyrics::parse_file(
+        "lrc", "[00:00.00]one\n[00:32.00]two\n[01:00.00]three", "",
+    ));
+    cue_slice(&mut lyrics, 30., 60.);
+    let line = lyrics.lines.iter().find(|l| l.text == "two").unwrap();
+    assert_eq!(line.start, 2.);
+    assert_eq!(line.words[0].0, 2.);
+    assert!(line.end <= 30.);
+    assert!(!lyrics.lines.iter().any(|l| matches!(l.text.as_str(), "one" | "three")));
 }
 
 pub(crate) fn import_file(path: &Path) -> Result<SavedLyrics, String> {

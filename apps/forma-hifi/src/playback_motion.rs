@@ -144,7 +144,7 @@ impl AppState {
             u * u * (3.0 - 2.0 * u)
         };
         let palette = self.palette();
-        let layer = |art, size: f32, dx: f32, opacity: f32, shadows: Vec<BoxShadow>| {
+        let layer = |art: Option<Art>, size: f32, dx: f32, opacity: f32, shadows: Vec<BoxShadow>| {
             let radius = cover_corner_radius(size);
             let inset = (slot - size) * 0.5;
             div()
@@ -171,13 +171,12 @@ impl AppState {
                         .inset_0(),
                     )
                 })
-                .child(Self::cover_finish(
-                    art,
-                    size,
-                    radius,
-                    placeholder.clone(),
-                    palette,
-                ))
+                .child(if art.is_none() && self.now_online.is_none() && self.pending_online.is_none()
+                    && let Some(track) = self.current_track() {
+                    Self::record_sleeve(track, size)
+                } else {
+                    Self::cover_finish(art, size, radius, placeholder.clone(), palette)
+                })
         };
         div()
             .relative()

@@ -67,7 +67,7 @@ impl FeatureTile {
         let icon_badge_bg = if self.active {
             rgba((palette.accent << 8) | 0x24)
         } else {
-            rgba(elevation.well_hover)
+            rgba((palette.text << 8) | 0x0b)
         };
         let mut top = div()
             .flex()
@@ -78,7 +78,7 @@ impl FeatureTile {
                 div()
                     .w(px(28.0))
                     .h(px(28.0))
-                    .rounded(px(9.0))
+                    .rounded_full()
                     .bg(icon_badge_bg)
                     .flex()
                     .items_center()

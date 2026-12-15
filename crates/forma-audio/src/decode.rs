@@ -259,7 +259,9 @@ impl Decoder {
         self.seek_position(secs).map(|_| ())
     }
 
-    pub(crate) fn seek_position(&mut self, secs: f64) -> Result<f64, DecodeError> {
+    /// Seek and return the actual timestamp of the next packet. Clients
+    /// analysing a subtrack can then discard its leading partial packet.
+    pub fn seek_position(&mut self, secs: f64) -> Result<f64, DecodeError> {
         match &mut self.inner {
             DecoderInner::Dsd(dsd) => dsd.seek(secs),
             DecoderInner::Symphonia { reader, decoder, track_id, .. } => {

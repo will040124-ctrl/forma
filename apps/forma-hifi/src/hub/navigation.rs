@@ -223,6 +223,24 @@ mod tests {
     }
 
     #[gpui::test]
+    fn lyrics_opened_from_the_player_returns_to_its_cover_first(cx: &mut TestAppContext) {
+        run(cx, |s, cx| {
+            s.show_player_face(false, cx);
+            frames(s, cx, 54);
+            s.show_player_face(true, cx);
+            frames(s, cx, 35);
+            assert!(s.player_showing_lyrics());
+            assert!(s.navigate_back(cx));
+            frames(s, cx, 40);
+            assert!(s.hub_playback_stage_open());
+            assert!(!s.lyrics_view);
+            assert!(s.navigate_back(cx));
+            frames(s, cx, 60);
+            assert!(!s.hub_page_open);
+        });
+    }
+
+    #[gpui::test]
     fn lyrics_shortcut_returns_to_the_originating_page_after_resize(cx: &mut TestAppContext) {
         run(cx, |s, cx| {
             for page in [1, 0, 3, super::super::RECOMMENDATIONS] {

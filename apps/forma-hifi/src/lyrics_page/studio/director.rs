@@ -27,7 +27,7 @@ pub(super) struct Score {
     pub(super) seed: u64,
     cues: Vec<Cue>,
     pub(super) garden: std::cell::OnceCell<super::monet::Sequence>,
-    pub(super) films: [std::cell::OnceCell<super::reels::Sequence>; 3],
+    pub(super) films: [std::cell::OnceCell<super::reels::Sequence>; 4],
 }
 
 impl Score {
@@ -822,6 +822,7 @@ mod tests {
             .map(|n| {
                 let a = start + n as f64 * 0.70;
                 Letter {
+                    art: Default::default(),
                     x: (n as f32 - 2.) * 55.,
                     width: 49.,
                     shape: WrappedLine::default(),

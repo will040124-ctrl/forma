@@ -8,11 +8,12 @@ use gpui::{Bounds, Context, Render, RenderImage, WindowBounds, WindowOptions, po
 use std::{path::PathBuf, sync::Arc};
 
 const TINT: u32 = 0xb35642;
-const STYLES: [LyricStyle; 4] = [
+const STYLES: [LyricStyle; 5] = [
     LyricStyle::Roma,
     LyricStyle::Monet,
     LyricStyle::Album,
     LyricStyle::Mad,
+    LyricStyle::Coast,
 ];
 
 // One sample per character in the third line of sample(), clear of both
@@ -62,6 +63,7 @@ struct Fixture {
     time: f64,
     reduced: bool,
     font: LyricFont,
+    element: crate::music_map::MadElement,
     instrumental: bool,
     dual: bool,
     song: u64,
@@ -207,6 +209,37 @@ fn difficult_verses() -> LyricStage {
     })
 }
 
+thread_local! {
+    static CLICKED_TIME: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
+// Optional pointer probes use fractions of the rendered viewport. Dispatch
+// both events through GPUI, so a decorative layer swallowing a click fails
+// just as a wrong timestamp or a misplaced word would.
+fn probe_clicks(win: &mut Window, cx: &mut App, w: f32, h: f32, probes: &str) {
+    use gpui::{InputEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
+    for spec in probes.split(';') {
+        let fields = spec.split(',').map(|s|s.parse::<f64>().unwrap()).collect::<Vec<_>>();
+        let [x,y,expected] = fields[..] else { panic!("use x,y,seconds for each click") };
+        let position = point(px(w*x as f32), px(h*y as f32));
+        let button = MouseButton::Left;
+        CLICKED_TIME.set(None);
+        win.dispatch_event(MouseMoveEvent {
+            position, pressed_button: None, modifiers: Default::default(),
+        }.to_platform_input(), cx);
+        win.dispatch_event(MouseDownEvent {
+            position, button, modifiers: Default::default(), first_mouse: false, click_count: 1,
+        }.to_platform_input(), cx);
+        win.dispatch_event(MouseUpEvent {
+            position, button, modifiers: Default::default(), click_count: 1,
+        }.to_platform_input(), cx);
+        let target = CLICKED_TIME.take();
+        println!("click {x:.3} {y:.3} -> {target:?}");
+        if expected < 0. { assert!(target.is_none()); }
+        else { assert!(target.is_some_and(|t| (t-expected).abs() < 0.001), "{spec}"); }
+    }
+}
+
 impl Render for Fixture {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let view = window.viewport_size();
@@ -224,9 +257,13 @@ impl Render for Fixture {
             safe_edges: (52., h * 0.035),
             corner_radius: 0.,
             song_id: self.song,
+            visual: Default::default(),
             album: self.album,
             style,
             font: self.font,
+            mad_element: self
+                .element
+                .resolve(self.stage.studio.music.as_ref().map(|m| m.map.as_ref())),
             ink_ready: false,
             translation: true,
             romanization: self.dual,
@@ -237,7 +274,13 @@ impl Render for Fixture {
             audio_energy: (0.2, (self.time as f32 * 5.).sin().abs() * 0.6),
         };
         let lyrics = if self.instrumental {
-            display.instrumental(w, h, self.time)
+            display.instrumental(
+                w,
+                h,
+                self.time,
+                self.stage.studio.music.as_ref().map_or(12., |m| m.map.duration()),
+                self.stage.studio.music.as_ref().map(|m| m.map.as_ref()),
+            )
         } else {
             self.stage.render(
                 window,
@@ -246,7 +289,7 @@ impl Render for Fixture {
                 if full { h } else { h * 0.855 },
                 self.time,
                 display,
-                |_, _, _| {},
+                |time, _, _| CLICKED_TIME.set(Some(time)),
             )
         };
         div()
@@ -383,7 +426,26 @@ fn render_lyric_frames() {
                             "ttml", raw, "",
                         ));
                         assert!(lyrics.word_timed);
-                        LyricStage::new(lyrics)
+                        let mut stage = LyricStage::new(lyrics);
+                        if let Some(file) = std::env::var_os("FORMA_PV_AUDIO") {
+                            let path = std::path::Path::new(&file);
+                            let seconds = forma_audio::Decoder::open(path).unwrap().duration();
+                            let started = std::time::Instant::now();
+                            let map = crate::music_map::MusicMap::decode(
+                                path,
+                                0.,
+                                seconds,
+                                &std::sync::atomic::AtomicBool::new(false),
+                            )
+                            .expect("audio timeline");
+                            println!(
+                                "Rhythm map {:.1}ms {:?}",
+                                started.elapsed().as_secs_f64() * 1000.,
+                                map.element
+                            );
+                            stage.attach_music(&Arc::new(map), 0);
+                        }
+                        stage
                     } else if summer {
                         let raw = include_str!("../../../resources/monet/summer.ttml");
                         let lyrics = crate::lyrics_page::from_parsed(folia_lyrics::parse_file(
@@ -413,6 +475,9 @@ fn render_lyric_frames() {
                     time: 0.,
                     reduced,
                     font: LyricFont::from_id(&std::env::var("FORMA_PV_FONT").unwrap_or_default()),
+                    element: std::env::var("FORMA_PV_ELEMENT")
+                        .map(|s| serde_json::from_value(serde_json::Value::String(s)).unwrap())
+                        .unwrap_or_default(),
                 })
             })
             .unwrap();
@@ -499,7 +564,9 @@ fn render_lyric_frames() {
             ]
         } else {
             // Extend the clip through the instrumental and back to the chorus.
-            let length = if reel.is_some() {
+            let length = if let Some(raw) = std::env::var_os("FORMA_PV_SECONDS") {
+                raw.to_string_lossy().parse::<u32>().unwrap().clamp(1, 600) * 100
+            } else if reel.is_some() {
                 if selected.as_deref() == Some("roma") {
                     1600
                 } else {
@@ -589,6 +656,9 @@ fn render_lyric_frames() {
                     println!("{} {}x{}", style.id(), rendered.width(), rendered.height());
                 }
                 assert!(rendered.width() > 320 && rendered.height() > 90);
+                if frame == 0 && let Ok(probes) = std::env::var("FORMA_PV_CLICKS") {
+                    any.update(cx, |_, win, cx| probe_clicks(win, cx, w, h, &probes)).unwrap();
+                }
                 if record {
                     use std::io::Write;
                     use std::os::windows::process::CommandExt;

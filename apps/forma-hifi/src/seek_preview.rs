@@ -30,7 +30,7 @@ impl Drop for SeekPreview {
 const BINS: usize = 512;
 
 /// RMS over all channels in a bounded buffer. No decoded track is retained.
-fn waveform(path: &Path, start: f64, seconds: f64, cancelled: &AtomicBool) -> Option<Arc<[f32]>> {
+pub(crate) fn waveform(path: &Path, start: f64, seconds: f64, cancelled: &AtomicBool) -> Option<Arc<[f32]>> {
     let mut decoder = Decoder::open(path).ok()?;
     let channels = decoder.spec().channels as usize;
     let frames = (seconds * decoder.spec().sample_rate as f64).round() as usize;

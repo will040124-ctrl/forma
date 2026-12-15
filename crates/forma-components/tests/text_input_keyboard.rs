@@ -1,8 +1,6 @@
-use forma_components::TextInput;
+use forma_components::{SearchInput, TextInput};
 use forma_theme::ControlPalette;
-use gpui::{
-    Context, ElementId, Entity, Render, TestAppContext, Window, div, prelude::*, px, size,
-};
+use gpui::{Context, ElementId, Entity, Render, TestAppContext, Window, div, prelude::*, px, size};
 
 struct Host {
     input: Entity<TextInput>,
@@ -43,4 +41,48 @@ fn text_input_edits_with_keyboard(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes(window.into(), "backspace");
     assert_eq!(input.update(cx, |input, _| input.value().to_string()), "ab");
+    window
+        .update(cx, |_, window, cx| {
+            input.update(cx, |input, cx| input.clear(window, cx));
+        })
+        .unwrap();
+    assert!(input.update(cx, |input, _| input.value().is_empty()));
+}
+
+#[gpui::test]
+fn search_clear_notifies_once_and_preserves_an_empty_editor(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let log = changes.clone();
+    let window = cx.open_window(size(px(360.), px(160.)), |_, cx| {
+        let mut input = SearchInput::new("test:search".into(), "搜索", ControlPalette::DARK, cx);
+        input.set_on_change(move |text, _, _| log.borrow_mut().push(text.to_owned()));
+        input
+    });
+    window
+        .update(cx, |input, window, cx| {
+            input.focus_handle(cx).focus(window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window.into(), "a b");
+    window
+        .update(cx, |input, window, cx| {
+            assert_eq!(input.value(), "ab");
+            input.clear(window, cx);
+            assert!(input.value().is_empty());
+        })
+        .unwrap();
+    cx.simulate_keystrokes(window.into(), "c");
+    assert_eq!(changes.borrow().as_slice(), ["a", "ab", "", "c"]);
+}
+
+#[gpui::test]
+fn a_dismissed_search_is_released_with_its_editor(cx: &mut TestAppContext) {
+    let field =
+        cx.new(|cx| SearchInput::new("test:temporary".into(), "搜索", ControlPalette::DARK, cx));
+    let weak = field.downgrade();
+    drop(field);
+    cx.run_until_parked();
+    assert!(weak.upgrade().is_none());
 }

@@ -20,6 +20,7 @@ fn play_monet_sample() {
                 .expect("unknown style")
         })
         .unwrap_or(LyricStyle::Monet);
+    let instrumental = std::env::var_os("FORMA_REEL_INSTRUMENTAL").is_some();
     let track = forma_library::read_track(&file).unwrap();
     let duration = track.duration;
     let tmp = tempfile::tempdir().unwrap();
@@ -48,6 +49,7 @@ fn play_monet_sample() {
                     forma_audio::Engine::spawn(|| Box::new(forma_audio::NullSink::new()));
                 state.select_stage_scene(theme, cx);
                 state.preview_lyrics(track, window, cx);
+                assert_eq!(state.lyric_style, theme);
                 println!("preview seed={}", state.stage_song_id());
             })
             .unwrap();
@@ -78,6 +80,14 @@ fn play_monet_sample() {
                     (8.05, "flight"),
                     (11.2, "flock"),
                 ],
+                LyricStyle::Mad | LyricStyle::Coast if duration >= 185. => vec![
+                    (19.25, "verse"),
+                    (55.3, "horizon"),
+                    (111.3, "fracture"),
+                    (133., "bridge"),
+                    (159.3, "daylight"),
+                    (183.3, "outro"),
+                ],
                 _ => vec![
                     (1.21, "burst"),
                     (2.61, "rush"),
@@ -95,6 +105,7 @@ fn play_monet_sample() {
             let mut prior = 0.;
             let mut worst = 0f64;
             let mut ready = false;
+            let mut analysed = false;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(4))
@@ -106,28 +117,48 @@ fn play_monet_sample() {
                         win.render_to_image().unwrap()
                     })
                     .unwrap();
-                let (audio, stage, style, parsed) = handle
+                let (audio, stage, style, parsed, has_map) = handle
                     .update(cx, |state, _, _| {
-                        let text = state.lyric.as_ref().is_some_and(|s| {
-                            s.lyrics.word_timed
-                                && if theme == LyricStyle::Monet {
-                                    s.lyrics.lines.len() == 5
-                                } else {
-                                    !s.lyrics.lines.is_empty()
-                                }
-                        });
+                        let text = if instrumental {
+                            state.lyric_sources.ready && state.instrumental_active()
+                        } else {
+                            state.lyric.as_ref().is_some_and(|s| {
+                                s.lyrics.word_timed
+                                    && if theme == LyricStyle::Monet {
+                                        s.lyrics.lines.len() == 5
+                                    } else {
+                                        !s.lyrics.lines.is_empty()
+                                    }
+                            })
+                        };
                         (
                             state.snap.position,
                             state.lyric_time(),
                             state.lyric_style,
                             text,
+                            state.analysis.ready.is_some(),
                         )
                     })
                     .unwrap();
+                if has_map && parsed && !analysed {
+                    analysed = true;
+                    let choice = handle
+                        .update(cx, |state, _, _| state.mad_element())
+                        .unwrap();
+                    println!("local rhythm ready at {audio:.3}s, MAD {choice:?}");
+                    if let Ok(expected) = std::env::var("FORMA_REQUIRE_ELEMENT") {
+                        assert_eq!(format!("{choice:?}").to_lowercase(), expected);
+                    }
+                }
                 if parsed && !ready {
                     ready = true;
                     println!(
-                        "sidecar ready in {:.1}ms",
+                        "{} ready in {:.1}ms",
+                        if instrumental {
+                            "instrumental"
+                        } else {
+                            "sidecar"
+                        },
                         started.elapsed().as_secs_f64() * 1000.
                     );
                 }
@@ -151,7 +182,7 @@ fn play_monet_sample() {
                     println!("{label} audio={audio:.3} stage={stage:.3}");
                     captures.next();
                 }
-                if audio >= duration - 0.06 || started.elapsed() > Duration::from_secs(50) {
+                if audio >= duration - 0.06 || started.elapsed().as_secs_f64() > duration + 20. {
                     break;
                 }
             }
@@ -161,6 +192,7 @@ fn play_monet_sample() {
             );
             complete.store(
                 ready
+                    && (std::env::var_os("FORMA_REQUIRE_RHYTHM").is_none() || analysed)
                     && captures.peek().is_none()
                     && n > (duration * 10.) as usize
                     && worst < 0.016,

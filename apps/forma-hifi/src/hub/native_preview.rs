@@ -2,10 +2,13 @@
 //! FORMA_UI_FRAMES set to an output directory. Never opens user music.
 use super::*;
 mod audition;
+mod performance;
+mod atlas_preview;
+mod rooms;
 use crate::lyrics_page::{LoadedLine, LoadedLyrics, LyricStage, LyricStyle};
 use gpui::{Bounds, WindowBounds, WindowOptions, point, size};
 
-fn demo_track() -> forma_library::Track {
+pub(crate) fn demo_track() -> forma_library::Track {
     forma_library::Track {
         path: PathBuf::from("fixture.flac"),
         title: "风把整座城市吹亮".into(),
@@ -149,6 +152,7 @@ fn render_player_shell() {
             .update(cx, |s, _, _| {
                 crate::nebbia_ink::warm_strokes();
                 s.scan_rx = None;
+                s.preview_queue_store(tmp.path());
                 s.tracks = vec![demo_track()];
                 s.selected = Some(0);
                 s.rebuild_local_shelves();
@@ -170,6 +174,37 @@ fn render_player_shell() {
             .update(cx, |s, _, cx| s.open_canvas_page(1, cx))
             .unwrap();
         draw(cx, "collection");
+        window.update(cx, |s, win, cx| {
+            s.open_listening_tools(win, cx);
+        }).unwrap();
+        draw(cx, "listening");
+        window.update(cx, |s, _, cx| {
+            use crate::state::listening_tools::StopAt;
+            s.set_stop_at(Some(StopAt::Deadline(std::time::Instant::now() + std::time::Duration::from_secs(1800))), cx);
+        }).unwrap();
+        draw(cx, "timer");
+        window.update(cx, |s, _, cx| s.set_stop_at(None, cx)).unwrap();
+        window.update(cx, |s, _, cx| {
+            s.close_control_center(cx);
+            s.collection_view = CollectionView::SmartPlaylists;
+            cx.notify();
+        }).unwrap();
+        draw(cx, "smart");
+        window.update(cx, |s, _, cx| {
+            s.collection_view = CollectionView::Albums;
+            s.queue_track(QueueTrack::Local(s.tracks[0].path.clone(), None), crate::state::QueuePlacement::Next, cx);
+            s.open_canvas_page(0, cx);
+        }).unwrap();
+        draw(cx, "pending");
+        window.update(cx, |s, _, cx| {
+            s.show_history(true, cx);
+            s.open_canvas_page(0, cx);
+        }).unwrap();
+        draw(cx, "history");
+        window.update(cx, |s, _, cx| {
+            s.show_history(false, cx);
+            s.open_canvas_page(1, cx);
+        }).unwrap();
         window
             .update(cx, |s, _, cx| {
                 assert!(s.tracks[0].spec.codec == "FLAC");
@@ -189,6 +224,17 @@ fn render_player_shell() {
             })
             .unwrap();
         draw(cx, "card");
+        window.update(cx, |s, win, cx| {
+            s.show_player_face(false, cx);
+            s.set_immersive(true, win, cx);
+            s.toggle_scene_picker(win, cx);
+            s.choose_lyric_scene(LyricStyle::Mad, win, cx);
+            assert!(s.lyrics_view && s.immersive.enabled && !s.immersive.sheet_open);
+            s.set_immersive(false, win, cx);
+            assert!(!s.lyrics_view && !s.immersive.sheet_open);
+            s.choose_lyric_scene(LyricStyle::Monet, win, cx);
+            assert!(s.player_showing_lyrics());
+        }).unwrap();
         window
             .update(cx, |s, w, cx| s.toggle_scene_picker(w, cx))
             .unwrap();
@@ -204,6 +250,20 @@ fn render_player_shell() {
             })
             .unwrap();
         draw(cx, "picker");
+        window.update(cx, |s, _, cx| {
+            s.lyric_sources.key = Some(crate::lyric_sources::TrackKey::local(&s.tracks[0].path));
+            s.lyric_sources.ready = true;
+            s.lyric_sources.local = true;
+            s.lyric_sources.preferences.choose_scene(None, Some(crate::state::track_visual::SavedScene::new(
+                s.lyric_style, s.stage_backdrop_mode, s.stage_song_id())));
+            s.apply_track_visual();
+            cx.notify();
+        }).unwrap();
+        draw(cx, "pinned");
+        window.update(cx, |s, _, _| {
+            s.lyric_sources.preferences.choose_scene(None, None);
+            s.apply_track_visual();
+        }).unwrap();
         window
             .update(cx, |s, win, cx| {
                 s.toggle_scene_picker(win, cx);
@@ -218,6 +278,18 @@ fn render_player_shell() {
                 .unwrap();
             draw(cx, scene.id());
         }
+        window.update(cx, |s, w, cx| {
+            s.reduced = true;
+            s.lyric_sources.key = Some(crate::lyric_sources::TrackKey::local(&s.tracks[0].path));
+            s.toggle_scene_picker(w, cx);
+        }).unwrap();
+        draw(cx, "mad-elements");
+        window.update(cx, |s, _, cx| s.select_stage_scene(LyricStyle::Coast, cx)).unwrap();
+        draw(cx, "coast-picker");
+        window.update(cx, |s, w, cx| {
+            s.toggle_scene_picker(w, cx);
+            s.reduced = false;
+        }).unwrap();
         window
             .update(cx, |s, _, cx| {
                 s.lyric = None;
@@ -262,4 +334,127 @@ fn render_player_shell() {
             .unwrap();
         cx.quit();
     });
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "needs Windows and a dedicated process"]
+fn render_desktop_controls() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = std::env::var_os("FORMA_UI_FRAMES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| tmp.path().to_owned());
+    std::fs::create_dir_all(&out).unwrap();
+    gpui_platform::application().run(move |cx| {
+        let main = cx.open_window(WindowOptions {
+            show: false, focus: false, ..Default::default()
+        }, |_, cx| cx.new(|cx| AppState::new(cx, tmp.path().to_owned()))).unwrap();
+        let crate::win_shell::WinShellStartup::Primary(mut shell) =
+            crate::win_shell::WinShell::start(false).unwrap()
+        else { panic!("expected an isolated shell") };
+        let mut events = shell.take_events().unwrap();
+        assert!(matches!(crate::win_shell::WinShell::start(false).unwrap(),
+            crate::win_shell::WinShellStartup::ActivatedExisting));
+        assert!(matches!(events.try_recv(), Ok(crate::win_shell::ShellEvent::ShowMain)));
+        crate::desktop::attach(main, Ok(shell), cx);
+        main.update(cx, |s, win, cx| {
+            s.scan_rx = None;
+            s.tracks = vec![demo_track()];
+            s.selected = Some(0);
+            s.reduced = true;
+            // Hidden windows start with a 1x1 swapchain until their first WM_SIZE.
+            win.resize(size(px(1080.), px(640.)));
+            crate::desktop::open_settings(cx);
+        }).unwrap();
+        crate::desktop::capture_surfaces(cx, out);
+    });
+}
+
+#[test]
+#[ignore = "needs Windows, a dedicated process and a native GPUI renderer"]
+fn mini_reuses_main_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let passed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let done = passed.clone();
+    gpui_platform::application().run(move |cx| {
+        let main = cx
+            .open_window(
+                WindowOptions {
+                    show: false,
+                    focus: false,
+                    window_min_size: Some(size(px(640.), px(420.))),
+                    titlebar: Some(gpui::TitlebarOptions {
+                        appears_transparent: true,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|cx| AppState::new(cx, dir.path().to_owned())),
+            )
+            .unwrap();
+        crate::desktop::attach(main, Err("test".into()), cx);
+        let initial = main
+            .update(cx, |s, w, cx| {
+                s.scan_rx = None;
+                s.netease = None;
+                s.reduced = true;
+                s.open_canvas_page(1, cx);
+                let before = w.viewport_size();
+                crate::desktop::toggle_mini(w, cx);
+                before
+            })
+            .unwrap();
+        cx.spawn(async move |cx| {
+            let _dir = dir;
+            let any: gpui::AnyWindowHandle = main.into();
+            for compact in [true, false] {
+                for _ in 0..5 {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(20))
+                        .await;
+                    any.update(cx, |_, w, cx| {
+                        w.refresh();
+                        w.draw(cx).clear(cx)
+                    })
+                    .unwrap();
+                }
+                let (count, viewport) = main
+                    .update(cx, |s, w, cx| {
+                        println!(
+                            "compact={compact} windows={} viewport={:?}",
+                            cx.windows().len(),
+                            w.viewport_size()
+                        );
+                        assert_eq!(s.hub_page_target, Some(1));
+                        assert_eq!(w.viewport_size(), initial, "render surface changed during handoff");
+                        let region = crate::win_shell::visible_region(w);
+                        assert_eq!(region.is_some(), compact);
+                        let visible = region.map(|r| size(
+                            px((r.right-r.left) as f32 / w.scale_factor()),
+                            px((r.bottom-r.top) as f32 / w.scale_factor()),
+                        )).unwrap_or(initial);
+                        (cx.windows().len(), visible)
+                    })
+                    .unwrap();
+                assert_eq!(count, 1, "the main window should become the mini player");
+                let expected = if compact {
+                    size(px(384.), px(150.))
+                } else {
+                    initial
+                };
+                assert!(
+                    (f32::from(viewport.width - expected.width)).abs() <= 1.
+                        && (f32::from(viewport.height - expected.height)).abs() <= 1.
+                );
+                if compact {
+                    main.update(cx, |_, w, cx| crate::desktop::toggle_mini(w, cx))
+                        .unwrap();
+                }
+            }
+            done.set(true);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    assert!(passed.get());
 }

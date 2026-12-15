@@ -29,19 +29,23 @@ impl SearchInput {
         cx: &mut Context<Self>,
     ) -> Self {
         let width = 280.0;
-        let entity = cx.entity();
+        // The parent owns this editor. A strong back-reference in its
+        // callback would keep every dismissed search field alive.
+        let entity = cx.entity().downgrade();
         let input = cx.new(|cx| {
             TextInput::new(sub_id(&id, "input"), placeholder, palette, cx)
                 .frameless(true)
                 .width(width - 66.0)
         });
         input.update(cx, |input, _cx| {
-            input.bind_change(entity, |this: &mut SearchInput, text, window, cx| {
-                this.query = text.to_string();
-                if let Some(cb) = this.on_change.clone() {
-                    cb(text, window, cx);
-                }
-                cx.notify();
+            input.set_on_change(move |text, window, cx| {
+                let _ = entity.update(cx, |this, cx| {
+                    this.query = text.to_string();
+                    if let Some(cb) = this.on_change.clone() {
+                        cb(text, window, cx);
+                    }
+                    cx.notify();
+                });
             });
         });
         Self {
@@ -115,7 +119,14 @@ impl SearchInput {
     }
 
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.input.update(cx, |input, cx| input.clear(window, cx));
+        // Sending the child's change callback here would borrow this same
+        // SearchInput again while its clear button is handling mouse-down.
+        self.input
+            .update(cx, |input, cx| input.clear_silent(window, cx));
+        self.query.clear();
+        if let Some(cb) = self.on_change.clone() {
+            cb("", window, cx);
+        }
         cx.notify();
     }
 }
@@ -128,7 +139,6 @@ impl Render for SearchInput {
         let focused_handle = self.input.read(cx).focus_handle();
         let is_focused = focused_handle.is_focused(window);
         let show_clear = !self.query.is_empty();
-        let clear_input = self.input.clone();
         let focus_on_click = focused_handle.clone();
 
         div()
@@ -201,10 +211,8 @@ impl Render for SearchInput {
                                       window: &mut Window,
                                       cx: &mut Context<SearchInput>| {
                                     cx.stop_propagation();
-                                    clear_input.update(cx, |input, cx| input.clear(window, cx));
+                                    this.clear(window, cx);
                                     focused_handle.focus(window, cx);
-                                    this.query.clear();
-                                    cx.notify();
                                 },
                             ),
                         )

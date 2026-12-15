@@ -36,6 +36,7 @@ pub enum IconKind {
     Sparkles,
     Expand,
     Minimize,
+    MiniPlayer,
     // Music library & management
     Search,
     Folder,
@@ -85,6 +86,7 @@ impl IconKind {
         Self::Sparkles,
         Self::Expand,
         Self::Minimize,
+        Self::MiniPlayer,
         Self::Search,
         Self::Folder,
         Self::FolderPlus,
@@ -154,6 +156,7 @@ impl IconKind {
             IconKind::Sparkles => "动态舞台",
             IconKind::Expand => "沉浸模式",
             IconKind::Minimize => "退出沉浸",
+            IconKind::MiniPlayer => "迷你播放器",
             IconKind::Search => "搜索",
             IconKind::Folder => "文件夹",
             IconKind::FolderPlus => "添加目录",
@@ -580,6 +583,10 @@ fn draw_icon_kind(pen: &mut VectorPen, kind: IconKind) {
             pen.stroke_polyline(&[(14.8, 4.4), (19.8, 4.4), (19.8, 9.2)], false);
             pen.stroke_polyline(&[(4.2, 14.8), (4.2, 19.6), (9.2, 19.6)], false);
             pen.stroke_polyline(&[(14.8, 19.6), (19.8, 19.6), (19.8, 14.8)], false);
+        }
+        IconKind::MiniPlayer => {
+            pen.stroke_rounded_rect(2.5, 4.5, 19., 15., 3.);
+            pen.fill_rounded_rect(10.8, 11.2, 8.1, 5.8, 1.35);
         }
         IconKind::Minimize => {
             pen.stroke_polyline(&[(4.2, 9.4), (9.2, 9.4), (9.2, 4.4)], false);

@@ -14,7 +14,12 @@ use std::time::{Duration, Instant};
 pub enum Command {
     Play(PathBuf),
     PlayRange { path: PathBuf, start: f64, end: Option<f64> },
+    /// Repeat [a, b) within a local track. Times are relative to its CUE start.
+    /// Zero passes repeats indefinitely. The last pass continues into the song.
+    PlaySection { path: PathBuf, start: f64, end: Option<f64>, a: f64, b: f64, passes: u32 },
     LoadPaused { path: PathBuf, position: f64 },
+    /// Restore a CUE subtrack without briefly starting the output. Position is track-relative.
+    LoadRangePaused { path: PathBuf, start: f64, end: Option<f64>, position: f64 },
     PlayStream { input: StreamInput, request: u64, duration_hint: f64 },
     QueueNext(PathBuf),
     QueueNextTracked { path: PathBuf, origin: u64 },
@@ -30,6 +35,7 @@ pub enum Command {
 
 #[derive(Clone, Debug)]
 pub struct Snapshot {
+    pub section_pass: Option<u64>,
     pub playing: bool,
     pub position: f64,
     pub duration: f64,
@@ -60,7 +66,29 @@ pub struct Snapshot {
     pub dsd_dop: bool,
 }
 
+// Decoder read-ahead must not move the displayed playhead. Reconstruct it
+// from the number of source frames actually consumed by the output thread.
+#[derive(Clone, Copy)]
+struct Section {
+    start: u64,
+    end: u64,
+    passes: u32,
+}
+
+impl Section {
+    fn position(self, frames: u64) -> (u64, Option<u64>) {
+        let len = self.end - self.start;
+        let lap = frames.saturating_sub(self.start) / len;
+        if self.passes > 0 && lap >= u64::from(self.passes) {
+            (frames - len * u64::from(self.passes - 1), None)
+        } else {
+            (frames - len * lap, Some(lap + 1))
+        }
+    }
+}
+
 struct State {
+    section: Option<Section>,
     spec: AudioSpec,
     exact_pcm: bool,
     duration: f64,
@@ -158,6 +186,7 @@ fn begin_queued_track(shared: &Shared, path: PathBuf, decoder: &Decoder, origin:
     state.duration = decoder.duration();
     state.track = path;
     state.gapless_origin = origin;
+    state.section = None;
     state.ended = false;
     state.stream_ready = None;
     state.stream_wait = None;
@@ -226,6 +255,7 @@ impl Engine {
                 volume: 1.0,
                 track: PathBuf::new(),
                 gapless_origin: None,
+                section: None,
                 ended: false,
                 stream_ready: None,
                 stream_wait: None,
@@ -533,13 +563,18 @@ impl Engine {
                 let mut range_start_secs = 0.0f64;
                 let mut range_end_secs: Option<f64> = None;
                 let mut decoded_frames = 0u64;
+                let mut section: Option<Section> = None;
+                let mut skip_frames = 0u64;
+                let mut pass = 1u32;
                 let mut dsp_proc: Option<DspProcessor> = None;
                 while !shared.shutdown.load(Ordering::Acquire) {
                     let watermark = dec
                         .as_ref()
                         .map_or(48_000, |d| decode_watermark_samples(d.spec()));
+                    // A locally restored subtrack can have less than one buffer left.
+                    // Keep the decoder seekable until resume, instead of decoding to EOF.
                     let paused_and_buffered = !shared.playing.load(Ordering::Relaxed)
-                        && shared.ring.len() > watermark;
+                        && (stream_request.is_none() || shared.ring.len() > watermark);
                     let waiting_command = if dec.is_none() || paused_and_buffered {
                         let Ok(command) = rx.recv() else { break; };
                         Some(command)
@@ -548,8 +583,18 @@ impl Engine {
                     };
                     for QueuedCommand { command: cmd, cancel, seek } in waiting_command.into_iter().chain(rx.try_iter()) {
                         match cmd {
-                            Command::Play(_) | Command::PlayRange { .. } | Command::LoadPaused { .. } | Command::PlayStream { .. } => {
+                            Command::Play(_) | Command::PlayRange { .. } | Command::PlaySection { .. } | Command::LoadPaused { .. } | Command::LoadRangePaused { .. } | Command::PlayStream { .. } => {
+                                section = None;
+                                skip_frames = 0;
+                                pass = 1;
+                                let mut requested_section = None;
                                 let (path, mut decoder, duration_hint, paused_at, req_range) = match cmd {
+                                    Command::PlaySection { path, start, end, a, b, passes } => {
+                                        stream_request = None;
+                                        let decoder = Decoder::open(&path);
+                                        requested_section = Some((a, b, passes));
+                                        (path, decoder, 0.0, Some(a), Some((start.max(0.), end)))
+                                    }
                                     Command::Play(path) => {
                                         stream_request = None;
                                         let decoder = Decoder::open(&path);
@@ -559,6 +604,11 @@ impl Engine {
                                         stream_request = None;
                                         let decoder = Decoder::open(&path);
                                         (path, decoder, 0.0, None, Some((start.max(0.0), end)))
+                                    }
+                                    Command::LoadRangePaused { path, start, end, position } => {
+                                        stream_request = None;
+                                        let decoder = Decoder::open(&path);
+                                        (path, decoder, 0.0, Some(position), Some((start.max(0.0), end)))
                                     }
                                     Command::LoadPaused { path, position } => {
                                         stream_request = None;
@@ -609,18 +659,42 @@ impl Engine {
                                 range_end_secs = None;
                                 decoded_frames = 0;
                                 if let (Some((r_start, r_end)), Ok(opened)) = (req_range, &mut decoder) {
-                                    if r_start > 0.05 {
-                                        if let Ok(reached) = opened.seek_position(r_start) {
-                                            range_start_secs = reached;
+                                    range_start_secs = r_start;
+                                    range_end_secs = r_end.filter(|&e| e > r_start);
+                                    let end = range_end_secs.unwrap_or(opened.duration());
+                                    let offset = paused_at.filter(|&t| t.is_finite() && t > 0.0
+                                        && (end <= 0.0 || t + r_start < end)).unwrap_or(0.0);
+                                    if r_start + offset > 0.0 {
+                                        match opened.seek_position(r_start + offset) {
+                                            Ok(reached) => {
+                                                let rate = f64::from(opened.spec().sample_rate);
+                                                start_frame = ((reached - r_start).max(0.0) * rate).round() as u64;
+                                                decoded_frames = start_frame;
+                                            }
+                                            Err(error) => decoder = Err(error),
                                         }
                                     }
-                                    range_end_secs = r_end.filter(|&e| e > range_start_secs);
                                 } else if let (Some(position), Ok(opened)) = (paused_at, &mut decoder)
                                     && position.is_finite() && position > 0.5
                                     && (opened.duration() <= 0.0 || position < opened.duration()) {
                                     match opened.seek_position(position) {
                                         Ok(reached) => start_frame = (reached * f64::from(opened.spec().sample_rate)).round() as u64,
                                         Err(_) => decoder = Decoder::open(&path),
+                                    }
+                                }
+                                if let (Some((a, b, passes)), Ok(d)) = (requested_section, &decoder) {
+                                    let rate = f64::from(d.spec().sample_rate);
+                                    let end = range_end_secs.unwrap_or(d.duration()) - range_start_secs;
+                                    let from = (a * rate).round() as u64;
+                                    let to = (b.min(end) * rate).round() as u64;
+                                    if a.is_finite() && b.is_finite() && a >= 0. && to > from && to - from >= 64 {
+                                        let start = from.max(start_frame);
+                                        if to > start {
+                                            section = Some(Section { start, end: to, passes });
+                                            skip_frames = start - start_frame;
+                                            start_frame = start;
+                                            decoded_frames = start;
+                                        }
                                     }
                                 }
                                 dec = decoder.ok();
@@ -657,6 +731,7 @@ impl Engine {
                                     st.duration = dur;
                                     st.track = path;
                                     st.gapless_origin = None;
+                                    st.section = section;
                                     st.ended = false;
                                     st.stream_ready = None;
                                     st.stream_wait = d.stream_wait();
@@ -673,7 +748,7 @@ impl Engine {
                                     report_stream_failure(&shared, stream_request.as_ref());
                                 }
                                 shared.decode_done.store(false, Ordering::Relaxed);
-                                shared.playing.store(dec.is_some() && paused_at.is_none(), Ordering::Relaxed);
+                                shared.playing.store(dec.is_some() && (paused_at.is_none() || requested_section.is_some()), Ordering::Relaxed);
                                 output.unpark();
                             }
                             Command::QueueNext(_) | Command::QueueNextTracked { .. } | Command::ClearNext => {
@@ -713,6 +788,9 @@ impl Engine {
                                 shared.decode_done.store(false, Ordering::Relaxed);
                                 let mut st = shared.state.lock().unwrap();
                                 st.gapless_origin = None;
+                                st.section = None;
+                                section = None;
+                                skip_frames = 0;
                                 st.ended = false;
                                 st.exact_pcm = false;
                                 st.dsd_dop = false;
@@ -763,6 +841,9 @@ impl Engine {
                         let rel_secs = (reached - range_start_secs).max(0.0);
                         let rel_frames = (rel_secs * rate).round() as u64;
                         decoded_frames = rel_frames;
+                        skip_frames = 0;
+                        section = None;
+                        shared.state.lock().unwrap().section = None;
                         wait_for_output = Some(reset_position(&shared, rel_frames, seek, true));
                         output.unpark();
                     }
@@ -790,6 +871,9 @@ impl Engine {
                     let Some(d) = dec.as_mut() else {
                         continue;
                     };
+                    if stream_request.is_none() && !shared.playing.load(Ordering::Relaxed) {
+                        continue;
+                    }
                     if chunk_offset < chunk.len() {
                         let channels = d.spec().channels.max(1) as usize;
                         let written = shared.ring.push_available(&chunk[chunk_offset..], channels);
@@ -806,12 +890,40 @@ impl Engine {
                         std::thread::sleep(std::time::Duration::from_millis(2));
                         continue;
                     }
+                    // Turn at B before reading another packet, including when B
+                    // coincides with EOF. Already submitted audio stays intact.
+                    if let Some(span) = section
+                        && decoded_frames >= span.end && (span.passes == 0 || pass < span.passes)
+                    {
+                        let rate = f64::from(d.spec().sample_rate);
+                        let absolute = range_start_secs + span.start as f64 / rate;
+                        if let Ok(reached) = d.seek_position(absolute) {
+                            skip_frames = ((absolute - reached).max(0.) * rate).round() as u64;
+                            decoded_frames = span.start;
+                            pass = pass.saturating_add(1);
+                        } else {
+                            shared.state.lock().unwrap().section = None;
+                            section = None;
+                        }
+                    }
                     chunk.clear();
                     chunk_offset = 0;
                     let eof = match d.next_chunk(&mut chunk) {
                         Ok(false) => {
                             let ch = d.spec().channels.max(1) as usize;
                             let sr = d.spec().sample_rate.max(1);
+                            if skip_frames > 0 {
+                                let skip = skip_frames.min((chunk.len() / ch) as u64);
+                                skip_frames -= skip;
+                                chunk.drain(..skip as usize * ch);
+                                if chunk.is_empty() { continue; }
+                            }
+                            if let Some(span) = section
+                                && (span.passes == 0 || pass < span.passes)
+                            {
+                                let left = span.end.saturating_sub(decoded_frames);
+                                chunk.truncate((left as usize).saturating_mul(ch));
+                            }
                             let mut hit_end = false;
                             if let Some(end_abs) = range_end_secs {
                                 let max_frames = ((end_abs - range_start_secs).max(0.0) * f64::from(sr)).round() as u64;
@@ -881,6 +993,7 @@ impl Engine {
                             shared.playing.store(false, Ordering::Relaxed);
                             continue;
                         }
+                        section = None;
                         // Gapless: keep the stream and ring alive, swap decoder.
                         let queued = next.take().and_then(|(path, origin)| {
                             Decoder::open(&path).ok().map(|decoder| (path, decoder, origin))
@@ -918,7 +1031,7 @@ impl Engine {
             return;
         }
         let mut current = self.stream_cancel.lock().unwrap();
-        if matches!(&c, Command::Play(_) | Command::LoadPaused { .. } | Command::PlayStream { .. } | Command::Stop) {
+        if matches!(&c, Command::Play(_) | Command::PlayRange { .. } | Command::PlaySection { .. } | Command::LoadPaused { .. } | Command::LoadRangePaused { .. } | Command::PlayStream { .. } | Command::Stop) {
             if let Some(previous) = current.take() {
                 previous.store(true, Ordering::Release);
             }
@@ -930,7 +1043,7 @@ impl Engine {
         } else {
             None
         };
-        if matches!(&c, Command::Pause | Command::LoadPaused { .. } | Command::Stop) {
+        if matches!(&c, Command::Pause | Command::LoadPaused { .. } | Command::LoadRangePaused { .. } | Command::Stop) {
             self.shared.playing.store(false, Ordering::Relaxed);
             self.output.unpark();
         } else if matches!(&c, Command::Resume) && current.is_some() {
@@ -1024,7 +1137,9 @@ impl Engine {
             && st.output_rate == st.spec.sample_rate
             && (st.volume - 1.0).abs() < 1e-6
             && st.output_bits >= st.spec.bit_depth;
+        let (frames, section_pass) = st.section.map_or((frames, None), |span| span.position(frames));
         Snapshot {
+            section_pass,
             playing: self.shared.playing.load(Ordering::Relaxed),
             position: frames as f64 / st.spec.sample_rate.max(1) as f64,
             duration: st.duration,
@@ -1260,6 +1375,44 @@ mod tests {
             let snap = engine.snapshot();
             snap.output_open && snap.output_error.is_none() && snap.position > stopped.position
         });
+    }
+
+    #[test]
+    fn local_section_loops_exact_frames_inside_cue_and_then_continues() {
+        let sink = crate::NullSink::new();
+        let written = sink.written.clone();
+        let e = Engine::spawn(move || Box::new(sink));
+        let path = fixture_named("repeat-section-cue.wav");
+        e.command(Command::PlaySection { path, start: 0.25, end: Some(1.05),
+            a: 0.1, b: 0.3, passes: 3 });
+        wait_until("second pass", || e.snapshot().section_pass == Some(2));
+        assert!(e.snapshot().position < 0.34);
+        wait_until("end after final pass", || e.snapshot().ended);
+        let s = e.snapshot();
+        assert_eq!(s.section_pass, None);
+        assert!((s.position - 0.8).abs() < 0.002);
+        let expected = (1.10 * f64::from(s.spec.sample_rate)).round() as u64;
+        assert!(written.load(Ordering::Relaxed).abs_diff(expected) <= 2);
+    }
+
+    #[test]
+    fn cue_resume_is_silent_and_seeks_in_track_time() {
+        let sink = crate::NullSink::new();
+        let written = sink.written.clone();
+        let e = Engine::spawn(move || Box::new(sink));
+        let path = fixture_named("resume-cue.wav");
+        e.command(Command::LoadRangePaused { path: path.clone(), start: 0.25,
+            end: Some(1.05), position: 0.40 });
+        wait_until("CUE restored", || e.snapshot().track == path && e.snapshot().position > 0.36);
+        let s = e.snapshot();
+        assert!(!s.playing && (s.duration - 0.80).abs() < 0.001);
+        assert!((s.position - 0.40).abs() < 0.03);
+        e.command(Command::Seek(0.60));
+        wait_until("relative seek", || (e.snapshot().position - 0.60).abs() < 0.03);
+        assert_eq!(written.load(Ordering::Relaxed), 0);
+        e.command(Command::Resume);
+        wait_until("end of CUE subtrack", || e.snapshot().ended);
+        assert!(e.snapshot().position < 0.86);
     }
 
     #[test]

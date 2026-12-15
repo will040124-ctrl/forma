@@ -129,6 +129,7 @@ struct WindowInvalidatorInner {
     #[cfg(feature = "profiler")]
     pub window_id: WindowId,
     pub dirty: bool,
+    transition_frame: bool,
     pub draw_phase: DrawPhase,
     pub dirty_views: FxHashSet<EntityId>,
     pub update_count: usize,
@@ -161,6 +162,7 @@ impl WindowInvalidator {
                 #[cfg(feature = "profiler")]
                 window_id,
                 dirty: true,
+                transition_frame: false,
                 draw_phase: DrawPhase::None,
                 dirty_views: FxHashSet::default(),
                 update_count: 0,
@@ -1987,6 +1989,16 @@ impl Window {
                     should_throttle && !active.get() && !high_rate_input;
                 let (thermal_state, power_mode) =
                     power_state.unwrap_or((ThermalState::Nominal, crate::PowerMode::Unknown));
+                // A short, user-initiated transition can cross the activation
+                // boundary. Keep the normal limits on power, heat and idle work.
+                let inactive_frame_interval = if inactive_without_high_rate_input
+                    && has_next_frame_callbacks
+                    && invalidator.inner.borrow().transition_frame
+                {
+                    inactive_frame_interval.map(|d| d.min(Duration::from_micros(16_667)))
+                } else {
+                    inactive_frame_interval
+                };
                 let min_frame_interval = minimum_frame_interval(
                     should_throttle,
                     inactive_without_high_rate_input,
@@ -2045,6 +2057,10 @@ impl Window {
                     return;
                 }
 
+                // Clear only on delivery. A deferred callback still needs its frame.
+                if has_next_frame_callbacks {
+                    invalidator.inner.borrow_mut().transition_frame = false;
+                }
                 let pending_next_frame_callbacks = next_frame_callbacks.take();
                 if !pending_next_frame_callbacks.is_empty() {
                     handle
@@ -3100,6 +3116,15 @@ impl Window {
     pub fn request_animation_frame(&self) {
         let entity = self.current_view();
         self.on_next_frame(move |_, cx| cx.notify(entity));
+    }
+
+    /// Request one animation frame for a user-initiated window transition.
+    /// Allows up to 60 Hz when inactive without sustaining high-rate input
+    /// or relaxing low-power and thermal limits. Normal animation requests
+    /// use the configured inactive interval again after this callback.
+    pub fn request_transition_frame(&self) {
+        self.invalidator.inner.borrow_mut().transition_frame = true;
+        self.request_animation_frame();
     }
 
     pub(crate) fn advance_scene_animations(&mut self, cx: &App) {

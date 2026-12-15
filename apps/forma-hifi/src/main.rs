@@ -2,6 +2,10 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod desktop;
+#[cfg(windows)]
+mod win_shell;
 mod desktop_lyrics;
 mod hub;
 mod immersive;
@@ -9,9 +13,12 @@ mod library_mgr;
 mod local_artwork;
 mod lyric_backdrop;
 mod lyric_sources;
+mod lyric_workshop;
 mod lyrics_page;
 #[cfg(target_os = "windows")]
 mod media_controls;
+mod music_map;
+mod sonic;
 mod nebbia_ink;
 mod netease;
 mod online_audio;
@@ -43,7 +50,39 @@ fn main() {
         .and_then(|pair|lyrics_page::LyricStyle::CURATED.into_iter().find(|s|s.id()==pair[1] && s.has_performance()))
         .unwrap_or(lyrics_page::LyricStyle::Monet);
     #[cfg(windows)]
-    let (preview, _profile) = if let Some(i) = args.iter().position(|arg| arg == "--preview-lyrics") {
+    let atlas_preview = args.iter().any(|a| a == "--preview-atlas");
+    #[cfg(windows)]
+    let space_preview = !atlas_preview && !args.iter().any(|a| a == "--preview-lyrics")
+        && args.iter().any(|a| a == "--preview-space");
+    #[cfg(not(windows))]
+    let space_preview = false;
+    #[cfg(windows)]
+    if space_preview {
+        let Some(base) = std::env::var_os("LOCALAPPDATA").filter(|p| !p.is_empty()) else {
+            return;
+        };
+        let profile = PathBuf::from(base).join("Forma-v05-preview");
+        if std::fs::create_dir_all(&profile).is_err() {
+            return;
+        }
+        // SAFETY: process-local overrides before GPUI, shell and audio threads start.
+        unsafe {
+            std::env::set_var("APPDATA", &profile);
+            std::env::set_var("LOCALAPPDATA", &profile);
+        }
+    }
+    #[cfg(windows)]
+    let (preview, _profile) = if atlas_preview {
+        let Ok(profile) = tempfile::Builder::new().prefix("forma-atlas-").tempdir() else {
+            return;
+        };
+        // Isolated audition. Never read or write the normal player profile.
+        unsafe {
+            std::env::set_var("APPDATA", profile.path());
+            std::env::set_var("LOCALAPPDATA", profile.path());
+        }
+        (None, Some(profile))
+    } else if let Some(i) = args.iter().position(|arg| arg == "--preview-lyrics") {
         use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MessageBoxW};
         use windows::core::w;
         let track = args.get(i + 1)
@@ -68,14 +107,24 @@ fn main() {
             std::env::set_var("APPDATA", profile.path());
             std::env::set_var("LOCALAPPDATA", profile.path());
         }
-        match preview_style {
-            lyrics_page::LyricStyle::Monet=>lyrics_page::warm_monet_preview(),
-            lyrics_page::LyricStyle::Roma=>lyrics_page::warm_roma_preview(),
-            _=>{}
+        if preview_style == lyrics_page::LyricStyle::Monet {
+            lyrics_page::warm_monet_preview();
         }
         (Some(track), Some(profile))
     } else {
         (None, None)
+    };
+    // Auditions run in an isolated profile and never take the regular
+    // player's tray, keyboard shortcuts or activation endpoint.
+    #[cfg(windows)]
+    let service = if !atlas_preview && preview.is_none() && !args.iter().any(|s| s == "--capture-desktop-lyrics") {
+        match win_shell::WinShell::start(space_preview) {
+            Ok(win_shell::WinShellStartup::ActivatedExisting) => return,
+            Ok(win_shell::WinShellStartup::Primary(shell)) => Some(Ok(shell)),
+            Err(message) => Some(Err(message)),
+        }
+    } else {
+        None
     };
     let dir = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -97,7 +146,15 @@ fn main() {
             library_dirs.push(PathBuf::from(v));
         }
     } else {
-        library_dirs = state::saved_library_dirs();
+        #[cfg(windows)]
+        if (atlas_preview || space_preview && state::saved_library_dirs().is_empty())
+            && let Some(path) = std::env::current_exe().ok().and_then(|p| p.parent().map(|dir| dir.join("试听曲库")))
+        {
+            library_dirs.push(path);
+        }
+        if library_dirs.is_empty() {
+            library_dirs = state::saved_library_dirs();
+        }
     }
     if library_dirs.is_empty() {
         library_dirs.push(dir);
@@ -135,7 +192,7 @@ fn main() {
                 window_bounds: Some(WindowBounds::Maximized(restore)),
                 window_min_size: Some(size(px(640.0), px(420.0))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("forma".into()),
+                    title: Some(if space_preview { "Forma · v0.5 预览" } else { "forma" }.into()),
                     appears_transparent: cfg!(target_os = "windows"),
                     ..Default::default()
                 }),
@@ -150,6 +207,10 @@ fn main() {
             }),
         )
         .expect("open forma window");
+        #[cfg(windows)]
+        if let Some(service) = service {
+            desktop::attach(entity, service, cx);
+        }
         cx.on_window_closed(move |cx, closed| {
             if closed == entity.window_id() {
                 for handle in cx.windows() {
@@ -199,6 +260,10 @@ fn main() {
             }).detach();
             let owner = cx.weak_entity();
             window.on_window_should_close(cx, move |window, cx| {
+                #[cfg(windows)]
+                if desktop::mini::restore_main(cx) || desktop::hide_on_close(window, cx) {
+                    return false;
+                }
                 if let Some(owner) = owner.upgrade() {
                     owner.update(cx, |state, _| {
                         state.stage_backdrop.clear(window);
@@ -210,6 +275,11 @@ fn main() {
                 true
             });
             let app = cx.entity();
+            #[cfg(windows)]
+            if atlas_preview {
+                s.set_auto_scene(true, cx);
+                s.open_atlas(cx);
+            }
             #[cfg(windows)]
             if let Some(track) = preview {
                 s.select_stage_scene(preview_style, cx);

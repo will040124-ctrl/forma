@@ -7,7 +7,7 @@ use gpui::{AnyElement, FontWeight, HighlightStyle, StyledText, TextRun, WrappedL
 
 mod studio;
 #[cfg(windows)]
-pub(crate) use studio::{reel_prepared, warm_monet_preview, warm_roma_preview};
+pub(crate) use studio::{reel_prepared, warm_monet_preview};
 pub(crate) use studio::fonts::{LyricFont, StageFonts, display_family};
 
 /* ─────────── styles ─────────── */
@@ -35,10 +35,11 @@ pub enum LyricStyle {
     Monet,
     Album,
     Mad,
+    Coast,
 }
 
 impl LyricStyle {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Scroll,
         Self::Classic,
         Self::Partita,
@@ -59,15 +60,17 @@ impl LyricStyle {
         Self::Monet,
         Self::Album,
         Self::Mad,
+        Self::Coast,
     ];
 
     /// All entry points expose the same set. Old IDs stay readable so
     /// existing installations can transition without losing saved settings.
-    pub const CURATED: [Self; 6] = [
+    pub const CURATED: [Self; 7] = [
         Self::Roma,
         Self::Monet,
         Self::Album,
         Self::Mad,
+        Self::Coast,
         Self::Nebbia,
         Self::Scroll,
     ];
@@ -91,7 +94,11 @@ impl LyricStyle {
     }
 
     pub fn has_performance(self) -> bool {
-        matches!(self, Self::Roma | Self::Monet | Self::Album | Self::Mad)
+        matches!(self, Self::Roma | Self::Monet | Self::Album | Self::Mad | Self::Coast)
+    }
+
+    pub fn uses_rhythm(self) -> bool {
+        matches!(self, Self::Mad | Self::Coast)
     }
 
     pub fn is_kinetic(self) -> bool {
@@ -118,6 +125,7 @@ impl LyricStyle {
             Self::Cut => StageBackdropMode::Newsprint,
             Self::Scatter => StageBackdropMode::Midnight,
             Self::Inversion | Self::Mad => StageBackdropMode::Duotone,
+            Self::Coast => StageBackdropMode::Coast,
             Self::Mirror => StageBackdropMode::Aqua,
             Self::Strings => StageBackdropMode::Resonance,
             Self::Claddagh3D => StageBackdropMode::LiquidChrome,
@@ -137,6 +145,7 @@ impl LyricStyle {
             Self::Monet => "莫奈 · 伞下的夏天",
             Self::Album => "专辑取色 · 漏掉的一拍",
             Self::Mad => "MAD · 破格",
+            Self::Coast => "海风电车",
             Self::Cut => "切镜 · 朱日折光",
             Self::Scatter => "星图 · 金线星尘",
             Self::Inversion => "反相 · 暗房曝光",
@@ -175,6 +184,7 @@ impl LyricStyle {
             Self::Monet => "monet",
             Self::Album => "album-color",
             Self::Mad => "mad",
+            Self::Coast => "coast",
             Self::Cut => "cut",
             Self::Scatter => "scatter",
             Self::Inversion => "inversion",
@@ -190,6 +200,7 @@ impl LyricStyle {
             Self::Monet => (0xe0ecd9, 0x192e43, 0x664778),
             Self::Album => (0x172d92, 0xfff6e5, 0xff4125),
             Self::Mad => (0xd4fa20, 0x101012, 0x101012),
+            Self::Coast => (0x1556a8, 0xfffbf4, 0xffda81),
             Self::Cut => (0xf3f0e6, 0x242326, 0xbd311f),
             Self::Scatter => (0x111625, 0xf2f2ff, 0xffdf96),
             Self::Inversion => (0x14121d, 0xfff3db, 0xff603b),
@@ -217,6 +228,7 @@ impl LyricStyle {
             Self::Monet => "莫奈",
             Self::Album => "专辑取色",
             Self::Mad => "MAD",
+            Self::Coast => "海风电车",
             Self::Cut => "切镜",
             Self::Scatter => "星图",
             Self::Inversion => "反相",
@@ -236,14 +248,45 @@ pub struct LoadedLine {
     pub words: Vec<(f64, f64, String)>,
     pub translation: Option<String>,
     pub romanization: Option<String>,
+    // Keep the flattened view for legacy layouts and the voices for the director.
     pub background: Vec<(f64, f64, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub background_vocals: Vec<folia_core::BackgroundVocal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub song_part: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_index: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
     pub is_chorus: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) framing: Option<crate::lyric_workshop::Framing>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LoadedLyrics {
     pub word_timed: bool,
     pub lines: Vec<LoadedLine>,
+}
+
+impl LoadedLine {
+    pub(crate) fn shift_time(&mut self, delta: f64, limit: f64) {
+        let shift = |v: f64| (v + delta).clamp(0., limit);
+        self.start = shift(self.start);
+        self.end = shift(self.end);
+        for (a, b, _) in self.words.iter_mut().chain(&mut self.background) {
+            *a = shift(*a);
+            *b = shift(*b);
+        }
+        for v in &mut self.background_vocals {
+            v.start = shift(v.start);
+            v.end = shift(v.end);
+            for word in &mut v.words {
+                word.start = shift(word.start);
+                word.end = shift(word.end);
+            }
+        }
+    }
 }
 
 impl LoadedLyrics {
@@ -305,7 +348,12 @@ pub(crate) fn from_parsed(p: folia_core::Lyrics) -> LoadedLyrics {
                             }
                         })
                         .collect(),
+                    background_vocals: l.background_vocals,
+                    song_part: l.song_part,
+                    block_index: l.block_index,
+                    agent_id: l.agent_id,
                     is_chorus: l.is_chorus,
+                    framing: None,
                 }
             })
             .collect(),
@@ -321,9 +369,11 @@ pub struct LyricDisplay {
     /// Use the host card's continuous corners. Immersive stages are full bleed.
     pub corner_radius: f32,
     pub song_id: u64,
+    pub(crate) visual: crate::state::track_visual::Performance,
     pub album: [u32; 6],
     pub style: LyricStyle,
     pub font: LyricFont,
+    pub(crate) mad_element: crate::music_map::MadElement,
     pub ink_ready: bool,
     pub translation: bool,
     pub romanization: bool,
@@ -332,6 +382,18 @@ pub struct LyricDisplay {
     pub browse_line: Option<f32>,
     pub scroll_pos: Option<f32>,
     pub audio_energy: (f32, f32),
+}
+
+impl LyricDisplay {
+    /// Apply once at the entry to either renderer, before looking up pages,
+    /// scores or films. The playback and analysis IDs stay unchanged.
+    fn for_performance(mut self) -> Self {
+        if self.style.has_performance() {
+            self.song_id = self.visual.arrangement(self.song_id);
+            self.reduced = self.visual.reduced(self.reduced);
+        }
+        self
+    }
 }
 
 struct LineMotion {
@@ -346,7 +408,7 @@ struct LineMotion {
 }
 
 impl LoadedLine {
-    fn timed(&self) -> folia_core::Line {
+    pub(crate) fn timed(&self) -> folia_core::Line {
         let line = self;
         folia_core::Line {
             text: line.text.clone(), start: line.start, end: line.end,
@@ -486,6 +548,7 @@ impl LyricStage {
             ((text.len(), text.len(), 0.0), next_line)
         };
         let colors = SweepColors {
+            trace: false,
             sung: rgb(theme_colors.0).into(),
             waiting: rgb(theme_colors.1).into(),
             outline: Some(rgb(theme_colors.2).into()),
@@ -510,7 +573,7 @@ impl LyricStage {
         let lines = &self.lyrics.lines;
         let active = self.lyrics.active(time);
         if display.style.is_kinetic() {
-            return self.render_kinetic(window, palette.accent, width, height, time, display, seek);
+            return self.render_kinetic(window, palette.accent, width, height, time, display.for_performance(), seek);
         }
         if !display.style.is_scrolling() && !display.reduced {
             return self.render_folia(palette, width, height, time, active, display, seek);
@@ -611,7 +674,7 @@ impl LyricStage {
             let text = self.text[index].clone();
             let foreground = if let Some(motion) = motion {
                 let sweep = highlight_front(&motion.glyphs, time, text.len());
-                let colors = SweepColors { sung: ink_color, waiting: ink_color.opacity(0.30), outline: None };
+                let colors = SweepColors { trace: !display.reduced && display.word_reveal, sung: ink_color, waiting: ink_color.opacity(0.30), outline: None };
                 div().relative().w_full().h_full().overflow_hidden()
                     .child(div().opacity(0.0).line_clamp(2).child(StyledText::new(text.clone())))
                     .child(sweep_text(text, font, colors, sweep, gpui::TextAlign::Left, &self.player_sweep).absolute().inset_0())
@@ -773,6 +836,7 @@ type SweepCache = Rc<RefCell<Option<Rc<SweepLayout>>>>;
 
 #[derive(Clone, Copy, PartialEq)]
 struct SweepColors {
+    trace: bool,
     sung: gpui::Hsla,
     waiting: gpui::Hsla,
     outline: Option<gpui::Hsla>,
@@ -868,6 +932,16 @@ fn sweep_text(
                     } else {
                         let left = layout.x_for_index(from - byte);
                         let right = if to - byte >= end { end_x } else { layout.x_for_index(to - byte) };
+                        // Follow only the sung cluster, without moving the reading baseline.
+                        if colors.trace && progress > 0.0 && right > left {
+                            let bloom = (std::f32::consts::PI * progress).sin().max(0.);
+                            let h = (line_height * 0.048).clamp(px(1.0), px(2.5));
+                            let w = (right - left) * (0.44 + 0.32 * bloom);
+                            let pos = point(origin.x + row_left + left - start_x + (right - left - w) * 0.5,
+                                y + line_height * (row as f32 + 0.94) - h);
+                            window.paint_quad(gpui::fill(rect(pos, size(w, h)), colors.sung.opacity(bloom * 0.66))
+                                .corner_radii(h * 0.5));
+                        }
                         (left - start_x + (right - left) * progress).max(px(0.0))
                     };
                     if x > px(0.0) {
@@ -1891,7 +1965,7 @@ impl LyricStage {
                 | LyricStyle::Depth3D
                 | LyricStyle::Nebbia | LyricStyle::Cut | LyricStyle::Scatter
                 | LyricStyle::Inversion | LyricStyle::Mirror | LyricStyle::Strings
-                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album | LyricStyle::Mad => unreachable!(),
+                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album | LyricStyle::Mad | LyricStyle::Coast => unreachable!(),
             };
             motion.ensure_rows(row_limit);
             let motion = &*motion;
@@ -1923,7 +1997,7 @@ impl LyricStage {
                         | LyricStyle::Depth3D
                         | LyricStyle::Nebbia | LyricStyle::Cut | LyricStyle::Scatter
                 | LyricStyle::Inversion | LyricStyle::Mirror | LyricStyle::Strings
-                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album | LyricStyle::Mad => unreachable!(),
+                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album | LyricStyle::Mad | LyricStyle::Coast => unreachable!(),
                     }
                 };
                 let featured = style == LyricStyle::Tilt && featured_row == Some(row);
@@ -2129,7 +2203,7 @@ impl LyricStage {
                 | LyricStyle::Depth3D
                 | LyricStyle::Nebbia | LyricStyle::Cut | LyricStyle::Scatter
                 | LyricStyle::Inversion | LyricStyle::Mirror | LyricStyle::Strings
-                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album | LyricStyle::Mad => unreachable!(),
+                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album | LyricStyle::Mad | LyricStyle::Coast => unreachable!(),
             };
             let offset = if leaving { -transition } else { 1.0 - transition };
             let breath = if leaving { 0.0 } else { line_breathing(time, display.audio_energy.0) };
@@ -3682,6 +3756,7 @@ mod tests {
             ("monet", "莫奈", "garden"),
             ("album-color", "专辑取色", "spectrum"),
             ("mad", "MAD", "duotone"),
+            ("coast", "海风电车", "coast"),
         ] {
             let style = LyricStyle::from_id(id);
             assert_eq!(style.name_zh(), name);
@@ -3696,7 +3771,7 @@ mod tests {
     #[test]
     fn scene_picker_keeps_reading_and_handwriting_alongside_art_themes() {
         let choices: Vec<_> = LyricStyle::CURATED.into_iter().map(LyricStyle::id).collect();
-        assert_eq!(choices, ["roma", "monet", "album-color", "mad", "nebbia", "scroll"]);
+        assert_eq!(choices, ["roma", "monet", "album-color", "mad", "coast", "nebbia", "scroll"]);
         for s in LyricStyle::ALL {
             assert_eq!(LyricStyle::from_id(s.id()), s);
             assert!(LyricStyle::CURATED.contains(&s.current_scene()));
@@ -3706,7 +3781,7 @@ mod tests {
 
     #[test]
     fn styles_expose_distinct_scenes_and_restore_monet() {
-        assert_eq!(LyricStyle::ALL.len(), 20);
+        assert_eq!(LyricStyle::ALL.len(), 21);
         assert_eq!(LyricStyle::Scroll.id(), "scroll");
         assert_eq!(LyricStyle::Cadenza.id(), "cadenza");
         assert_eq!(LyricStyle::Classic.name_zh(), "流光");
@@ -3735,7 +3810,7 @@ mod tests {
             assert!(!style.scene_label_zh().is_empty());
         }
         // Curated unified scenes map 1-to-1 to distinct companion backdrops.
-        assert_eq!(LyricStyle::CURATED.len(), 6);
+        assert_eq!(LyricStyle::CURATED.len(), 7);
         assert_eq!(LyricStyle::from_id("monet"), LyricStyle::Monet);
         assert!(LyricStyle::CURATED.iter().any(|style| style.id() == "monet"));
         let mut paired = std::collections::HashSet::new();
@@ -3798,6 +3873,26 @@ mod tests {
         for item in &items {
             assert!(item.x.is_finite() && item.y.is_finite());
         }
+    }
+
+    #[test]
+    fn ttml_metadata_survives_loading_and_cache_roundtrip() {
+        let raw = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div songPart="Chorus"><p begin="1s" end="4s" ttm:agent="v1"><span begin="1s" end="3s">天光</span><span ttm:role="x-bg" ttm:agent="v2"><span begin="2s" end="3s">回响</span></span></p></div></body></tt>"#;
+        let parsed = from_parsed(folia_lyrics::parse_file("ttml", raw, ""));
+        let line = parsed.lines.iter().find(|l| l.is_chorus).unwrap();
+        assert_eq!(line.song_part.as_deref(), Some("Chorus"));
+        assert_eq!(line.block_index, Some(1));
+        assert_eq!(line.agent_id.as_deref(), Some("v1"));
+        assert_eq!(line.background_vocals[0].agent_id.as_deref(), Some("v2"));
+        assert_eq!(line.background[0].2, "回响");
+        let mut value = serde_json::to_value(line).unwrap();
+        let cached: LoadedLine = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(cached.background_vocals, line.background_vocals);
+        for key in ["background_vocals", "agent_id", "block_index", "song_part"] {
+            value.as_object_mut().unwrap().remove(key);
+        }
+        let old: LoadedLine = serde_json::from_value(value).unwrap();
+        assert!(old.background_vocals.is_empty() && old.song_part.is_none());
     }
 
     #[test]

@@ -24,7 +24,7 @@ pub use kawase::BlurredBackdrop;
 pub use nebbia::{NebbiaCover, NebbiaDrop, NebbiaMode, NebbiaSettings, NebbiaWipe};
 
 #[cfg(windows)]
-pub use d3d11::{GpuAether, oil_stage, reels};
+pub use d3d11::{GpuAether, atlas, oil_stage, reels};
 #[cfg(all(windows, test))]
 pub(crate) use d3d11::GpuContext;
 

@@ -66,17 +66,37 @@ pub(crate) fn set_desktop_blur(window: &Window, enabled: bool) {
     });
 }
 
+fn suppress_system_frame(hwnd: HWND) {
+    const DWM_COLOR_NONE: u32 = 0xffff_fffe;
+    set(hwnd, DWMWA_BORDER_COLOR, DWM_COLOR_NONE);
+    set(hwnd, DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED.0 as u32);
+    set(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0 as u32);
+}
+
+/// While the main surface contracts, only the application draws its edge.
+pub(crate) fn compact_chrome(window: &Window, compact: bool) {
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_TRANSITIONS_FORCEDISABLED, DWMWCP_DEFAULT, DWMNCRP_USEWINDOWSTYLE,
+    };
+    with_hwnd(window, |hwnd| {
+        set(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, u32::from(compact));
+        if compact {
+            suppress_system_frame(hwnd);
+        } else {
+            set(hwnd, DWMWA_NCRENDERING_POLICY, DWMNCRP_USEWINDOWSTYLE.0 as u32);
+            set(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT.0 as u32);
+        }
+    });
+}
+
 pub(crate) fn lyrics_frame(
     window: &Window,
     radius: Option<f32>,
     click_through: bool,
     always_on_top: bool,
 ) {
-    const DWM_COLOR_NONE: u32 = 0xffff_fffe;
     with_hwnd(window, |hwnd| {
-        set(hwnd, DWMWA_BORDER_COLOR, DWM_COLOR_NONE);
-        set(hwnd, DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED.0 as u32);
-        set(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0 as u32);
+        suppress_system_frame(hwnd);
         let mut ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
         ex_style = (ex_style | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
         if click_through {

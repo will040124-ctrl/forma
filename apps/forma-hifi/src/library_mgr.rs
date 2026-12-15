@@ -940,7 +940,8 @@ impl AppState {
                 track.disc_no = disc;
             }
         }
-        self.rebuild_local_shelves();
+        // Tag edits leave both track indices and their decoded audio intact.
+        self.refresh_local_metadata();
     }
 
     pub(crate) fn request_delete_tracks(

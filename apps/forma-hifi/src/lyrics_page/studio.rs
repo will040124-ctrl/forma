@@ -29,6 +29,7 @@ fn score(lines: &[LoadedLine]) -> Vec<Shot> {
                 let line = &lines[end];
                 if !short(line)
                     || line.is_chorus != first.is_chorus
+                    || line.framing != first.framing
                     || line.end - first.start > 5.5
                     || line.start - lines[end - 1].end > 0.58
                 {
@@ -185,7 +186,7 @@ fn split(line: &LoadedLine, style: LyricStyle) -> Vec<Phrase> {
     let max_groups = match style {
         LyricStyle::Monet if chars.len() <= 3 => 1,
         LyricStyle::Monet if chars.len() <= 7 => 2,
-        LyricStyle::Roma | LyricStyle::Album | LyricStyle::Mad if chars.len() <= 9 => 2,
+        LyricStyle::Roma | LyricStyle::Album | LyricStyle::Mad | LyricStyle::Coast if chars.len() <= 9 => 2,
         LyricStyle::Scatter => 8,
         LyricStyle::Inversion => 4,
         _ => {
@@ -574,18 +575,21 @@ pub(crate) use monet::native::warm_monet_preview;
 mod paint;
 mod reels;
 #[cfg(windows)]
-pub(crate) use reels::native::{reel_prepared, warm_roma_preview};
+pub(crate) use reels::native::reel_prepared;
 mod timing;
+mod letter_motion;
 use timing::Letter;
 #[cfg(all(test, windows))]
 mod preview;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PageKey {
+    reduced: bool,
     song: u64,
     shot: usize,
     style: LyricStyle,
     font: LyricFont,
+    plate: Option<u8>,
     width: u32,
     height: u32,
     dpi: u32,
@@ -635,8 +639,48 @@ struct Page {
     end: f64,
 }
 
+// Framing is evaluated after typography so a long bilingual verse keeps its
+// safe area. The same transform feeds the type, its hitboxes and shader mask.
+fn frame_line(frame: &mut director::Frame, page: &Page, shot: crate::lyric_workshop::Framing, w: f32, h: f32) {
+    use crate::lyric_workshop::Framing;
+    let Some(mut bounds) = page.pieces.first().map(|p| p.place.area) else { return; };
+    for item in &page.pieces[1..] {
+        let r = item.place.area;
+        let x1 = (bounds.x + bounds.w).max(r.x + r.w);
+        let y1 = (bounds.y + bounds.h).max(r.y + r.h);
+        bounds.x = bounds.x.min(r.x);
+        bounds.y = bounds.y.min(r.y);
+        bounds.w = x1 - bounds.x;
+        bounds.h = y1 - bounds.y;
+    }
+    let (x, scale) = match shot {
+        Framing::Wide => (0.5, 0.75),
+        Framing::Close => (0.5, 1.25),
+        Framing::Left => (0.31, 0.92),
+        Framing::Right => (0.69, 0.92),
+    };
+    let body = (frame.bottom - frame.top).max(1.);
+    let mid_y = bounds.y + bounds.h * 0.5;
+    let y = frame.point(bounds.x, mid_y)[1];
+    frame.zoom = (frame.zoom * scale)
+        .min(0.88 * w / bounds.w.max(1.))
+        .min(0.90 * body / bounds.h.max(1.));
+    let half = bounds.w * frame.zoom * 0.5;
+    let height = bounds.h * frame.zoom * 0.5;
+    let cx = (w*x).clamp(half + 0.04*w, 0.96*w - half);
+    let cy = y.clamp(frame.top + height, frame.top + body - height);
+    frame.left = cx - frame.zoom * (bounds.x + bounds.w * 0.5);
+    frame.water = cy - frame.zoom * (mid_y - frame.baseline);
+    if let Some(take) = frame.take.as_mut() {
+        let pos = cx/w;
+        take.words = [if take.flip {1.-pos} else {pos}, cy/h, half/w, height/h];
+        take.glint = [pos, cy/h];
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Cache {
+    music: Option<crate::music_map::SyncMap>,
     shots: OnceCell<Vec<Shot>>,
     direction: RefCell<Option<Rc<director::Score>>>,
     wrap: RefCell<super::ClassicWrap>,
@@ -866,18 +910,44 @@ impl Cache {
         index: usize,
         style: LyricStyle,
         font: LyricFont,
+        reduced: bool,
         w: f32,
         h: f32,
         song: u64,
         score: Option<&director::Score>,
     ) -> Rc<Page> {
         let shot = self.shot(lines, index, style, song);
+        let plate = if style.uses_rhythm() || (style == LyricStyle::Roma && !reduced) {
+            let slot = reels::cache_slot(style);
+            score.and_then(|s| s.films[slot]
+                .get_or_init(|| reels::Sequence::with_music(lines, style, s.seed, self.music.as_ref()))
+                .plate(lines[index].start))
+        } else {
+            None
+        };
+        let plate = if style == LyricStyle::Coast {
+            reels::Sequence::coastal_plate(plate)
+        } else {
+            plate
+        };
+        let requested_font = font;
+        let font = if style == LyricStyle::Roma {
+            reels::Sequence::roma_face(plate, font)
+        } else if style == LyricStyle::Mad && font == LyricFont::Auto
+            && reels::Sequence::auto_song_face(plate)
+        {
+            LyricFont::Song
+        } else {
+            font
+        };
         let shared_line = matches!(style, LyricStyle::Mirror | LyricStyle::Strings);
         let key = PageKey {
+            reduced,
             song,
             shot: shot.lines.start,
             style,
-            font,
+            font: requested_font,
+            plate,
             width: w.to_bits(),
             height: h.to_bits(),
             dpi: window.scale_factor().to_bits(),
@@ -895,7 +965,11 @@ impl Cache {
                 continue;
             }
             let phrases = split(line, style);
-            let focus = emphasis(&phrases, &line.text);
+            let focus = if reels::Sequence::final_phrase(style, plate) && phrases.len() == 2 {
+                1
+            } else {
+                emphasis(&phrases, &line.text)
+            };
             let zone = zone(style, &shot, line_ix, w, h);
             let on_wind = cfg!(windows)
                 && style == LyricStyle::Monet
@@ -907,7 +981,9 @@ impl Cache {
                         .get_or_init(|| monet::Sequence::compile(lines, s.seed));
                     garden.wind_at(line.start, s.seed)
                 });
-            let vertical = !on_wind && stacked(style, &shot, &line.text) && zone.h * 3.85 >= zone.w;
+            let standing = cfg!(feature="mad-studies") && style == LyricStyle::Mad && plate==Some(9)
+                && line.text.chars().count()<=12 && line.text.chars().all(timing::cjk);
+            let vertical = standing || (!on_wind && stacked(style, &shot, &line.text) && zone.h * 3.85 >= zone.w);
             let probe:SharedString=line.text.chars()
                 .filter(|c|matches!(c,'々'|'ぁ'..='ヿ'|'\u{3400}'..='\u{9fff}'|'\u{20000}'..='\u{2fa1f}'))
                 .take(160).collect::<String>().into();
@@ -927,11 +1003,25 @@ impl Cache {
                         .get_or_init(|| fonts::typeface(window, style, font, hero, &probe, latin))
                 })
                 .collect::<Vec<_>>();
-            let plans: Vec<_> = texts
+            let mut plans: Vec<_> = texts
                 .iter()
                 .enumerate()
                 .map(|(i, text)| timing::tracked(text, style, i == focus))
                 .collect();
+            for (i, plan) in plans.iter_mut().enumerate() {
+                let automatic = requested_font == LyricFont::Auto;
+                if style == LyricStyle::Roma {
+                    timing::carve(window, &texts[i], plan, &phrases[i].glyphs,
+                        &probe, automatic, i == focus);
+                } else if style.has_performance() {
+                    let direction = timing::Direction {
+                        style, plate, automatic, vertical, reduced, hero: i == focus,
+                        long_line: phrases.len() >= 3,
+                        seed: song.rotate_left(17) ^ (line_ix as u64 * 37 + i as u64),
+                    };
+                    direction.apply(window, &texts[i], plan, &phrases[i].glyphs, &probe);
+                }
+            }
             let widths = texts
                 .iter()
                 .enumerate()
@@ -942,12 +1032,12 @@ impl Cache {
                     timing::measure(window, text, &plans[i], faces[i])
                 })
                 .collect::<Vec<_>>();
-            let layout = if reels::enabled(style) {
-                reels::layout(style, zone, &widths, focus, shot.motif)
+            let layout = if vertical {
+                columns(zone, &widths, focus, shot.motif)
+            } else if reels::enabled(style) {
+                reels::layout(style, zone, &widths, focus, shot.motif, plate)
             } else if on_wind {
                 monet::on_wind(zone, &widths)
-            } else if vertical {
-                columns(zone, &widths, focus, shot.motif)
             } else if shared_line {
                 on_line(style, w, h, &widths, focus, shot.motif)
             } else {
@@ -990,7 +1080,9 @@ impl Cache {
                         let mut cell = place;
                         cell.area.y += pitch * j as f32;
                         cell.area.h = pitch;
-                        let unit = timing::Unit::single(r.len());
+                        let unit = plans[i].get_mut(j)
+                            .map(|u| u.vertical_cell(r.len()))
+                            .unwrap_or_else(|| timing::Unit::single(r.len()));
                         add(
                             text[r].to_owned().into(),
                             cell,
@@ -1076,16 +1168,17 @@ fn vocal_visibility(lines: &[LoadedLine], range: &Range<usize>, now: f64) -> f32
 }
 
 impl LyricDisplay {
-    pub(crate) fn instrumental(self, w: f32, h: f32, now: f64) -> AnyElement {
+    pub(crate) fn instrumental(self, w: f32, h: f32, now: f64, duration: f64, music: Option<&crate::music_map::MusicMap>) -> AnyElement {
+        self.for_performance().render_instrumental(w, h, now, duration, music)
+    }
+
+    fn render_instrumental(self, w: f32, h: f32, now: f64, duration: f64, music: Option<&crate::music_map::MusicMap>) -> AnyElement {
         debug_assert!(self.style.has_performance());
         let mut frame = director::Frame::instrumental(self.song_id, now, h, self.reduced);
         if reels::enabled(self.style) {
             frame.shot.bridge = None;
             frame.take = Some(reels::Take::instrumental(
-                self.style,
-                frame.shot.seed,
-                now,
-                self.reduced,
+                self.style, frame.shot.seed, now, self.reduced, duration, music,
             ));
         }
         if cfg!(windows) && self.style == LyricStyle::Monet {
@@ -1109,6 +1202,17 @@ impl LyricDisplay {
 }
 
 impl LyricStage {
+    pub(crate) fn attach_music(&mut self, map: &std::sync::Arc<crate::music_map::MusicMap>, offset_ms: i32) {
+        let offset = f64::from(offset_ms) / 1000.;
+        if self.studio.music.as_ref().is_some_and(|m|
+            std::sync::Arc::ptr_eq(&m.map, map) && m.offset == offset) {
+            return;
+        }
+        self.studio.music = Some(crate::music_map::SyncMap { map: map.clone(), offset });
+        self.studio.direction.get_mut().take();
+        self.studio.pages.get_mut().retain(|(key, _)| !key.style.uses_rhythm() && key.style != LyricStyle::Roma);
+    }
+
     pub(super) fn render_kinetic(
         &self,
         window: &Window,
@@ -1176,6 +1280,7 @@ impl LyricStage {
                 idx,
                 style,
                 display.font,
+                display.reduced,
                 w,
                 body,
                 display.song_id,
@@ -1183,16 +1288,12 @@ impl LyricStage {
             )
         };
         let page = page_at(active);
-        let camera = direction.as_ref().map(|score| {
+        let mut camera = direction.as_ref().map(|score| {
             let mut shot = score.sample(active, &page, time, display.reduced, display.word_reveal);
             if reels::enabled(style) {
-                let i = match style {
-                    LyricStyle::Roma => 0,
-                    LyricStyle::Album => 1,
-                    _ => 2,
-                };
+                let i = reels::cache_slot(style);
                 let sequence = score.films[i]
-                    .get_or_init(|| reels::Sequence::compile(lines, style, shot.seed));
+                    .get_or_init(|| reels::Sequence::with_music(lines, style, shot.seed, self.studio.music.as_ref()));
                 let mut frame =
                     sequence.frame(style, shot, &page, time, display.reduced, w, h, top, body);
                 if caption_rows > 0
@@ -1242,6 +1343,11 @@ impl LyricStage {
                 director::Frame::gallery(shot, &page, w, top, body, style)
             }
         });
+        if !display.reduced && let Some(frame) = camera.as_mut()
+            && let Some(shot) = lines[active].framing
+        {
+            frame_line(frame, &page, shot, w, h);
+        }
         let edit = if directed || display.reduced {
             None
         } else {
@@ -1302,20 +1408,36 @@ impl LyricStage {
             .filter(|_| style.has_performance())
             .and_then(|f| f.shot.focus)
             .unwrap_or(0);
-        for (k, item) in page.pieces.iter().enumerate().filter(|(_, item)| {
-            if skip >= item.letters.len() {
-                skip -= item.letters.len();
-                return false;
+        for (k, item) in page.pieces.iter().enumerate() {
+            let first = skip.min(item.letters.len());
+            skip -= first;
+            if first == item.letters.len() || visible <= 0.4
+                || camera.is_some_and(|f| f.shot.bridge.is_some_and(|b| !b.incoming && b.coverage() >= 0.65))
+                || (!display.reduced && display.word_reveal && item.letters[first].enter(time) <= 0.1)
+            { continue; }
+            // For film scenes use each painted cluster, including the moving
+            // carriage and the inclined baseline on the Roman steps. Invisible
+            // syllables must not intercept a click intended for the player.
+            if let Some(frame) = camera.filter(|f| f.take.is_some() || style == LyricStyle::Monet) {
+                for (i,g) in item.letters().iter().enumerate().skip(first) {
+                    let pose = letter_motion::Pose::at(item, g, frame, display, time);
+                    let Some(r) = pose.target(item, g, frame, w) else { continue; };
+                    let target = g.start;
+                    let seek = seek.clone();
+                    stage = stage.child(
+                        div().id(gpui::ElementId::named_usize("kinetic-letter", k * 65536 + i))
+                            .absolute().left(px(r.x)).top(px(r.y)).w(px(r.w)).h(px(r.h))
+                            .role(gpui::Role::Button).aria_label(g.shape.text.clone())
+                            .cursor_pointer()
+                            .on_mouse_down(gpui::MouseButton::Left, |_,_,cx| cx.stop_propagation())
+                            .on_click(move |_, win, cx| {
+                                cx.stop_propagation();
+                                seek(target, win, cx);
+                            }),
+                    );
+                }
+                continue;
             }
-            skip = 0;
-            visible > 0.4
-                && camera.is_none_or(|f| {
-                    f.shot
-                        .bridge
-                        .is_none_or(|b| b.incoming || b.coverage() < 0.65)
-                })
-                && (display.reduced || !display.word_reveal || item.letters[0].enter(time) > 0.1)
-        }) {
             let mut r = item.place.area;
             if let Some(frame) = camera {
                 let Some(projected) = frame.target(r, w) else {

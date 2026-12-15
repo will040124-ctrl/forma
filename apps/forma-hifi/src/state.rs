@@ -27,6 +27,15 @@ use crate::netease;
 use crate::lyrics_page::LyricStage;
 
 mod stage_clock;
+mod playback;
+mod saved_queues;
+pub(crate) mod radio;
+pub(crate) mod track_visual;
+pub(crate) mod listening_tools;
+pub(crate) mod clips;
+pub(crate) mod itinerary;
+pub(crate) use playback::HistoryRow;
+use playback::{LastSession, PlaybackHistory, PlaybackQueue, cue_matches};
 use crate::lyric_sources::{LyricQuery, LyricSources, SavedLyrics, TrackKey};
 use crate::visual::PeakHold;
 use crate::surface_preferences::{SurfacePreferences, SurfaceTarget};
@@ -86,20 +95,28 @@ pub struct NowPlaying {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SearchScope { All, Local, Online }
+pub enum SearchScope { All, Local, Clips, Online }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SearchSelection {
+    Clip(usize),
     Local(usize),
     Online(usize),
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) enum QueueTrack {
     Local(PathBuf, Option<f64>),
     Online(netease::OnlineSong),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QueuePlacement {
+    Next,
+    Tail,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct QueuedTrack {
     pub id: u64,
     pub track: QueueTrack,
@@ -107,10 +124,7 @@ pub(crate) struct QueuedTrack {
 
 pub const NEUTRAL_ART_LIGHT: [u32; 3] = [0x737373, 0x929292, 0xc4c4c4];
 
-struct SearchEntry {
-    text: String,
-    title_end: usize,
-}
+use crate::hub::local_search::{SearchIndex, LyricHit};
 
 struct LocalSearchJob {
     cancelled: Arc<AtomicBool>,
@@ -123,41 +137,17 @@ impl Drop for LocalSearchJob {
     }
 }
 
-fn search_library(entries: &[SearchEntry], query: &str, cancelled: &AtomicBool) -> Vec<usize> {
-    const LIMIT: usize = 48;
-    let terms: Vec<_> = query.split_whitespace().collect();
-    let mut ranks: [Vec<usize>; 4] = std::array::from_fn(|_| Vec::new());
-    for (index, entry) in entries.iter().enumerate() {
-        if index % 128 == 0 && cancelled.load(AtomicOrdering::Relaxed) {
-            return Vec::new();
-        }
-        if !terms.iter().all(|term| entry.text.contains(term)) {
-            continue;
-        }
-        let title = &entry.text[..entry.title_end];
-        let rank = if title == query { 0 } else if title.starts_with(query) { 1 }
-            else if title.contains(query) { 2 } else { 3 };
-        if ranks[rank].len() < LIMIT {
-            ranks[rank].push(index);
-        }
-        if ranks[0].len() == LIMIT {
-            break;
-        }
-    }
-    ranks.into_iter().flatten().take(LIMIT).collect()
-}
-
 pub(crate) struct LibraryCatalog {
     tracks: Vec<forma_library::Track>,
     albums: Vec<hub::AlbumGroup>,
     artists: Vec<hub::ArtistGroup>,
     folders: Vec<hub::FolderGroup>,
-    search: Arc<[SearchEntry]>,
+    search: SearchIndex,
+    paths: HashMap<PathBuf, usize>,
 }
 
 pub(crate) enum LibraryScan {
     Resume(forma_library::Track, f64),
-    ResumeOnline(netease::OnlineSong),
     Complete(LibraryCatalog, Option<(usize, f64)>),
 }
 
@@ -166,23 +156,16 @@ impl LibraryCatalog {
         let albums = hub::album_groups(&tracks);
         let artists = hub::artist_groups(&tracks);
         let folders = hub::folder_groups(&tracks);
-        let search = tracks.iter().map(|track| {
-            let mut text = track.title.to_lowercase();
-            let title_end = text.len();
-            text.push(' ');
-            text.push_str(&track.artist.to_lowercase());
-            text.push(' ');
-            text.push_str(&track.album.to_lowercase());
-            SearchEntry { text, title_end }
-        }).collect();
-        Self { tracks, albums, artists, folders, search }
+        let search = SearchIndex::new(&tracks);
+        let paths = tracks.iter().enumerate().map(|(i, t)| (t.path.clone(), i)).collect();
+        Self { tracks, albums, artists, folders, search, paths }
     }
 }
 
 struct ScanRequest {
     generation: u64,
     dirs: Vec<PathBuf>,
-    startup: bool,
+    session: Option<(PathBuf, Option<f64>, f64)>,
     results: mpsc::Sender<LibraryScan>,
 }
 
@@ -230,24 +213,15 @@ impl LibraryScanner {
         let (requests, work) = mpsc::channel::<ScanRequest>();
         let active = latest.clone();
         std::thread::spawn(move || {
-            let index_path = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+            let index_path = (!cfg!(test)).then(|| std::env::var_os("LOCALAPPDATA")).flatten().map(PathBuf::from)
                 .map(|dir| dir.join("forma-hifi").join("library-index.json"));
             while let Ok(mut request) = work.recv() {
                 for newer in work.try_iter() { request = newer; }
-                let ScanRequest { generation, dirs, startup, results } = request;
+                let ScanRequest { generation, dirs, session, results } = request;
                 let cancelled = || active.load(Ordering::Acquire) != generation;
                 if cancelled() { continue; }
-                let session = match startup.then(load_last_session).flatten() {
-                    Some(LastSession::Local(path, pos)) => Some((absolute_session_path(&path), pos)),
-                    Some(LastSession::Online(song)) => {
-                        if cancelled() || results.send(LibraryScan::ResumeOnline(song)).is_err() {
-                            continue;
-                        }
-                        None
-                    }
-                    None => None,
-                };
-                if let Some((path, position)) = &session
+                // A whole-file probe cannot identify a CUE subtrack. Wait for the catalog.
+                if let Some((path, None, position)) = &session
                     && let Some(track) = dirs.iter().find_map(|d| resume_catalog_track(d, path))
                     && (cancelled() || results.send(LibraryScan::Resume(track, *position)).is_err()) {
                     continue;
@@ -258,8 +232,8 @@ impl LibraryScanner {
                 else {
                     continue;
                 };
-                let restore = session.and_then(|(path, pos)| {
-                    session_track_index(&tracks, &path, cancelled).map(|index| (index, pos))
+                let restore = session.and_then(|(path, cue, pos)| {
+                    session_track_index(&tracks, &path, cue, cancelled).map(|index| (index, pos))
                 });
                 if cancelled() {
                     continue;
@@ -275,10 +249,10 @@ impl LibraryScanner {
         Self { requests, latest }
     }
 
-    fn scan(&self, dirs: Vec<PathBuf>, startup: bool) -> mpsc::Receiver<LibraryScan> {
+    fn scan(&self, dirs: Vec<PathBuf>, session: Option<(PathBuf, Option<f64>, f64)>) -> mpsc::Receiver<LibraryScan> {
         let generation = self.latest.fetch_add(1, std::sync::atomic::Ordering::Release) + 1;
         let (results, received) = mpsc::channel();
-        let _ = self.requests.send(ScanRequest { generation, dirs, startup, results });
+        let _ = self.requests.send(ScanRequest { generation, dirs, session, results });
         received
     }
 }
@@ -296,31 +270,44 @@ fn resume_catalog_track(dir: &std::path::Path, path: &std::path::Path) -> Option
     }
     // Reject a path whose link target moved outside the configured library.
     if !path.canonicalize().ok()?.starts_with(dir.canonicalize().ok()?) { return None; }
+    // A legacy whole-file checkpoint may now belong to a split album.
+    if path.parent()?.read_dir().ok()?.flatten().any(|entry| {
+        entry.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cue"))
+    }) {
+        return None;
+    }
     forma_library::read_catalog_track(path)
 }
 
-fn session_track_index(tracks: &[forma_library::Track], path: &std::path::Path, cancelled: impl Fn() -> bool) -> Option<usize> {
-    tracks.iter().position(|track| track.path == path)
+fn session_track_index(tracks: &[forma_library::Track], path: &std::path::Path, cue: Option<f64>, cancelled: impl Fn() -> bool) -> Option<usize> {
+    let eligible = |track: &forma_library::Track| cue_matches(cue, track.cue_start);
+    tracks.iter().position(|track| track.path == path && eligible(track))
+        // Old sessions have no cue identity. Only those may fall back to the first subtrack.
+        .or_else(|| tracks.iter().position(|track| cue.is_none() && track.path == path))
         .or_else(|| {
             let target = path.canonicalize().ok()?;
             tracks.iter().take_while(|_| !cancelled())
-                .position(|track| track.path.canonicalize().is_ok_and(|path| path == target))
+                .position(|track| eligible(track) && track.path.canonicalize().is_ok_and(|path| path == target))
         })
         .or_else(|| {
             let name = path.file_name()?;
-            let mut matches = tracks.iter().enumerate().filter(|(_, track)| track.path.file_name() == Some(name));
+            let mut matches = tracks.iter().enumerate().filter(|(_, track)| eligible(track) && track.path.file_name() == Some(name));
             let (index, _) = matches.next()?;
             matches.next().is_none().then_some(index)
         })
 }
 
 pub struct AppState {
+    #[cfg(test)]
+    pub(crate) transport_polls: u64,
+    transport_wake: Arc<tokio::sync::Notify>,
     timing: Option<crate::timing::Timing>,
     pub engine: Engine,
     #[cfg(target_os = "windows")]
     pub(crate) media_controls: Option<crate::media_controls::MediaControls>,
     pub tracks: Vec<forma_library::Track>,
     pub album_shelf: Arc<Vec<hub::AlbumGroup>>,
+    pub(crate) shelf_cache: hub::ShelfCache,
     pub(crate) artist_shelf: Arc<Vec<hub::ArtistGroup>>,
     pub(crate) folder_shelf: Arc<Vec<hub::FolderGroup>>,
     pub collection_view: hub::CollectionView,
@@ -383,6 +370,15 @@ pub struct AppState {
     pub play_breath: MotionValue,
     pub play_motion: crate::playback_motion::PlaybackMotion,
     pub seek_ui: crate::seek_preview::SeekPreview,
+    pub(crate) analysis: crate::music_map::Analysis,
+    pub(crate) sonic: crate::sonic::Index,
+    pub(crate) atlas: crate::hub::Atlas,
+    pub(crate) settings_section: usize,
+    pub(crate) clips: clips::Clips,
+    pub(crate) workshop: crate::lyric_workshop::Workshop,
+    pub(crate) editor: hub::editor::Editor,
+    pub(crate) radio: radio::Radio,
+    pub(crate) auto_scene: track_visual::AutoScene,
     pub toast: ToastState,
     pub toast_accent: u32,
     pub like_pop_gen: u64,
@@ -467,6 +463,10 @@ pub struct AppState {
     pub online_queue: Vec<netease::OnlineSong>,
     pub online_queue_pos: usize,
     pub(crate) manual_queue: VecDeque<QueuedTrack>,
+    pub(crate) track_visual: track_visual::TrackVisuals,
+    pub(crate) listening: listening_tools::ListeningTools,
+    pub(crate) itinerary: itinerary::Itinerary,
+    saved_queues: saved_queues::SavedQueues,
     next_queue_id: u64,
     pub advance_guard: bool,
     pub pending_online: Option<netease::OnlineSong>,
@@ -495,6 +495,9 @@ pub struct AppState {
     pub dialog_focus_pending: bool,
     last_save: Instant,
     last_checkpoint: Option<LastSession>,
+    history: PlaybackHistory,
+    online_resume_position: Option<f64>,
+    local_requested_at: Option<Instant>,
     pub lyric_browse: Option<(f32, Instant)>,
     pub lyric_scroll_spring: MotionValue,
     pub audio_energy: (f32, f32),
@@ -529,6 +532,8 @@ pub struct AppState {
     pub album_download_status: String,
     pub search_online: Vec<netease::OnlineSong>,
     pub search_local: Vec<usize>,
+    pub(crate) search_clips: Vec<(usize, String, String)>,
+    pub(crate) search_lyrics: Vec<Option<LyricHit>>,
     pub search_scope: SearchScope,
     pub(crate) search_selected: Option<SearchSelection>,
     pub(crate) search_keyboard_scroll: bool,
@@ -537,7 +542,8 @@ pub struct AppState {
     pub search_error: Option<String>,
     pub(crate) search_generation: u64,
     search_debounce: Option<gpui::Task<()>>,
-    search_index: Arc<[SearchEntry]>,
+    pub(crate) search_index: SearchIndex,
+    local_paths: HashMap<PathBuf, usize>,
     local_search: Option<LocalSearchJob>,
     pub now_online: Option<NowPlaying>,
     pub liked_online_ids: HashSet<String>,
@@ -546,7 +552,7 @@ pub struct AppState {
     pub online_quality: netease::Quality,
     pub now_quality: String,
     pub shuffle: bool,
-    shuffle_played: HashSet<usize>,
+    shuffle_played: HashSet<u64>,
     pub repeat: RepeatMode,
     pub last_settings: Instant,
 
@@ -606,41 +612,71 @@ impl AppState {
         engine.configure_output(cfg.audio_output.clone());
 
         let library_scanner = LibraryScanner::new();
-        let scan_rx = library_scanner.scan(library_dirs.clone(), true);
+        let last_checkpoint = load_last_session();
+        let scan_rx = library_scanner.scan(library_dirs.clone(), last_checkpoint.as_ref().and_then(LastSession::local_resume));
+        engine.enable_output_timing();
+        let reuse = engine.snapshot();
+        let transport_wake = Arc::new(tokio::sync::Notify::new());
+        let wake = transport_wake.clone();
 
         cx.spawn(async move |this, cx| {
             let mut last = Instant::now();
             let mut last_playing = false;
             let mut last_track = PathBuf::new();
             let mut last_position = 0.0_f64;
+            let mut playback = reuse;
+            let mut active_until = last + Duration::from_millis(500);
             loop {
-                cx.background_executor().timer(Duration::from_millis(45)).await;
+                // Only back off when the transport and its dependent jobs are idle.
+                // User actions interrupt the slow timer even with a hidden main window.
+                let busy = Instant::now() < active_until;
+                let interval = Duration::from_millis(if busy { 45 } else { 250 });
+                let mut timer = std::pin::pin!(cx.background_executor().timer(interval));
+                let mut request = std::pin::pin!(wake.notified());
+                let requested = std::future::poll_fn(|cx| {
+                    if request.as_mut().poll(cx).is_ready() {
+                        return std::task::Poll::Ready(true);
+                    }
+                    timer.as_mut().poll(cx).map(|_| false)
+                }).await;
                 let now = Instant::now();
                 let elapsed = now.duration_since(last).as_secs_f32();
                 last = now;
                 if this.update(cx, |state, cx| {
                     state.pump_netease(elapsed, cx);
-                    let playback = state.engine.snapshot();
+                    #[cfg(test)]
+                    { state.transport_polls += 1; }
+                    state.engine.update_snapshot(&mut playback);
                     state.update_online_stream(&playback, cx);
                     state.sync_gapless_track(&playback, cx);
+                    state.record_output(&playback, cx);
                     if let Some(at) = playback.first_output_at
                         && state.snapshot_matches_track(&playback)
                         && let Some(timing) = &mut state.timing {
                         timing.output_started(at);
                     }
                     if playback.playing && state.last_save.elapsed() >= Duration::from_secs(5) {
-                        state.checkpoint_local(&playback);
+                        state.checkpoint_playback(&playback);
                     }
-                    state.advance_playback(&playback, cx);
+                    if !state.listening_tick(&playback, now, cx) {
+                        state.advance_playback(&playback, cx);
+                    }
                     #[cfg(target_os = "windows")]
                     state.sync_system_media(&playback, cx);
                     let loudness_active = state.poll_library_manager(cx);
+                    if requested || playback.playing || playback.output_reconnecting || playback.stream_waiting
+                        || state.scan_rx.is_some() || loudness_active || state.pending_online.is_some()
+                        || state.search_loading || state.album_downloading || state.lyrics_pending
+                        || state.lyric_seek_pending(&playback) || state.listening.remaining(now).is_some()
+                    {
+                        active_until = now + Duration::from_millis(500);
+                    }
                     if state.scan_rx.is_some() || loudness_active || last_playing != playback.playing || last_track != playback.track
                         || (!playback.playing && (last_position - playback.position).abs() > 0.001) {
                         cx.notify();
                     }
                     last_playing = playback.playing;
-                    last_track = playback.track;
+                    if last_track != playback.track { last_track.clone_from(&playback.track); }
                     last_position = playback.position;
                 }).is_err() {
                     break;
@@ -662,6 +698,7 @@ impl AppState {
             output_list_error: None,
             tracks: Vec::new(),
             album_shelf: Arc::default(),
+            shelf_cache: Default::default(),
             artist_shelf: Arc::default(),
             folder_shelf: Arc::default(),
             collection_view: hub::CollectionView::Albums,
@@ -669,6 +706,9 @@ impl AppState {
             codec_filter: None,
             rate_filter: None,
             scan_rx: Some(scan_rx),
+            #[cfg(test)]
+            transport_polls: 0,
+            transport_wake,
             library_scanner,
             session_catalog_is_partial: false,
             selected: None,
@@ -726,6 +766,15 @@ impl AppState {
             play_breath: MotionValue::new(0.0, MotionPreset::Gentle).with_bounded_spring(),
             play_motion: Default::default(),
             seek_ui: Default::default(),
+            analysis: Default::default(),
+            sonic: Default::default(),
+            atlas: Default::default(),
+            settings_section: 0,
+            clips: Default::default(),
+            workshop: Default::default(),
+            editor: hub::editor::Editor::new(cx),
+            radio: Default::default(),
+            auto_scene: track_visual::AutoScene::new(cfg.auto_scene),
             toast: ToastState::new(),
             toast_accent: 0x2fb36d,
             like_pop_gen: 0,
@@ -818,6 +867,10 @@ impl AppState {
             online_queue: Vec::new(),
             online_queue_pos: 0,
             manual_queue: VecDeque::new(),
+            track_visual: track_visual::TrackVisuals::new(cfg.lyric_style, cfg.stage_backdrop_mode),
+            listening: listening_tools::ListeningTools::new(),
+            itinerary: itinerary::Itinerary::load(),
+            saved_queues: saved_queues::SavedQueues::load(),
             next_queue_id: 0,
             advance_guard: false,
             pending_online: None,
@@ -845,7 +898,10 @@ impl AppState {
             settings_open: false,
             dialog_focus_pending: false,
             last_save: Instant::now(),
-            last_checkpoint: None,
+            last_checkpoint,
+            history: PlaybackHistory::load(),
+            online_resume_position: None,
+            local_requested_at: None,
             lyric_browse: None,
             lyric_scroll_spring: MotionValue::new(0.0, MotionPreset::Natural).with_bounded_spring(),
             audio_energy: (0.0, 0.0),
@@ -862,7 +918,7 @@ impl AppState {
             search_input: cx.new(|cx| {
                 SearchInput::new(
                     gpui::ElementId::Name("hifi:search".into()),
-                    "搜索歌曲、歌手、专辑",
+                    "歌曲、歌手、歌词或收藏片段",
                     base_palette(true),
                     cx,
                 )
@@ -887,6 +943,8 @@ impl AppState {
             album_download_status: String::new(),
             search_online: Vec::new(),
             search_local: Vec::new(),
+            search_clips: Vec::new(),
+            search_lyrics: Vec::new(),
             search_scope: SearchScope::All,
             search_selected: None,
             search_keyboard_scroll: false,
@@ -895,7 +953,8 @@ impl AppState {
             search_error: None,
             search_generation: 0,
             search_debounce: None,
-            search_index: Arc::default(),
+            search_index: SearchIndex::default(),
+            local_paths: HashMap::new(),
             local_search: None,
             now_online: None,
             liked_online_ids: HashSet::new(),
@@ -914,6 +973,7 @@ impl AppState {
             login_poll: 0.0,
             overlay: cx.new(|_| OverlayState::new()),
         };
+        state.restore_queue(PlaybackQueue::load(), cx);
         if let Some(path) = state.backdrop_path.clone() {
             state.load_backdrop(path, cx);
         }
@@ -993,7 +1053,12 @@ impl AppState {
 
     #[cfg(target_os = "windows")]
     pub(crate) fn update_video_backdrop(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !window.is_visible() {
+        // A full-bleed static performance covers the wallpaper. Stop decoding
+        // only after the transition, and resume on the first outgoing frame.
+        let covered = self.immersive.phase() >= 1.0 && self.lyrics_view
+            && self.lyric_style.has_performance() && self.reduced_stage_motion()
+            && (self.lyric.is_some() || self.instrumental_active());
+        if !window.is_visible() || covered || crate::desktop::mini_open(cx) {
             if let Some(sender) = &self.backdrop_viewport {
                 sender.send_if_modified(|viewport| viewport.take().is_some());
             }
@@ -1118,6 +1183,7 @@ impl AppState {
     }
 
     fn login_send(&mut self, req: netease::Req) {
+        self.transport_wake.notify_one();
         if self.netease.is_none() {
             self.netease = Some(netease::spawn(self.library_dir.join(".forma-online")));
         }
@@ -1135,6 +1201,7 @@ impl AppState {
     }
 
     pub fn play_online(&mut self, song: netease::OnlineSong, cx: &mut Context<Self>) {
+        self.leave_scope();
         // Keep the list the song came from as the play queue (daily, radio or
         // an opened playlist), so next/previous and auto-advance work.
         let mut queue: Vec<netease::OnlineSong> = Vec::new();
@@ -1162,6 +1229,7 @@ impl AppState {
     }
 
     fn online_prefetch_target(&self, current: &netease::OnlineSong) -> Option<OnlineId> {
+        if self.listening.blocks_next() || (self.itinerary.scoped && self.manual_queue.is_empty()) { return None; }
         let next = match self.manual_queue.front().map(|entry| &entry.track) {
             Some(QueueTrack::Online(song)) => Some(song),
             Some(QueueTrack::Local(_, _)) => None,
@@ -1174,6 +1242,7 @@ impl AppState {
     }
 
     fn send_play(&mut self, song: netease::OnlineSong, open_player: bool, cx: &mut Context<Self>) -> bool {
+        self.transport_wake.notify_one();
         let requested = self.timing.as_ref().map(|_| Instant::now());
         let request = self.playback_generation.wrapping_add(1);
         let (prefetch, next_source) = tokio::sync::watch::channel(self.online_prefetch_target(&song));
@@ -1188,11 +1257,16 @@ impl AppState {
         self.online_play_error = (!sent).then(|| "在线播放服务不可用".into());
         if sent {
             self.playback_generation = request;
+            self.listening.reset_marks();
             self.online_prefetch = Some(prefetch);
             if let (Some(timing), Some(at)) = (&mut self.timing, requested) {
                 timing.playback_requested("online_first_output", at);
             }
-            self.checkpoint_local(&self.engine.snapshot());
+            if self.selected.is_some() {
+                self.checkpoint_playback(&self.engine.snapshot());
+            }
+            self.online_resume_position = None;
+            self.local_requested_at = None;
             self.engine.command(Command::Stop);
             self.selected = None;
             self.now_online = None;
@@ -1238,9 +1312,10 @@ impl AppState {
             } else {
                 format!("正在播放 {}", song.title)
             };
-            let checkpoint = LastSession::Online(song);
-            checkpoint.save(false);
-            self.last_checkpoint = Some(checkpoint);
+            self.online_resume_position = None;
+            self.checkpoint_playback(playback);
+            self.remember_shuffled(self.online_queue_pos);
+            self.save_queue(false);
             cx.notify();
         }
 
@@ -1280,13 +1355,20 @@ impl AppState {
         self.now_quality.clear();
         self.song_palette = NEUTRAL_ART_LIGHT;
         self.playback_generation = self.playback_generation.wrapping_add(1);
-        self.last_checkpoint = Some(LastSession::Local(path.clone(), pos));
+        self.last_checkpoint = Some(LastSession::Local(absolute_session_path(&path), pos, t.cue_start));
+        let range = t.cue_start.map(|start| (start, t.cue_end));
+        self.engine.command(Command::SetTrackReplayGain(t.replay_gain()));
+        self.resume_history(pos);
         self.prepare_lyric_sources(self.playback_generation, TrackKey::local(&path), query, Some(path.clone()), cx);
-        self.engine.command(Command::LoadPaused { path, position: pos });
+        self.engine.command(match range {
+            Some((start, end)) => Command::LoadRangePaused { path, start, end, position: pos },
+            None => Command::LoadPaused { path, position: pos },
+        });
+        self.refresh_playback_successor();
         cx.notify();
     }
 
-    fn restore_online_session(&mut self, song: netease::OnlineSong, cx: &mut Context<Self>) {
+    fn restore_online_session(&mut self, song: netease::OnlineSong, pos: f64, cx: &mut Context<Self>) {
         self.now_online = Some(NowPlaying {
             title: song.title.clone(),
             artist: song.artist.clone(),
@@ -1296,10 +1378,23 @@ impl AppState {
             id: Some(song.id.clone()),
         });
         self.selected = None;
-        self.online_queue = vec![song.clone()];
-        self.online_queue_pos = 0;
-        self.last_checkpoint = Some(LastSession::Online(song));
+        if !self.online_queue.get(self.online_queue_pos).is_some_and(|s| Self::same_song(s, &song)) {
+            if let Some(index) = Self::queue_from_list(&song, &self.online_queue) {
+                self.online_queue_pos = index;
+            } else {
+                self.online_queue = vec![song.clone()];
+                self.online_queue_pos = 0;
+            }
+        }
+        let pos = if song.duration > 0.0 && pos >= song.duration { 0.0 } else { pos };
+        self.online_resume_position = Some(pos);
+        self.snap.position = pos;
+        self.snap.duration = song.duration;
+        self.playhead.jump_to(pos as f32);
         self.playback_generation = self.playback_generation.wrapping_add(1);
+        self.prepare_lyric_sources(self.playback_generation, TrackKey::online(&song), LyricQuery::from(&song), None, cx);
+        self.last_checkpoint = Some(LastSession::Online(song, pos));
+        self.resume_history(pos);
         cx.notify();
     }
 
@@ -1313,26 +1408,53 @@ impl AppState {
     }
 
     fn step_queue(&mut self, delta: i64, cx: &mut Context<Self>) {
+        if delta < 0 && self.play_previous_queued(cx) { return; }
         if delta > 0 && self.play_next_manual(cx) {
+            return;
+        }
+        if self.itinerary.scoped {
+            if delta > 0 && self.repeat == RepeatMode::All { self.cycle_scope(cx); }
             return;
         }
         if !self.online_queue.is_empty() {
             self.online_step(delta, cx);
+        } else if self.shuffle && delta != 0 && self.selected.is_some() {
+            if let Some(i) = self.next_shuffled(self.selected.unwrap_or(0), self.tracks.len(), true) {
+                self.play_index_in(i, false, cx);
+            }
         } else if let Some(index) = self.next_local_index(self.selected.unwrap_or(0), delta, true) {
             self.play_index_in(index, false, cx);
         }
     }
 
     pub(crate) fn can_step_playback(&self, direction: i64) -> bool {
+        if direction < 0 && !self.itinerary.previous.is_empty() { return true; }
+        if self.itinerary.scoped {
+            return direction > 0 && (!self.manual_queue.is_empty()
+                || (self.repeat == RepeatMode::All && !self.itinerary.previous.is_empty()));
+        }
         (direction > 0 && !self.manual_queue.is_empty())
             || if self.online_queue.is_empty() { self.tracks.len() > 1 } else { self.online_queue.len() > 1 }
     }
 
-    pub(crate) fn queue_track(&mut self, track: QueueTrack, cx: &mut Context<Self>) {
+    pub(crate) fn queue_track(&mut self, track: QueueTrack, place: QueuePlacement, cx: &mut Context<Self>) {
+        self.materialize_tail();
+        self.saved_queues.invalidate_undo();
         self.next_queue_id = self.next_queue_id.wrapping_add(1);
-        self.manual_queue.push_back(QueuedTrack { id: self.next_queue_id, track });
+        let entry = QueuedTrack { id: self.next_queue_id, track };
+        let message = match place {
+            QueuePlacement::Next => {
+                self.manual_queue.push_front(entry);
+                "将在下一首播放"
+            }
+            QueuePlacement::Tail => {
+                self.manual_queue.push_back(entry);
+                "已加入队尾"
+            }
+        };
         self.refresh_playback_successor();
-        self.show_toast("已加入下一首排队", self.palette().accent, cx);
+        self.save_queue(false);
+        self.show_toast(message, self.palette().accent, cx);
     }
 
     pub(crate) fn edit_queue(&mut self, id: u64, move_by: Option<isize>, cx: &mut Context<Self>) {
@@ -1343,6 +1465,7 @@ impl AppState {
         } else {
             self.manual_queue.remove(index);
         }
+        self.save_queue(false);
         self.refresh_playback_successor();
         cx.notify();
     }
@@ -1356,24 +1479,33 @@ impl AppState {
     }
 
     fn play_next_manual(&mut self, cx: &mut Context<Self>) -> bool {
-        let had_entries = !self.manual_queue.is_empty();
-        while !self.manual_queue.is_empty() {
-            if self.play_manual_entry_at(0, cx) {
-                return true;
-            }
+        if self.manual_queue.is_empty() { return false; }
+        // Leave temporarily missing files in the list for reattachment.
+        let available = self.manual_queue.iter().position(|entry| match &entry.track {
+            QueueTrack::Local(path, cue) => self.find_local_track(path, *cue).is_some(),
+            QueueTrack::Online(_) => true,
+        });
+        if let Some(index) = available {
+            self.play_manual_entry_at(index, cx)
+        } else {
+            self.show_toast("待播文件暂时不可用，已保留队列", self.palette().text_muted, cx);
+            true
         }
-        if had_entries {
-            self.refresh_playback_successor();
-            cx.notify();
-        }
-        false
     }
 
     fn play_manual_entry_at(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        if let Some(QueueTrack::Local(path, cue)) = self.manual_queue.get(index).map(|e| &e.track)
+            && self.find_local_track(path, *cue).is_none() {
+            self.show_toast("曲目暂时不可用，已保留队列", self.palette().accent, cx);
+            return true;
+        }
         let Some(entry) = self.manual_queue.remove(index) else { return false };
+        self.saved_queues.invalidate_undo();
+        let back = self.itinerary.previous.len();
+        self.remember_departure();
         match &entry.track {
             QueueTrack::Local(path, cue_start) => {
-                let Some(index) = self.find_local_track(path, *cue_start) else { return false };
+                let Some(index) = self.find_local_track(path, *cue_start) else { self.save_queue(false); return false };
                 self.play_index_in(index, false, cx);
             }
             QueueTrack::Online(song) => {
@@ -1391,11 +1523,14 @@ impl AppState {
                     }
                     self.online_queue_pos = previous_pos;
                     self.manual_queue.insert(index, entry);
+                    self.itinerary.previous.truncate(back);
+                    return false;
                 } else if previous_queue.is_some() {
                     self.shuffle_played.clear();
                 }
             }
         }
+        if !self.online_queue.is_empty() { self.save_queue(false); }
         true
     }
 
@@ -1414,7 +1549,7 @@ impl AppState {
             MediaCommand::Pause if self.pending_online.is_some() => self.toggle_play_in(false, cx),
             MediaCommand::Pause if self.snap.playing => {
                 self.engine.command(Command::Pause);
-                self.checkpoint_local(&self.engine.snapshot());
+                self.checkpoint_playback(&self.engine.snapshot());
                 cx.notify();
             }
             MediaCommand::Step(delta) if self.can_step_playback(delta) => self.step_playback(delta, cx),
@@ -1468,6 +1603,7 @@ impl AppState {
     }
 
     pub(crate) fn toggle_play_in(&mut self, open_player: bool, cx: &mut Context<Self>) {
+        self.transport_wake.notify_one();
         if self.pending_online.is_some() {
             self.cancel_online_request();
             self.engine.command(Command::Stop);
@@ -1475,10 +1611,13 @@ impl AppState {
         } else if (self.active_online_request.is_none() || self.snap.ended)
             && let Some(song) = self.online_queue.get(self.online_queue_pos).cloned() {
             if self.snap.ended { self.shuffle_played.clear(); }
-            self.send_play(song, open_player, cx);
+            let resume = self.online_resume_position;
+            if self.send_play(song, open_player, cx) {
+                self.online_resume_position = resume;
+            }
         } else if self.snap.playing {
             self.engine.command(Command::Pause);
-            self.checkpoint_local(&self.engine.snapshot());
+            self.checkpoint_playback(&self.engine.snapshot());
         } else if self.snap.ended {
             self.shuffle_played.clear();
             if let Some(i) = self.selected {
@@ -1550,31 +1689,18 @@ impl AppState {
         cx.notify();
     }
 
-    fn commit_search(&mut self, cx: &mut Context<Self>) {
-        self.search_update_pending = false;
-        self.result_mix.retarget(1.0);
-        self.result_query.clone_from(&self.search);
+    pub(crate) fn refresh_local_search(&mut self, cx: &mut Context<Self>) {
+        let query = self.result_query.split_whitespace().collect::<Vec<_>>().join(" ");
+        if query.is_empty() { return; }
         let generation = self.search_generation;
-        self.search_online.clear();
-        self.search_local.clear();
-        self.search_selected = None;
-        self.search_keyboard_scroll = false;
-        self.search_scroll.set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
-        self.search_loading = false;
-        self.search_error = None;
-        let query = self.search.split_whitespace().collect::<Vec<_>>().join(" ");
-        if query.is_empty() {
-            cx.notify();
-            return;
-        }
-
-        if self.search_scope != SearchScope::Online && !self.search_index.is_empty() {
+        if matches!(self.search_scope, SearchScope::All | SearchScope::Local) && !self.search_index.is_empty() {
             let normalized = query.to_lowercase();
             let entries = self.search_index.clone();
             let cancelled = Arc::new(AtomicBool::new(false));
             let worker_cancelled = cancelled.clone();
+            self.watch_lyric_index(generation, cx);
             let lookup = cx.background_executor().spawn(async move {
-                search_library(&entries, &normalized, &worker_cancelled)
+                entries.query(&normalized, &worker_cancelled)
             });
             let task = cx.spawn(async move |this, cx| {
                 let results = lookup.await;
@@ -1582,7 +1708,7 @@ impl AppState {
                     if !state.search_open || state.search_generation != generation {
                         return;
                     }
-                    state.search_local = results;
+                    (state.search_local, state.search_lyrics) = results;
                     if state.search_keyboard_scroll
                         && let Some(selection @ SearchSelection::Online(_)) = state.search_selected
                     {
@@ -1596,8 +1722,38 @@ impl AppState {
             });
             self.local_search = Some(LocalSearchJob { cancelled, _task: task });
         }
+    }
 
-        if self.search_scope != SearchScope::Local {
+    fn commit_search(&mut self, cx: &mut Context<Self>) {
+        self.transport_wake.notify_one();
+        self.search_update_pending = false;
+        self.result_mix.retarget(1.0);
+        self.result_query.clone_from(&self.search);
+        let generation = self.search_generation;
+        self.search_online.clear();
+        self.search_local.clear();
+        self.search_clips.clear();
+        self.search_lyrics.clear();
+        self.search_selected = None;
+        self.search_keyboard_scroll = false;
+        self.search_scroll.set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+        self.search_loading = false;
+        self.search_error = None;
+        let query = self.search.split_whitespace().collect::<Vec<_>>().join(" ");
+        let command = query.starts_with(['>', '＞']);
+        if !command && self.search_scope != SearchScope::Online
+            && (!query.is_empty() || self.search_scope == SearchScope::Clips)
+        {
+            self.search_clips = self.clip_hits(&query);
+        }
+        if command || query.is_empty() || self.search_scope == SearchScope::Clips {
+            cx.notify();
+            return;
+        }
+        self.refresh_local_search(cx);
+        if self.search_scope == SearchScope::Online
+            || (self.search_scope == SearchScope::All && self.search_clips.is_empty())
+        {
             self.search_loading = true;
             self.search_debounce = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(240)).await;
@@ -1623,18 +1779,21 @@ impl AppState {
 
     pub(crate) fn step_search_result(&mut self, direction: isize, cx: &mut Context<Self>) {
         if !self.search_open || self.search_update_pending { return; }
-        let local = self.search_local.len();
+        let clips = self.search_clips.len();
+        let local = clips + self.search_local.len();
         let len = local + self.search_online.len();
         if len == 0 { return; }
         let current = self.search_selected.map(|selection| match selection {
-            SearchSelection::Local(row) => row,
+            SearchSelection::Clip(row) => row,
+            SearchSelection::Local(row) => clips + row,
             SearchSelection::Online(row) => local + row,
         });
         let next = current.map_or_else(
             || if direction < 0 { len - 1 } else { 0 },
             |row| (row as isize + direction).rem_euclid(len as isize) as usize,
         );
-        let selection = if next < local { SearchSelection::Local(next) }
+        let selection = if next < clips { SearchSelection::Clip(next) }
+            else if next < local { SearchSelection::Local(next - clips) }
             else { SearchSelection::Online(next - local) };
         self.search_selected = Some(selection);
         self.search_keyboard_scroll = true;
@@ -1643,9 +1802,11 @@ impl AppState {
     }
 
     fn scroll_to_search_result(&self, selection: SearchSelection) {
+        let clips = self.search_clips.len() + usize::from(!self.search_clips.is_empty());
         let child = match selection {
-            SearchSelection::Local(row) => row + 1,
-            SearchSelection::Online(row) => row + 1 + self.search_local.len()
+            SearchSelection::Clip(row) => row + 1,
+            SearchSelection::Local(row) => clips + row + 1,
+            SearchSelection::Online(row) => clips + row + 1 + self.search_local.len()
                 + usize::from(!self.search_local.is_empty()),
         };
         self.search_scroll.scroll_to_item(child);
@@ -1653,7 +1814,8 @@ impl AppState {
 
     fn selected_search_result(&self) -> SearchSelection {
         self.search_selected.unwrap_or_else(|| {
-            if self.search_local.is_empty() { SearchSelection::Online(0) }
+            if !self.search_clips.is_empty() { SearchSelection::Clip(0) }
+            else if self.search_local.is_empty() { SearchSelection::Online(0) }
             else { SearchSelection::Local(0) }
         })
     }
@@ -1662,20 +1824,24 @@ impl AppState {
         self.choose_search_result(self.selected_search_result(), cx);
     }
 
-    pub(crate) fn queue_selected_search_result(&mut self, cx: &mut Context<Self>) {
-        self.queue_search_result(self.selected_search_result(), cx);
+    pub(crate) fn queue_selected_search_result(&mut self, place: QueuePlacement, cx: &mut Context<Self>) {
+        self.queue_search_result(self.selected_search_result(), place, cx);
     }
 
-    pub(crate) fn queue_search_result(&mut self, selection: SearchSelection, cx: &mut Context<Self>) {
+    pub(crate) fn queue_search_result(&mut self, selection: SearchSelection, place: QueuePlacement, cx: &mut Context<Self>) {
         if !self.search_open || self.search_update_pending { return; }
         let track = match selection {
+            SearchSelection::Clip(_) => {
+                self.show_toast("按回车从收藏的时间开始播放", self.palette().accent, cx);
+                return;
+            }
             SearchSelection::Local(index) => self.search_local.get(index)
                 .and_then(|&index| self.tracks.get(index))
                 .map(|track| QueueTrack::Local(track.path.clone(), track.cue_start)),
             SearchSelection::Online(index) => self.search_online.get(index).cloned().map(QueueTrack::Online),
         };
         if let Some(track) = track {
-            self.queue_track(track, cx);
+            self.queue_track(track, place, cx);
         }
     }
 
@@ -1702,6 +1868,11 @@ impl AppState {
         } else {
             cx.notify();
         }
+    }
+
+    pub(crate) fn has_online_item(&self) -> bool {
+        self.online_queue.get(self.online_queue_pos).is_some()
+            || self.now_online.as_ref().is_some_and(|song| song.id.is_some())
     }
 
     pub(crate) fn current_online_song(&self) -> Option<netease::OnlineSong> {
@@ -1731,15 +1902,29 @@ impl AppState {
     pub(crate) fn choose_search_result(&mut self, selection: SearchSelection, cx: &mut Context<Self>) {
         if !self.search_open || self.search_update_pending { return; }
         match selection {
+            SearchSelection::Clip(row) => {
+                if let Some(&(id, _, _)) = self.search_clips.get(row) {
+                    self.search_return_focus = None;
+                    self.close_search(cx);
+                    self.play_clip(id, cx);
+                }
+            }
             SearchSelection::Local(index) => {
                 if let Some(&track) = self.search_local.get(index) {
+                    let seek = self.search_lyrics.get(index).and_then(Option::as_ref).and_then(|hit| hit.seconds);
                     self.search_return_focus = None;
                     self.close_search(cx);
                     self.play_index(track, cx);
+                    if let Some(seconds) = seek.filter(|v| v.is_finite() && *v >= 0.) {
+                        let seq = self.engine.seek(seconds);
+                        self.seek_intent = Some((seconds as f32, Instant::now(), seq));
+                        self.playhead.jump_to(seconds as f32);
+                    }
                 }
             }
             SearchSelection::Online(index) => {
                 if let Some(song) = self.search_online.get(index).cloned() {
+                    self.leave_scope();
                     self.online_queue.clone_from(&self.search_online);
                     self.online_queue_pos = index;
                     self.shuffle_played.clear();
@@ -1756,7 +1941,12 @@ impl AppState {
             return;
         }
         let len = self.online_queue.len() as i64;
-        let next = (self.online_queue_pos as i64 + delta).rem_euclid(len) as usize;
+        let next = if self.shuffle && delta != 0 {
+            let Some(index) = self.next_shuffled(self.online_queue_pos, len as usize, true) else { return };
+            index
+        } else {
+            (self.online_queue_pos as i64 + delta).rem_euclid(len) as usize
+        };
         self.online_queue_pos = next;
         if let Some(song) = self.online_queue.get(next).cloned() {
             self.send_play(song, false, cx);
@@ -1787,6 +1977,7 @@ impl AppState {
     }
 
     pub fn request_lyrics(&mut self, cx: &mut Context<Self>) {
+        self.transport_wake.notify_one();
         let sources = &self.lyric_sources;
         if !sources.ready || sources.automatic.is_some() || self.lyrics_pending || self.pending_online.is_some() {
             return;
@@ -2036,6 +2227,7 @@ impl AppState {
                         self.cancel_online_request();
                         self.lyric = None;
                         self.lyric_sources = LyricSources::default();
+                        self.apply_track_visual();
                         self.online_play_error = Some(message.clone());
                         self.online_status = message;
                     }
@@ -2050,6 +2242,11 @@ impl AppState {
                         input: crate::online_audio::stream_input(input), request, duration_hint: duration,
                     });
                     self.selected = None;
+                    if let Some(pos) = self.online_resume_position
+                        && pos > 0.0 && (duration <= 0.0 || pos < duration) {
+                        let seek = self.engine.seek(pos);
+                        self.seek_intent = Some((pos as f32, Instant::now(), seek));
+                    }
                     self.now_quality = quality;
                     self.now_online = Some(NowPlaying {
                         title,
@@ -2086,10 +2283,13 @@ impl AppState {
     }
 
     pub fn rescan_library(&mut self, cx: &mut Context<Self>) {
+        self.transport_wake.notify_one();
         if self.library_dirs.is_empty() {
             self.library_dirs.push(self.library_dir.clone());
         }
-        self.scan_rx = Some(self.library_scanner.scan(self.library_dirs.clone(), false));
+        let resume = self.last_checkpoint.as_ref().and_then(LastSession::local_resume);
+        self.scan_rx = Some(self.library_scanner.scan(self.library_dirs.clone(),
+            if self.playback_generation == 0 { resume } else { None }));
         cx.notify();
     }
 
@@ -2169,30 +2369,26 @@ impl AppState {
         style: crate::lyrics_page::LyricStyle,
         cx: &mut Context<Self>,
     ) {
-        let style = style.current_scene();
-        self.lyric_style = style;
-        let next_backdrop = if style == crate::lyrics_page::LyricStyle::Nebbia
-            && self.stage_backdrop_mode == crate::lyric_backdrop::StageBackdropMode::NebbiaCover
-        {
-            crate::lyric_backdrop::StageBackdropMode::NebbiaCover
-        } else {
-            style.paired_backdrop()
-        };
-        self.stage_backdrop_mode = next_backdrop;
-        if style == crate::lyrics_page::LyricStyle::Nebbia {
-            crate::nebbia_ink::warm_strokes();
-        }
+        if !self.choose_visual_style(style, cx) { return; }
         self.set_lyrics_view(true, cx);
         self.save_settings();
         cx.notify();
     }
 
     pub(crate) fn rebuild_local_shelves(&mut self) {
+        self.reset_sonic_catalog();
+        self.refresh_local_metadata();
+    }
+
+    pub(crate) fn refresh_local_metadata(&mut self) {
         let catalog = LibraryCatalog::new(self.tracks.clone());
+        self.shelf_cache = Default::default();
         self.album_shelf = Arc::new(catalog.albums);
         self.artist_shelf = Arc::new(catalog.artists);
         self.folder_shelf = Arc::new(catalog.folders);
         self.search_index = catalog.search;
+        self.local_paths = catalog.paths;
+        self.index_listening_catalog();
     }
 
     pub(crate) fn prune_deleted_local_tracks(
@@ -2203,7 +2399,7 @@ impl AppState {
         if deleted_paths.is_empty() {
             return;
         }
-        let current_path = self.current_track().map(|t| t.path.clone());
+        let current_key = self.current_track().map(|t| (t.path.clone(), t.cue_start));
         let removed_keys: Vec<forma_library::TrackKey> = self
             .tracks
             .iter()
@@ -2212,7 +2408,8 @@ impl AppState {
             .collect();
         self.tracks.retain(|t| !deleted_paths.contains(&t.path));
         self.selected =
-            current_path.and_then(|p| self.tracks.iter().position(|t| t.path == p));
+            current_key.and_then(|(p, cue)| self.find_local_track(&p, cue));
+        self.clear_missing_local_lyrics();
         self.manual_queue.retain(|entry| match &entry.track {
             QueueTrack::Local(path, _) => !deleted_paths.contains(path),
             QueueTrack::Online(_) => true,
@@ -2224,11 +2421,15 @@ impl AppState {
             pl.tracks.retain(|k| !removed_keys.contains(k));
         }
         self.persist_playlists();
+        self.save_queue(false);
         if self.online_queue.is_empty() {
             self.shuffle_played.clear();
         }
         self.search_local.clear();
+        self.search_lyrics.clear();
         self.rebuild_local_shelves();
+        self.warm_sonic_catalog(cx);
+        if self.atlas.open { self.prepare_atlas(cx); }
         if self.search_open {
             self.search_changed(cx);
         }
@@ -2467,6 +2668,9 @@ impl AppState {
     #[cfg(windows)]
     pub(crate) fn preview_lyrics(&mut self, track: forma_library::Track, window: &mut Window, cx: &mut Context<Self>) {
         self.scan_rx = None;
+        // Auditions are local. An instrumental without a sidecar must not
+        // wait for a remote search or unexpectedly acquire unrelated lyrics.
+        self.netease = None;
         self.audio_output.mode = forma_audio::OutputMode::Shared;
         self.engine.configure_output(self.audio_output.clone());
         self.engine.command(Command::Volume(0.35));
@@ -2507,6 +2711,7 @@ impl AppState {
     }
 
     pub fn play_index(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.leave_scope();
         self.shuffle_played.clear();
         self.play_index_in(i, true, cx);
     }
@@ -2523,6 +2728,7 @@ impl AppState {
     }
 
     fn start_local_output(&mut self, i: usize) {
+        self.transport_wake.notify_one();
         let track = &self.tracks[i];
         if let Some(timing) = &mut self.timing {
             timing.playback_requested("local_first_output", Instant::now());
@@ -2541,9 +2747,11 @@ impl AppState {
     }
 
     fn select_local_track(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.listening.reset_marks();
         let track = &self.tracks[i];
         let path = track.path.clone();
         let query = LyricQuery { title: track.title.clone(), artist: track.artist.clone(), duration: track.duration };
+        let cue = track.cue_start;
         if !self.online_queue.is_empty() { self.shuffle_played.clear(); }
         self.playback_generation = self.playback_generation.wrapping_add(1);
         self.cancel_online_request();
@@ -2558,15 +2766,21 @@ impl AppState {
         self.now_online = None;
         self.now_quality.clear();
         self.online_status.clear();
-        save_last_session(&path, 0.0, false);
+        self.local_requested_at = Some(Instant::now());
+        self.online_resume_position = None;
         self.last_save = Instant::now();
-        self.last_checkpoint = Some(LastSession::Local(path.clone(), 0.0));
+        let checkpoint = LastSession::Local(absolute_session_path(&path), 0.0, cue);
+        checkpoint.save(false);
+        self.last_checkpoint = Some(checkpoint);
+        self.remember_shuffled(i);
+        self.save_queue(false);
         self.song_palette = NEUTRAL_ART_LIGHT;
         self.prepare_lyric_sources(self.playback_generation, TrackKey::local(&path), query, Some(path), cx);
         cx.notify();
     }
 
     pub(crate) fn next_gapless_local_index(&self) -> Option<usize> {
+        if self.itinerary.scoped || self.listening.blocks_next() { return None; }
         if !self.online_queue.is_empty()
             || self.now_online.is_some()
             || self.pending_online.is_some()
@@ -2594,12 +2808,14 @@ impl AppState {
             });
             return;
         }
-        let path = if let Some(entry) = self.manual_queue.front() {
+        let path = if self.listening.blocks_next() {
+            None
+        } else if let Some(entry) = self.manual_queue.front() {
             match &entry.track {
                 QueueTrack::Local(path, cue_start) if self.selected.is_some() && self.online_queue.is_empty()
                     && self.now_online.is_none() && self.pending_online.is_none()
                     && cue_start.is_none()
-                    && self.tracks.iter().any(|track| &track.path == path && track.cue_start.is_none()) => Some(path),
+                    && self.find_local_track(path, None).is_some() => Some(path),
                 _ => None,
             }
         } else {
@@ -2719,17 +2935,14 @@ impl AppState {
     }
 
     pub(crate) fn find_local_track(&self, path: &std::path::Path, cue_start: Option<f64>) -> Option<usize> {
-        self.tracks
-            .iter()
-            .position(|track| {
-                track.path == path
-                    && match (cue_start, track.cue_start) {
-                        (Some(a), Some(b)) => (a - b).abs() < 0.01,
-                        (None, None) => true,
-                        _ => false,
-                    }
-            })
-            .or_else(|| self.tracks.iter().position(|track| track.path == path))
+        if let Some(&i) = self.local_paths.get(path)
+            && let Some(track) = self.tracks.get(i)
+            && track.path == path && cue_matches(cue_start, track.cue_start) {
+            return Some(i);
+        }
+        // CUE siblings share a path. A partial catalog may also be replaced
+        // before the live selection is remapped.
+        self.tracks.iter().position(|track| track.path == path && cue_matches(cue_start, track.cue_start))
     }
 
     pub(crate) fn set_dsp(&mut self, dsp: forma_audio::DspConfig, cx: &mut Context<Self>) {
@@ -2807,7 +3020,7 @@ impl AppState {
         let total = order.len();
         self.shuffle = shuffle;
         self.shuffle_played.clear();
-        self.manual_queue.clear();
+        self.reset_order();
         for &idx in &order[1..] {
             if let Some(track) = self.tracks.get(idx) {
                 self.next_queue_id = self.next_queue_id.wrapping_add(1);
@@ -2826,6 +3039,8 @@ impl AppState {
     }
 
     pub(crate) fn queue_local_collection(&mut self, indices: &[usize], cx: &mut Context<Self>) {
+        self.materialize_tail();
+        self.saved_queues.invalidate_undo();
         let mut added = 0usize;
         for &idx in indices {
             if let Some(track) = self.tracks.get(idx) {
@@ -2838,6 +3053,7 @@ impl AppState {
             }
         }
         if added > 0 {
+            self.save_queue(false);
             self.refresh_playback_successor();
             self.show_toast(format!("已将 {added} 首曲目加入排队"), self.palette().accent, cx);
         }
@@ -2859,6 +3075,7 @@ impl AppState {
             }
         }
         self.shuffle = shuffle;
+        self.leave_scope();
         self.online_queue = queue;
         self.online_queue_pos = 0;
         self.shuffle_played.clear();
@@ -2927,13 +3144,25 @@ impl AppState {
     }
 
     pub(crate) fn lyric_time(&self) -> f64 {
+        self.stage_position().map_or(0., |t| self.lyric_time_for_position(t))
+    }
+
+    // Instrumentals and the acoustic map run on transport time. A per-track
+    // text correction must not move the downbeat in a lyric-free scene.
+    pub(crate) fn stage_position(&self) -> Option<f64> {
+        if let Some(pos) = self.online_resume_position && self.pending_online.is_none() {
+            return Some(pos);
+        }
+        if !self.snapshot_matches_track(&self.snap) {
+            return None;
+        }
         if self.lyric_style.has_performance() && !self.reduced && self.snap.playing
-            && !self.lyric_seek_pending(&self.snap) && self.snapshot_matches_track(&self.snap)
+            && !self.lyric_seek_pending(&self.snap)
         {
             let position = self.stage_clock.position(self.snap.position);
-            self.lyric_time_for_position(position.min(self.snap.duration.max(self.snap.position)))
+            Some(position.min(self.snap.duration.max(self.snap.position)))
         } else {
-            self.lyric_time_at(&self.snap)
+            Some(self.position_with_seek(&self.snap))
         }
     }
 
@@ -2942,12 +3171,18 @@ impl AppState {
             return false;
         }
         if let Some(track) = &self.now_online {
-            return snapshot.stream_ready.is_some() && track.path == snapshot.track;
+            return snapshot.stream_ready.is_some() && snapshot.stream_ready == self.active_online_request
+                && track.path == snapshot.track;
         }
+        if let (Some(requested), Some(output)) = (self.local_requested_at, snapshot.first_output_at)
+            && output < requested { return false; }
         self.current_track().is_some_and(|track| track.path == snapshot.track)
     }
 
     pub(crate) fn transport_duration(&self) -> f64 {
+        if self.online_resume_position.is_some() && self.pending_online.is_none() {
+            return self.online_queue.get(self.online_queue_pos).map_or(0.0, |song| song.duration.max(0.0));
+        }
         if self.snapshot_matches_track(&self.snap) { self.snap.duration.max(0.0) } else { 0.0 }
     }
 
@@ -2961,9 +3196,12 @@ impl AppState {
         if !self.snapshot_matches_track(snapshot) {
             return 0.0;
         }
-        let playback_time = self.seek_intent.filter(|_| self.lyric_seek_pending(snapshot))
-            .map_or(snapshot.position, |(position, _, _)| f64::from(position));
-        self.lyric_time_for_position(playback_time)
+        self.lyric_time_for_position(self.position_with_seek(snapshot))
+    }
+
+    fn position_with_seek(&self, snapshot: &Snapshot) -> f64 {
+        self.seek_intent.filter(|_| self.lyric_seek_pending(snapshot))
+            .map_or(snapshot.position, |(position, _, _)| f64::from(position))
     }
 
     pub(crate) fn lyric_time_for_position(&self, position: f64) -> f64 {
@@ -2971,7 +3209,8 @@ impl AppState {
     }
 
     pub(crate) fn commit_lyric_seek(&mut self, time: f64, cx: &mut Context<Self>) {
-        if !self.snapshot_matches_track(&self.snap) {
+        if !time.is_finite() || (!self.snapshot_matches_track(&self.snap)
+            && (self.online_resume_position.is_none() || self.pending_online.is_some())) {
             return;
         }
         let position = (time + f64::from(self.lyric_sources.preferences.offset_ms) / 1000.0).max(0.0);
@@ -2980,6 +3219,22 @@ impl AppState {
     }
 
     pub(crate) fn commit_seek(&mut self, value: f32, cx: &mut Context<Self>) {
+        self.transport_wake.notify_one();
+        // A restored online song is still offline until the user presses play.
+        if value.is_finite() && self.online_resume_position.is_some() && self.pending_online.is_none()
+            && let Some(song) = self.online_queue.get(self.online_queue_pos) {
+            let pos = f64::from(value.max(0.0));
+            let pos = if song.duration > 0.0 { pos.min(song.duration) } else { pos };
+            self.online_resume_position = Some(pos);
+            self.snap.position = pos;
+            self.playhead.jump_to(pos as f32);
+            self.full_seek_preview.set(None);
+            let checkpoint = LastSession::Online(song.clone(), pos);
+            checkpoint.save(false);
+            self.last_checkpoint = Some(checkpoint);
+            cx.notify();
+            return;
+        }
         if !value.is_finite() || !self.snapshot_matches_track(&self.snap) {
             return;
         }
@@ -2990,38 +3245,21 @@ impl AppState {
             self.lyric_scroll_spring.jump_to(stage.lyrics.active(time).unwrap_or(0) as f32);
         }
         self.full_seek_preview.set(None);
+        if self.listening.b.is_some() {
+            self.listening.reset_marks();
+            if let Some(t) = self.current_track() {
+                self.engine.command(Command::LoadRangePaused {
+                    path: t.path.clone(), start: t.cue_start.unwrap_or_default(),
+                    end: t.cue_end, position: f64::from(value),
+                });
+                if self.snap.playing { self.engine.command(Command::Resume); }
+                self.refresh_playback_successor();
+            }
+        }
         let seek = self.engine.seek(f64::from(value));
         self.seek_intent = Some((value, Instant::now(), seek));
         self.playhead.jump_to(value);
         cx.notify();
-    }
-
-    fn checkpoint_local(&mut self, snapshot: &Snapshot) {
-        self.last_save = Instant::now();
-        if let Some(checkpoint) = self.local_checkpoint(snapshot) {
-            save_last_session(&checkpoint.0, checkpoint.1, false);
-            self.last_checkpoint = Some(LastSession::Local(checkpoint.0, checkpoint.1));
-        }
-    }
-
-    fn local_checkpoint(&self, snapshot: &Snapshot) -> Option<(PathBuf, f64)> {
-        let track = self.current_track().filter(|track| track.path == snapshot.track)?;
-        let position = if self.lyric_seek_pending(snapshot) {
-            self.seek_intent.map_or(snapshot.position, |(target, _, _)| f64::from(target))
-        } else if snapshot.ended {
-            0.0
-        } else {
-            snapshot.position
-        };
-        Some((track.path.clone(), position))
-    }
-
-    pub(crate) fn flush_last_session(&self) {
-        if let Some((path, position)) = self.local_checkpoint(&self.engine.snapshot()) {
-            save_last_session(&path, position, true);
-        } else if let Some(checkpoint) = &self.last_checkpoint {
-            checkpoint.save(true);
-        }
     }
 
     fn sync_gapless_track(&mut self, playback: &Snapshot, cx: &mut Context<Self>) {
@@ -3030,15 +3268,18 @@ impl AppState {
         {
             return;
         }
-        let Some(index) = self.tracks.iter().position(|track| track.path == playback.track) else {
+        let Some(index) = self.find_local_track(&playback.track, None) else {
             return;
         };
         if matches!(self.manual_queue.front().map(|entry| &entry.track),
             Some(QueueTrack::Local(path, None)) if path == &playback.track)
         {
+            self.remember_departure();
+            self.saved_queues.invalidate_undo();
             self.manual_queue.pop_front();
         }
         let keep_lyrics = self.selected == Some(index) && self.lyric.is_some();
+        self.listening.reset_marks();
         let track = &self.tracks[index];
         let path = track.path.clone();
         let query = (!keep_lyrics).then(|| LyricQuery {
@@ -3053,12 +3294,15 @@ impl AppState {
         self.full_seek_preview.set(None);
         self.seek_intent = None;
         self.playhead.jump_to(playback.position as f32);
-        save_last_session(&path, playback.position, false);
-        self.last_save = Instant::now();
-        self.last_checkpoint = Some(LastSession::Local(path.clone(), playback.position));
+        self.local_requested_at = None;
+        self.checkpoint_playback(playback);
+        self.remember_shuffled(index);
+        self.save_queue(false);
         if let Some(query) = query {
             self.song_palette = NEUTRAL_ART_LIGHT;
             self.prepare_lyric_sources(self.playback_generation, TrackKey::local(&path), query, Some(path), cx);
+        } else {
+            self.apply_track_visual();
         }
         self.refresh_playback_successor();
         cx.notify();
@@ -3069,9 +3313,18 @@ impl AppState {
             && !(self.online_queue.is_empty() && self.session_catalog_is_partial)
             && (self.online_queue.is_empty() || playback.stream_ready == self.active_online_request) {
             self.advance_guard = true;
-            if self.play_next_manual(cx) {
+            if self.sleep_at_boundary(cx) { return; }
+            if self.play_next_manual(cx) { return; }
+            if self.itinerary.scoped {
+                if self.repeat == RepeatMode::All {
+                    self.cycle_scope(cx);
+                } else if self.repeat == RepeatMode::One {
+                    if let Some(i) = self.selected { self.play_index_in(i, false, cx); }
+                    else if let Some(song) = self.current_online_song() { self.send_play(song, false, cx); }
+                }
                 return;
-            } else if !self.online_queue.is_empty() {
+            }
+            if !self.online_queue.is_empty() {
                 if let Some(next) = self.next_automatic_index(self.online_queue_pos, self.online_queue.len())
                     && let Some(song) = self.online_queue.get(next).cloned() {
                     self.online_queue_pos = next;
@@ -3088,14 +3341,22 @@ impl AppState {
     }
 
     fn apply_library_catalog(&mut self, catalog: LibraryCatalog, window: &mut Window, cx: &mut Context<Self>) {
-        let LibraryCatalog { tracks, albums, artists, folders, search } = catalog;
+        let LibraryCatalog { tracks, albums, artists, folders, search, paths } = catalog;
+        self.local_paths = paths;
         self.selected = self.current_track().and_then(|current|
-            tracks.iter().position(|track| track.path == current.path));
+            tracks.iter().position(|track| track.path == current.path && cue_matches(current.cue_start, track.cue_start)));
         self.tracks = tracks;
-        if self.online_queue.is_empty() { self.shuffle_played.clear(); }
+        self.reset_sonic_catalog();
+        self.warm_sonic_catalog(cx);
+        self.clear_missing_local_lyrics();
+        self.index_listening_catalog();
+        if self.selected.is_some() { self.refresh_playback_successor(); }
+        if self.atlas.open { self.prepare_atlas(cx); }
         self.search_index = search;
         self.search_local.clear();
+        self.search_lyrics.clear();
         if self.search_open { self.search_changed(cx); }
+        self.shelf_cache = Default::default();
         self.album_shelf = Arc::new(albums);
         self.artist_shelf = Arc::new(artists);
         self.folder_shelf = Arc::new(folders);
@@ -3118,8 +3379,33 @@ impl AppState {
         self.ambient_wake = None;
     }
 
+    fn poll_catalogue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.scan_rx.as_ref().map(mpsc::Receiver::try_recv) {
+            Some(Ok(LibraryScan::Resume(track, position))) if self.playback_generation == 0 => {
+                self.session_catalog_is_partial = true;
+                self.apply_library_catalog(LibraryCatalog::new(vec![track]), window, cx);
+                self.restore_last_session(0, position, cx);
+            }
+            Some(Ok(LibraryScan::Complete(catalog, restore))) => {
+                self.scan_rx = None;
+                self.session_catalog_is_partial = false;
+                self.apply_library_catalog(catalog, window, cx);
+                self.timing_event("library_ready");
+                if self.playback_generation == 0 && let Some((index, position)) = restore {
+                    self.restore_last_session(index, position, cx);
+                }
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.scan_rx = None;
+                self.session_catalog_is_partial = false;
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
     fn schedule_ambient_frame(&mut self, now: Instant, interval: Duration, cx: &mut Context<Self>) {
-        if self.ambient_wake.as_ref().is_some_and(|(deadline, _)| *deadline > now) {
+        if self.ambient_wake.as_ref().is_some_and(|(deadline, _)| *deadline > now && *deadline <= now + interval) {
             return;
         }
         let task = cx.spawn(async move |state, cx| {
@@ -3150,10 +3436,7 @@ impl AppState {
         if self.lyric_browse.is_some_and(|(_, since)| since.elapsed() >= Duration::from_secs(4)) {
             self.lyric_browse = None;
         }
-        let mut animate = false;
-        if self.lyric_browse.is_some() && !self.snap.playing {
-            animate = true;
-        }
+        let mut animate = self.editor.tick(dt, self.reduced);
 
         self.search_mix.retarget(if self.search_open { 1.0 } else { 0.0 });
         self.login_mix.retarget(if self.login_open { 1.0 } else { 0.0 });
@@ -3182,7 +3465,7 @@ impl AppState {
                 animate = true;
             }
         }
-        if self.hub_focus_pending && !self.search_open && self.search_mix.value() == 0.0 {
+        if self.hub_focus_pending && !self.editor.open && !self.search_open && self.search_mix.value() == 0.0 {
             self.hub_focus_pending = false;
             let source = self.search_return_focus.take()
                 .filter(|_| self.search_anchor(self.search_from_library).is_some());
@@ -3196,6 +3479,9 @@ impl AppState {
             animate = true;
         }
         animate |= self.hub_tick(dt, cx);
+        if self.immersive.enabled {
+            self.wake_dock_at_deadline(window, cx);
+        }
         animate |= self.immersive.tick(dt, self.reduced);
 
         // Fluid EQ fader & preamp morphing
@@ -3225,54 +3511,40 @@ impl AppState {
         if !self.lyric_seek_pending(&self.snap) {
             if let Some((_, _, seek)) = self.seek_intent.take()
                 && self.snap.completed_seek >= seek
-                && let Some((path, position)) = self.local_checkpoint(&self.snap) {
-                save_last_session(&path, position, false);
-                self.last_checkpoint = Some(LastSession::Local(path, position));
+                && let Some(checkpoint) = self.playback_checkpoint(&self.snap) {
+                checkpoint.save(false);
+                self.last_checkpoint = Some(checkpoint);
                 self.last_save = Instant::now();
             }
         }
-        if !self.snapshot_matches_track(&self.snap) {
+        let stage_visible = self.immersive.stage_visible() || self.play_card_lyrics_mix() > 0.002;
+        let home_uses_wallpaper = !stage_visible && (self.backdrop_path.is_some()
+            || self.backdrop_image.is_some() || self.hub_playback_exposes_desktop());
+        let dynamic_background = !self.stage_backdrop_mode.is_static() && !home_uses_wallpaper;
+        let animate_stage = (stage_visible || self.card_page_progress(2) > 0.05 || dynamic_background)
+            && !self.reduced_stage_motion();
+        if let Some(pos) = self.online_resume_position && self.pending_online.is_none() {
+            self.snap.position = pos;
+            self.snap.duration = self.transport_duration();
+            self.playhead.jump_to(pos as f32);
+        } else if !self.snapshot_matches_track(&self.snap) {
             self.playhead.jump_to(0.0);
         } else if let Some((position, _, _)) = self.seek_intent {
             self.playhead.jump_to(position);
             animate = true;
-        } else if self.snap.playing {
+        } else if self.snap.playing && animate_stage {
             self.playhead.retarget(self.snap.position as f32);
-            if self.playhead.step(dt) {
-                animate = true;
-            }
+            self.playhead.step(dt);
         } else {
+            // A moving spring would keep a static library redrawing at display
+            // refresh rate. At clock cadence use the exact audio position.
             self.playhead.jump_to(self.snap.position as f32);
         }
         if self.last_settings.elapsed().as_secs_f32() > 10.0 {
             self.save_settings();
             self.last_settings = now;
         }
-        match self.scan_rx.as_ref().map(mpsc::Receiver::try_recv) {
-            Some(Ok(LibraryScan::Resume(track, position))) if self.playback_generation == 0 => {
-                self.session_catalog_is_partial = true;
-                self.apply_library_catalog(LibraryCatalog::new(vec![track]), window, cx);
-                self.restore_last_session(0, position, cx);
-            }
-            Some(Ok(LibraryScan::ResumeOnline(song))) if self.playback_generation == 0 => {
-                self.restore_online_session(song, cx);
-            }
-            Some(Ok(LibraryScan::Complete(catalog, restore))) => {
-                self.scan_rx = None;
-                self.session_catalog_is_partial = false;
-                self.apply_library_catalog(catalog, window, cx);
-                self.timing_event("library_ready");
-                if self.playback_generation == 0 && let Some((index, position)) = restore {
-                    self.restore_last_session(index, position, cx);
-                }
-            }
-            Some(Err(mpsc::TryRecvError::Disconnected)) => {
-                self.scan_rx = None;
-                self.session_catalog_is_partial = false;
-                cx.notify();
-            }
-            _ => {}
-        }
+        self.poll_catalogue(window,cx);
 
         let acoustic_meters = self.hub_acoustic_mode && !self.hub_page_open;
         let meters_visible = acoustic_meters
@@ -3281,10 +3553,7 @@ impl AppState {
                 && self.immersive.quality_subtab == 0)
             || self.overlay.read(cx).is_visible();
         self.engine.set_meters_active(meters_visible);
-        let active_visual_stage = self.immersive.stage_visible()
-            || self.card_page_progress(2) > 0.05
-            || !self.stage_backdrop_mode.is_static();
-        let smooth_stage = active_visual_stage && !self.reduced && self.lyric_style.has_performance()
+        let smooth_stage = animate_stage && self.lyric_style.has_performance()
             && self.snap.playing && self.snap.output_open && !self.snap.output_reconnecting
             && !self.snap.stream_waiting && !self.lyric_seek_pending(&self.snap);
         self.stage_clock.tick(
@@ -3292,11 +3561,11 @@ impl AppState {
             self.snap.position, f64::from(elapsed),
         );
         if self.snap.playing {
-            if meters_visible || (!self.reduced && active_visual_stage) {
+            if meters_visible || animate_stage {
                 animate = true;
-            }
-            if (!self.reduced && active_visual_stage) || meters_visible {
                 self.engine.tap_mono(&mut self.tap);
+            } else {
+                self.tap.clear();
             }
             if meters_visible {
                 let rate = self.snap.spec.sample_rate.max(44_100);
@@ -3406,15 +3675,14 @@ impl AppState {
         animate |= self.play_motion.update(
             song, cover, self.snap.playing, self.hub_acoustic_mode, self.reduced, dt,
         );
+        self.update_music_map(song, cx);
+        self.index_playing(cx);
         self.update_seek_preview(song, window, cx);
         let visible = window.is_visible();
         self.last_render_animated = visible && animate;
         if visible && !self.reduced {
             self.flow_t = (self.flow_t + elapsed.min(0.05)) % 96.0;
         }
-        let home_uses_wallpaper = (self.backdrop_path.is_some() || self.desktop_backdrop)
-            && !self.immersive.stage_visible()
-            && self.play_card_lyrics_mix() <= 0.002;
         if self.last_render_animated {
             self.ambient_wake = None;
             window.request_animation_frame();
@@ -3424,9 +3692,12 @@ impl AppState {
         } else if visible && self.snap.playing {
             // Static library browsing while playing: calm 10 Hz clock/scrubber tick.
             self.schedule_ambient_frame(now, Duration::from_millis(100), cx);
-        } else if visible && !self.reduced && !self.stage_backdrop_mode.is_static() && !home_uses_wallpaper {
+        } else if visible && !self.reduced && dynamic_background {
             // Paused dynamic backdrop: gentle 15 Hz ambient drift instead of 30 Hz burn.
             self.schedule_ambient_frame(now, Duration::from_millis(66), cx);
+        } else if visible && let Some((_, since)) = self.lyric_browse {
+            // Once scrolling settles, only wake for the return to the current line.
+            self.schedule_ambient_frame(now, Duration::from_secs(4).saturating_sub(since.elapsed()), cx);
         } else {
             // Paused on static backdrop / reduced motion / hidden: true 0 FPS idle.
             self.ambient_wake = None;
@@ -3444,6 +3715,19 @@ fn lyric_scene_opacity(stage_phase: f32, has_wallpaper: bool, desktop_opacity: O
 
 impl Render for AppState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(windows)]
+        if crate::desktop::mini_open(cx) {
+            self.engine.update_snapshot(&mut self.snap);
+            self.poll_catalogue(window,cx);
+            self.index_playing(cx);
+            self.update_video_backdrop(window,cx);
+            if let Some(surface) = crate::desktop::mini::render_mode(self,window,cx) {
+                return surface;
+            }
+            self.caption_appearance = None;
+            self.desktop_backdrop_applied = !self.playback_exposes_desktop();
+            self.reset_visual_clock();
+        }
         self.tick(window, cx);
         if self.library_mgr.pending_artwork_invalidation {
             self.library_mgr.pending_artwork_invalidation = false;
@@ -3480,6 +3764,7 @@ impl Render for AppState {
                 Some(match self.lyric_style {
                     crate::lyrics_page::LyricStyle::Monet => "monet_frame",
                     crate::lyrics_page::LyricStyle::Mad => "mad_frame",
+                    crate::lyrics_page::LyricStyle::Coast => "coast_frame",
                     crate::lyrics_page::LyricStyle::Roma => "roma_frame",
                     _ => "sleeve_frame",
                 })
@@ -3643,16 +3928,18 @@ impl Render for AppState {
             .opacity(1.0 - stage_phase);
         if stage_phase < 1.0 {
             let hub = self.render_hub(window, cx);
-            let dock = self.render_floating_dock(false, cx);
             root = root.child(normal
                 .child(div().relative().w_full().flex_1().min_h_0().child(hub))
-                .child(div().w_full().flex_none().h(gpui::px(crate::immersive::DOCK_RESERVE))
-                    .flex().flex_col().justify_end().pb(gpui::px(crate::immersive::DOCK_BOTTOM)).child(dock)));
+                .child(div().w_full().flex_none().h(gpui::px(crate::immersive::DOCK_RESERVE))));
         }
         if stage_phase > 0.0 || self.immersive.enabled {
             root = root.child(div().id("immersive-workspace").absolute().inset_0().opacity(stage_phase).occlude()
                 .child(self.render_immersive_scene(window, cx)));
         }
+        // Both workspaces share a single transport, even during the crossfade.
+        root = root.child(div().absolute().left_0().right_0()
+            .bottom(gpui::px(crate::immersive::DOCK_BOTTOM))
+            .child(self.render_floating_dock(self.immersive.enabled, cx)));
         if let Some(hint) = self.seek_hint() {
             root = root.child(hint);
         }
@@ -3665,6 +3952,9 @@ impl Render for AppState {
                 .child(self.render_search(cx))
                 .child(self.render_output_dialog(window, cx))
                 .child(self.render_library_modals(window, cx)));
+        if self.editor.visible() {
+            root = root.child(self.render_editor(window, cx));
+        }
         if self.toast.is_visible() {
             root = root.child(
                 div()
@@ -3688,7 +3978,7 @@ impl Render for AppState {
     }
 }
 
-fn app_profile_dir() -> Option<PathBuf> {
+pub(crate) fn app_profile_dir() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }
@@ -3740,6 +4030,7 @@ struct Settings {
     word_reveal: bool,
     backdrop: Option<PathBuf>,
     desktop_backdrop: bool,
+    auto_scene: bool,
     video_backdrop_save_resources: bool,
     desktop_lyrics_backing: bool,
     desktop_lyrics_topmost: bool,
@@ -3767,6 +4058,7 @@ impl Default for Settings {
             },
             backdrop: None,
             desktop_backdrop: false,
+            auto_scene: false,
             video_backdrop_save_resources: false,
             desktop_lyrics_backing: false,
             desktop_lyrics_topmost: true,
@@ -3838,6 +4130,7 @@ fn load_settings() -> Settings {
                 };
             }
             "desktop_backdrop" => s.desktop_backdrop = v.trim() == "1",
+            "auto_scene" => s.auto_scene = v.trim() == "1",
             "video_backdrop_save_resources" => s.video_backdrop_save_resources = v.trim() == "1",
             "desktop_lyrics_backing" => s.desktop_lyrics_backing = v.trim() == "1",
             "desktop_lyrics_topmost" => s.desktop_lyrics_topmost = v.trim() != "0",
@@ -3908,7 +4201,7 @@ impl AppState {
         static LAST_SAVED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
         if let Some(path) = settings_path() {
             let mut text = format!(
-                "theme={}\nflow={}\nvolume={:.3}\nquality={}\nshuffle={}\nrepeat={}\nlyric_style={}\nstage_backdrop={}\nlyric_translation={}\nlyric_romanization={}\nlyric_word_reveal={}\nbackdrop={}\ndesktop_backdrop={}\nvideo_backdrop_save_resources={}\ndesktop_lyrics_backing={}\ndesktop_lyrics_topmost={}\ndesktop_lyrics_two_line={}\ndesktop_lyrics_font_scale={:.2}\ndesktop_lyrics_theme={}\naudio_mode={}\naudio_device={}\ndsp_peq_enabled={}\ndsp_preamp={:.2}\ndsp_preset={}\ndsp_bands={}\ndsp_crossfeed={}\ndsp_rg={}\ndsp_rg_clip={}\ndsp_dsd={}\n",
+                "theme={}\nflow={}\nvolume={:.3}\nquality={}\nshuffle={}\nrepeat={}\nlyric_style={}\nstage_backdrop={}\nlyric_translation={}\nlyric_romanization={}\nlyric_word_reveal={}\nbackdrop={}\ndesktop_backdrop={}\nauto_scene={}\nvideo_backdrop_save_resources={}\ndesktop_lyrics_backing={}\ndesktop_lyrics_topmost={}\ndesktop_lyrics_two_line={}\ndesktop_lyrics_font_scale={:.2}\ndesktop_lyrics_theme={}\naudio_mode={}\naudio_device={}\ndsp_peq_enabled={}\ndsp_preamp={:.2}\ndsp_preset={}\ndsp_bands={}\ndsp_crossfeed={}\ndsp_rg={}\ndsp_rg_clip={}\ndsp_dsd={}\n",
                 if self.theme_light { "light" } else { "dark" },
                 if self.reduced { "off" } else { "on" },
                 self.snap.volume,
@@ -3919,13 +4212,14 @@ impl AppState {
                     RepeatMode::One => "one",
                     RepeatMode::Off => "off",
                 },
-                self.lyric_style.id(),
-                self.stage_backdrop_mode.id(),
+                self.track_visual.global_style().id(),
+                self.track_visual.global_backdrop().id(),
                 u8::from(self.show_translation),
                 u8::from(self.show_romanization),
                 u8::from(self.word_reveal),
                 self.backdrop_path.as_deref().unwrap_or(std::path::Path::new("")).display(),
                 u8::from(self.desktop_backdrop),
+                u8::from(self.auto_scene.enabled),
                 u8::from(self.video_backdrop_save_resources),
                 u8::from(self.desktop_lyrics_backing),
                 u8::from(self.desktop_lyrics_topmost),
@@ -3956,35 +4250,58 @@ impl AppState {
         }
     }
 
-    fn pick_shuffle(&self, cur: usize, len: usize) -> usize {
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos() as usize)
-            .unwrap_or(7);
-        let mut n = seed % len.max(1);
-        if n == cur {
-            n = (n + 1) % len.max(1);
+    fn shuffle_key(&self, index: usize) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut key = DefaultHasher::new();
+        if let Some(song) = self.online_queue.get(index) {
+            ("online", &song.provider, &song.id).hash(&mut key);
+        } else if let Some(track) = self.tracks.get(index) {
+            let cue_ms = track.cue_start.map(|s| (s * 1000.0).round() as u64);
+            ("local", &track.path, cue_ms).hash(&mut key);
         }
-        n
+        key.finish()
+    }
+
+    fn remember_shuffled(&mut self, index: usize) {
+        if self.shuffle {
+            let key = self.shuffle_key(index);
+            self.shuffle_played.insert(key);
+        }
+    }
+
+    fn next_shuffled(&mut self, cur: usize, len: usize, wrap: bool) -> Option<usize> {
+        if cur >= len { return None; }
+        let current = self.shuffle_key(cur);
+        self.shuffle_played.insert(current);
+        let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_or(7, |t| t.as_nanos() as u64);
+        // Choose uniformly among remaining entries, even near the end of a pass.
+        let mut pick = |played: &HashSet<u64>| {
+            let mut choice = None;
+            let mut remaining = 0_u64;
+            for i in 0..len {
+                let key = self.shuffle_key(i);
+                if key == current || played.contains(&key) { continue; }
+                remaining += 1;
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                if (seed >> 32) % remaining == 0 { choice = Some(i); }
+            }
+            choice
+        };
+        if let Some(next) = pick(&self.shuffle_played) { return Some(next); }
+        if !wrap { return None; }
+        let next = pick(&HashSet::new()).unwrap_or(cur);
+        self.shuffle_played.clear();
+        Some(next)
     }
 
     fn next_automatic_index(&mut self, current: usize, len: usize) -> Option<usize> {
         if current >= len { return None; }
         if self.repeat == RepeatMode::One { return Some(current); }
-        if !self.shuffle {
-            return self.sequential_next_index(current, len);
+        if self.shuffle {
+            return self.next_shuffled(current, len, self.repeat == RepeatMode::All);
         }
-
-        self.shuffle_played.insert(current);
-        if self.shuffle_played.len() >= len {
-            if self.repeat == RepeatMode::Off { return None; }
-            self.shuffle_played.clear();
-            if len == 1 { return Some(current); }
-            // Start a fresh pass away from the previous song, which stays eligible later.
-            return Some(self.pick_shuffle(current, len));
-        }
-        let first = self.pick_shuffle(current, len);
-        (first..len).chain(0..first).find(|index| !self.shuffle_played.contains(index))
+        self.sequential_next_index(current, len)
     }
 
     fn sequential_next_index(&self, current: usize, len: usize) -> Option<usize> {
@@ -4001,9 +4318,6 @@ impl AppState {
         let len = self.tracks.len();
         if len == 0 {
             return None;
-        }
-        if self.shuffle && delta != 0 {
-            return Some(self.pick_shuffle(cur, len));
         }
         let n = cur as i64 + delta;
         if n >= 0 && (n as usize) < len {
@@ -4030,48 +4344,6 @@ fn absolute_session_path(path: &std::path::Path) -> PathBuf {
     }
 }
 
-fn save_last_session(path: &std::path::Path, pos: f64, wait_for_write: bool) {
-    LastSession::Local(path.to_owned(), pos).save(wait_for_write);
-}
-
-enum LastSession {
-    Local(PathBuf, f64),
-    Online(netease::OnlineSong),
-}
-
-impl LastSession {
-    const ONLINE_HEADER: &str = "forma-online-v1";
-
-    fn encode(&self) -> Option<String> {
-        match self {
-            Self::Local(path, pos) => {
-                let pos = if pos.is_finite() { pos.max(0.0) } else { 0.0 };
-                Some(format!("{}\n{pos:.3}", absolute_session_path(path).display()))
-            }
-            Self::Online(song) => Some(format!("{}\n{}", Self::ONLINE_HEADER, serde_json::to_string(song).ok()?)),
-        }
-    }
-
-    fn parse(text: &str) -> Option<Self> {
-        let mut lines = text.trim_start_matches('\u{feff}').lines();
-        let first = lines.next()?.trim();
-        if first == Self::ONLINE_HEADER {
-            let song: netease::OnlineSong = serde_json::from_str(lines.next()?).ok()?;
-            return (!song.id.is_empty() && !song.provider.is_empty()).then_some(Self::Online(song));
-        }
-        let position = lines.next().and_then(|line| line.trim().parse::<f64>().ok())
-            .filter(|value| value.is_finite() && *value >= 0.0).unwrap_or(0.0);
-        (!first.is_empty()).then(|| Self::Local(PathBuf::from(first), position))
-    }
-
-    fn save(&self, wait_for_write: bool) {
-        static WRITER: OrderedStateWriter = OrderedStateWriter::new();
-        if let (Some(file), Some(text)) = (last_session_path(), self.encode()) {
-            WRITER.write(file, text, wait_for_write);
-        }
-    }
-}
-
 struct OrderedStateWriter {
     latest: std::sync::atomic::AtomicU64,
     serial: std::sync::Mutex<()>,
@@ -4083,12 +4355,17 @@ impl OrderedStateWriter {
     }
 
     fn write(&'static self, path: PathBuf, text: String, wait_for_write: bool) {
+        self.write_with(path, move || Some(text), wait_for_write);
+    }
+
+    fn write_with(&'static self, path: PathBuf, encode: impl FnOnce() -> Option<String> + Send + 'static, wait_for_write: bool) {
         use std::io::Write;
         use std::sync::atomic::Ordering;
         let generation = self.latest.fetch_add(1, Ordering::Release) + 1;
         let write = move || {
             let _guard = self.serial.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if self.latest.load(Ordering::Acquire) != generation { return; }
+            let Some(text) = encode() else { return };
             let Some(directory) = path.parent() else { return; };
             if std::fs::create_dir_all(directory).is_ok()
                 && let Ok(mut temporary) = tempfile::NamedTempFile::new_in(directory)
@@ -4125,7 +4402,7 @@ mod tests {
     #[test]
     fn playback_session_decodes_legacy_local_and_round_trips_online() {
         use super::*;
-        let LastSession::Local(path, position) = LastSession::parse("music/雨夜.flac\n12.250").unwrap() else {
+        let LastSession::Local(path, position, None) = LastSession::parse("music/雨夜.flac\n12.250").unwrap() else {
             panic!("legacy session must be local");
         };
         assert_eq!(path, PathBuf::from("music/雨夜.flac"));
@@ -4133,8 +4410,8 @@ mod tests {
         let session = LastSession::Online(netease::OnlineSong {
             provider: "netease".into(), id: "1234".into(), title: "雾窗".into(), artist: "测试".into(),
             album: "测试专辑".into(), album_id: None, duration: 90.0, cover_url: None,
-        });
-        let LastSession::Online(song) = LastSession::parse(&session.encode().unwrap()).unwrap() else {
+        }, 0.0);
+        let LastSession::Online(song, _) = LastSession::parse(&session.encode().unwrap()).unwrap() else {
             panic!("online session must restore its provider and track");
         };
         assert_eq!((song.provider.as_str(), song.id.as_str(), song.title.as_str()), ("netease", "1234", "雾窗"));
@@ -4148,7 +4425,7 @@ mod tests {
             state.restore_online_session(netease::OnlineSong {
                 provider: "netease".into(), id: "42".into(), title: "雾窗".into(), artist: "测试".into(),
                 album: String::new(), album_id: None, duration: 90.0, cover_url: None,
-            }, cx);
+            }, 0.0, cx);
             assert_eq!(state.now_online.as_ref().unwrap().title, "雾窗");
             assert_eq!(state.online_queue[state.online_queue_pos].id, "42");
             assert!(state.active_online_request.is_none());
@@ -4177,6 +4454,22 @@ mod tests {
             assert_eq!(lyric_scene_opacity(phase, false, Some(0.8)), phase * 0.8);
             assert_eq!(lyric_scene_opacity(phase, false, None), 1.0);
         }
+    }
+
+    #[gpui::test]
+    fn transport_request_interrupts_the_pending_timer(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let app = cx.new(|cx| AppState::new(cx, dir.path().to_owned()));
+        app.update(cx, |s, _| {
+            s.scan_rx = None;
+            s.netease = None;
+            s.lyrics_pending = false;
+        });
+        cx.run_until_parked();
+        let count = app.read_with(cx, |s, _| s.transport_polls);
+        app.update(cx, |s, cx| s.rescan_library(cx));
+        cx.run_until_parked();
+        assert!(app.read_with(cx, |s, _| s.transport_polls) > count);
     }
 
     #[gpui::test]
@@ -4303,6 +4596,27 @@ mod tests {
     }
 
     #[gpui::test]
+    fn queue_next_precedes_existing_entries_and_tail_preserves_their_order(cx: &mut TestAppContext) {
+        let app = cx.new(|cx| AppState::new(cx, testlib()));
+        app.update(cx, |s, cx| {
+            for (start, place) in [
+                (6., QueuePlacement::Tail), (12., QueuePlacement::Tail),
+                (42., QueuePlacement::Next), (58., QueuePlacement::Tail),
+            ] {
+                s.queue_track(QueueTrack::Local("a.flac".into(), Some(start)), place, cx);
+            }
+            let order = |s: &AppState| s.manual_queue.iter().map(|e| match e.track {
+                QueueTrack::Local(_, Some(at)) => at,
+                _ => panic!("lost cue identity"),
+            }).collect::<Vec<_>>();
+            assert_eq!(order(s), vec![42., 6., 12., 58.]);
+            let id = s.manual_queue[0].id;
+            s.edit_queue(id, None, cx);
+            assert_eq!(order(s), vec![6., 12., 58.]);
+        });
+    }
+
+    #[gpui::test]
     fn gapless_and_volume_helpers_behave_cleanly(cx: &mut TestAppContext) {
         let app = cx.new(|cx| AppState::new(cx, testlib()));
         app.update(cx, |s, cx| {
@@ -4358,6 +4672,22 @@ mod tests {
             s.tracks = vec![mk_cue("Track 01", 0.0), mk_cue("Track 02", 180.0)];
             assert_eq!(s.find_local_track(std::path::Path::new("D:/Music/Album.flac"), Some(180.0)), Some(1));
             assert_eq!(s.find_local_track(std::path::Path::new("D:/Music/Album.flac"), Some(0.0)), Some(0));
+
+            let path = std::path::Path::new("D:/Music/Album.flac");
+            assert_eq!(session_track_index(&s.tracks, path, Some(180.0), || false), Some(1));
+            assert_eq!(session_track_index(&s.tracks, path, Some(90.0), || false), None);
+            assert_eq!(s.find_local_track(path, Some(90.0)), None);
+            s.selected = Some(1);
+            let mut snap = s.engine.snapshot();
+            snap.track = path.to_path_buf();
+            snap.position = 7.25;
+            snap.first_output_at = Some(Instant::now());
+            assert!(matches!(s.playback_checkpoint(&snap), Some(LastSession::Local(_, 7.25, Some(180.0)))));
+            s.record_output(&snap, cx);
+            let id = s.history_head().unwrap();
+            s.selected = Some(0);
+            s.replay_history(id, cx);
+            assert_eq!(s.selected, Some(1));
 
             s.set_eq_band_gain(5, 5.26, cx);
             assert!(s.dsp.peq_enabled);

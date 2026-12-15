@@ -318,6 +318,14 @@ impl AppState {
         artwork.get(&embedded, priority)
     }
 
+    // At a track boundary the displayed palette can still belong to the outgoing song.
+    pub(crate) fn cached_scene_palette(&self, index: usize) -> Option<[u32; 3]> {
+        match self.local_cover_status(index, true) {
+            CoverStatus::Ready(artwork) if artwork.palette != NEUTRAL_ART_LIGHT => Some(artwork.palette),
+            _ => None,
+        }
+    }
+
     pub(crate) fn cover_of(&self, index: usize) -> Option<Arc<RenderImage>> {
         match self.local_cover_status(index, false) {
             CoverStatus::Ready(artwork) => Some(artwork.image),
