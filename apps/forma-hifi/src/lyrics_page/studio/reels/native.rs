@@ -1,4 +1,4 @@
-//! The four reels are drawn entirely on the GPU. A retained surface ties
+//! The reels are drawn entirely on the GPU. A retained surface ties
 //! the projector lifetime to GPUI's last two scenes.
 use super::super::{LyricDisplay, LyricStyle};
 use super::{Pigments, Take};
@@ -14,12 +14,21 @@ use std::{
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext};
 
 thread_local! {
-    static PROJECTORS:[RefCell<Weak<RefCell<Loader>>>;4 + cfg!(feature="mad-studies") as usize]=std::array::from_fn(|_|RefCell::default());
+    static PROJECTORS: [RefCell<Weak<RefCell<Loader>>>; Film::COUNT] =
+        std::array::from_fn(|_| RefCell::default());
     #[cfg(test)]
     pub(in crate::lyrics_page::studio) static DRAWS:std::cell::Cell<u64>=const{std::cell::Cell::new(0)};
 }
 
 fn film_for(style: LyricStyle) -> Option<Film> {
+    #[cfg(feature = "cinema-preview")]
+    if style == LyricStyle::Journal {
+        return Some(Film::Journal);
+    }
+    #[cfg(feature = "cinema-preview")]
+    if super::super::paint::typespace::enabled(style) {
+        return Some(Film::Orbit);
+    }
     match style {
         LyricStyle::Roma => Some(Film::Portico),
         LyricStyle::Album => Some(Film::Sleeve),
@@ -200,6 +209,9 @@ pub(in crate::lyrics_page::studio) fn paint(
         // No sleeve colours in this scene, including the caption fade.
         ink[0] = [0.035, 0.086, 0.18, 1.];
         ink[2][3] = shot.carriage;
+        if shot.scene.is_some() {
+            ink[3][0] = if shot.sunlit() { 1. } else { 0. };
+        }
     } else if film == Film::Portico && shot.long_form {
         // Portico has no spot ink. Use its red channel for line contrast.
         ink[3][0] = if shot.sunlit() { 1. } else { 0. };
@@ -218,7 +230,10 @@ pub(in crate::lyrics_page::studio) fn paint(
     } else {
         display.audio_energy.0.clamp(0., 1.)
     };
+    let camera = shot.scene;
     let projection = Projection {
+        cinema: camera.map_or([-1.; 4], |c| c.shots),
+        lens: camera.map_or([0.; 4], |c| c.lens),
         screen: [0.; 4],
         rect: [0.; 4],
         crop: [0.; 4],

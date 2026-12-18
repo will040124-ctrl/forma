@@ -4,6 +4,9 @@ use super::*;
 mod gallery;
 mod accents;
 mod lettering;
+mod inscription;
+#[cfg(all(windows, feature = "cinema-preview"))]
+pub(super) mod typespace;
 mod resonance;
 mod tide;
 use gpui::{

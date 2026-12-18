@@ -277,7 +277,7 @@ pub(crate) fn scan_inner(
     dir: &Path,
     load_covers: bool,
     cancelled: impl Fn() -> bool,
-    mut read_audio: impl FnMut(&std::fs::DirEntry, &Path) -> Result<Track, String>,
+    mut read_audio: impl FnMut(Option<&std::fs::DirEntry>, &Path) -> Result<Track, String>,
 ) -> Option<Vec<Track>> {
     let mut out = Vec::new();
     let mut covers = HashMap::<(u32, u32, u64), Arc<[u8]>>::new();
@@ -331,7 +331,7 @@ pub(crate) fn scan_inner(
                     let canon = ct.file.canonicalize().unwrap_or_else(|_| ct.file.clone());
                     cue_consumed.insert(canon);
                     if !base_cache.contains_key(&ct.file)
-                        && let Ok(mut base) = read_track_metadata(&ct.file, !load_covers)
+                        && let Ok(mut base) = read_audio(None, &ct.file)
                     {
                         if load_covers && base.cover.is_none() {
                             base.cover = load_cover(&ct.file);
@@ -388,7 +388,7 @@ pub(crate) fn scan_inner(
                 // Personal offline conversion; cached next to the library.
                 let cache = d.join(".forma-cache");
                 if let Ok(dec) = crate::ncm::decode_to(&p, &cache) {
-                    if let Ok(mut t) = read_track_metadata(&dec, !load_covers) {
+                    if let Ok(mut t) = read_audio(None, &dec) {
                         if load_covers { t.cover = load_cover(&dec); }
                         out.push(t);
                     }
@@ -402,7 +402,7 @@ pub(crate) fn scan_inner(
                         continue;
                     }
                 }
-                if let Ok(mut t) = read_audio(&e, &p) {
+                if let Ok(mut t) = read_audio(Some(&e), &p) {
                     if let Some((album, (index, entry))) = manifest.as_ref().zip(
                         p.file_name().and_then(|v| v.to_str()).and_then(|name| entries.get(name))) {
                         apply_album_metadata(&mut t, album, *index, entry);

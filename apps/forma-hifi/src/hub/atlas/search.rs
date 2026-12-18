@@ -85,7 +85,12 @@ impl AppState {
             let mut input = SearchInput::new("atlas:query".into(), "歌名、歌手、专辑", palette, cx);
             input.set_on_change(move |text, _, cx| {
                 let _ = owner.update(cx, |s, cx| {
-                    s.atlas.search.update(text, &s.search_index);
+                    if let Some(cloud)=&s.atlas.cloud{
+                        let search=&mut s.atlas.search;
+                        search.query=text.trim().to_lowercase();
+                        search.hits=(!search.query.is_empty()).then(||Rc::new(cloud.matches(&search.query)));
+                        search.cursor=0;search.scroll=Default::default();search.revision=search.revision.wrapping_add(1);
+                    }else{s.atlas.search.update(text, &s.search_index);}
                     s.atlas.hover = None;
                     cx.notify();
                 });

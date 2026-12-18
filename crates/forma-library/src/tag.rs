@@ -14,6 +14,34 @@ use lofty::prelude::*;
 use lofty::probe::Probe;
 use lofty::tag::{ItemKey, ItemValue, Tag, TagType};
 
+/// Album-level suggestions for a non-destructive edit. This deliberately
+/// avoids probing audio properties or loading artwork in the tag pass.
+#[derive(Default, Debug)]
+pub struct AlbumTags {
+    pub year: Option<u16>,
+    pub genre: Option<String>,
+    pub label: Option<String>,
+}
+
+pub fn album_tags(path: &Path) -> Option<AlbumTags> {
+    let opts = lofty::config::ParseOptions::new().read_properties(false).read_cover_art(false);
+    let file = Probe::open(path).ok()?.options(opts).read().ok()?;
+    let tags = file.primary_tag().or_else(|| file.first_tag())?;
+    let year = |key| {
+        tags.get_string(key)?.trim().get(..4)?.parse::<u16>().ok()
+            .filter(|year| (1000..=9999).contains(year))
+    };
+    let text = |key| tags.get_string(key).map(str::trim)
+        .filter(|value| !value.is_empty()).map(str::to_owned);
+    Some(AlbumTags {
+        year: year(ItemKey::ReleaseDate)
+            .or_else(|| tags.date().map(|date| date.year).filter(|year| (1000..=9999).contains(year)))
+            .or_else(|| year(ItemKey::OriginalReleaseDate)),
+        genre: tags.genre().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+        label: text(ItemKey::Label).or_else(|| text(ItemKey::Publisher)),
+    })
+}
+
 /// Partial metadata patch written in-place to an audio file.
 /// `None` fields leave existing embedded tags untouched.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -294,6 +322,9 @@ mod tests {
         )
         .expect("write full tag patch");
 
+        let tags = album_tags(&wav).expect("read album suggestions");
+        assert_eq!(tags.year, Some(2025));
+        assert_eq!(tags.genre.as_deref(), Some("Ambient"));
         let track = crate::read_track(&wav).expect("read back tagged wav");
         assert_eq!(track.title, "夜航船");
         assert_eq!(track.artist, "林岸");

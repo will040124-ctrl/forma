@@ -11,7 +11,16 @@ cbuffer Film : register(b2) {
     // Signed shutter, destination plate (-1 for shorts), onset, stillness.
     float4 edit;
     float4 syllable; // centre xy, em in viewport heights (negative for MAD rings), note envelope
+    float4 cinema; // current shot and phase, incoming shot and phase. Negative x disables the preview.
+    float4 lens;   // transition progress, outgoing reel seconds, still mode, incoming reel seconds
 };
+
+#ifdef FORMA_CINEMA
+Texture2D plate0 : register(t4);
+Texture2D plate1 : register(t5);
+Texture2D plate2 : register(t6);
+SamplerState brush : register(s4);
+#endif
 
 #define TIME camera.y
 #define SEED camera.z
@@ -86,3 +95,17 @@ float readability(float2 uv) {
     float2 d=offset/(scaled(words.zw)+.185);
     return (1.-smoothstep(.45,1.38,length(d)))*inks[0].a;
 }
+
+#ifdef FORMA_CINEMA
+// A note illuminates a surface in the scene, with its width derived from
+// the projected em. Keep the envelope tied to the vocal even on heavy beats.
+float sungLight() {
+    float attack=saturate(.61*HIT+.39*edit.z);
+    float power=.76+.32*attack+.28*saturate(motion.y);
+    return lens.z>.5 ? 0. : saturate(1.46*syllable.w*power);
+}
+float sungBand(float distanceToRay,float spread) {
+    float d=distanceToRay/(spread+.55*clamp(abs(syllable.z),.02,.18));
+    return exp2(-d*d)*sungLight();
+}
+#endif

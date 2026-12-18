@@ -244,7 +244,6 @@ pub(super) fn glint(page: &Page, time: f64, frame: &super::Frame, w: f32, h: f32
 mod tests {
     use super::super::{LyricStyle::Roma, Rect, Sequence, layout};
     use super::*;
-    use crate::lyrics_page::LyricFont;
 
     fn stanza(i: usize) -> LoadedLine {
         LoadedLine {
@@ -257,7 +256,7 @@ mod tests {
 
     #[test]
     fn roma_short_preserves_the_six_authored_cuts() {
-        let short = Sequence::compile(&(0..4).map(stanza).collect::<Vec<_>>(), Roma, 7);
+        let short = Sequence::classic(&(0..4).map(stanza).collect::<Vec<_>>(), Roma, 7, None);
         assert!(short.journey.is_none());
         for (i, t) in [0., 4., 6., 8., 9.47, 12.12].into_iter().enumerate() {
             let frame = short.cue(Roma, 7, t + 0.01, false);
@@ -282,7 +281,7 @@ mod tests {
                     }
                 }
             }
-            let seq = Sequence::compile(&lines, Roma, 7);
+            let seq = Sequence::classic(&lines, Roma, 7, None);
             let frame = |time| seq.cue(Roma, 7, time, false);
             let first = frame(49.);
             for (at, kind) in [(48., HILLS), (104., STAIRS), (152., DOME)] {
@@ -316,25 +315,15 @@ mod tests {
         assert_eq!(seq.cue(Roma, 7, 3.751, true).rhythm, Motion::default());
         let solo = |t| Take::instrumental(Roma, 7, t, false, 24., Some(&sync.map));
         assert_eq!(solo(13.).rhythm.quiet, 1.);
-        assert_eq!(solo(26.).kind, DOME);
+        let end = solo(26.);
+        // The painted route continues from the oculus into the final vista.
+        assert_eq!(end.kind, if end.scene.is_some() { 4 } else { DOME });
+        assert_eq!(Journey::instrumental(26., 24., Some(&sync.map), false).kind, DOME);
         assert_eq!(solo(0.).kind, ARCADE);
     }
 
     #[test]
-    fn roma_automatic_faces_and_stepped_baselines_respect_manual_fonts() {
-        assert_eq!(
-            Sequence::roma_face(Some(HILLS), LyricFont::Auto),
-            LyricFont::Kai
-        );
-        assert_eq!(
-            Sequence::roma_face(Some(DOME), LyricFont::Auto),
-            LyricFont::Song
-        );
-        for font in LyricFont::ALL.into_iter().skip(1) {
-            for plate in [ARCADE, HILLS, STAIRS, DOME] {
-                assert_eq!(Sequence::roma_face(Some(plate), font), font);
-            }
-        }
+    fn roma_stepped_baselines_preserve_the_footprint() {
         let zone = Rect {
             x: 0.,
             y: 0.,

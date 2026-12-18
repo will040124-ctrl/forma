@@ -32,45 +32,34 @@ impl Default for LetterArt {
     }
 }
 
-fn inscription(c: char, strong: bool, weak: bool) -> (LetterArt, Option<LyricFont>) {
+fn inscription(c: char, strong: bool, weak: bool) -> LetterArt {
     use Engraving::*;
-    let (scale, mark, face) = match c {
+    let (scale, mark) = match c {
         '日' | '明' | '阳' | '陽' | '光' | '晴' | '昼' | '暁' | '星' | '月' | '暉' | '耀' => {
-            (1.09, Sun, Some(LyricFont::Song))
+            (1.09, Sun)
         }
         '撞' | '破' | '裂' | '落' | '砕' | '击' | '斩' | '断' | '燃' | '火' | '墜' => {
-            (1.16, Chisel, Some(LyricFont::Auto))
+            (1.16, Chisel)
         }
         '风' | '風' | '雨' | '云' | '雲' | '飞' | '飛' | '海' | '浪' | '流' | '潮' | '羽' => {
-            (1.035, Arc, Some(LyricFont::Kai))
+            (1.035, Arc)
         }
         '的' | '地' | '得' | '了' | '把' | '在' | '与' | '和' | '是' | 'の' | 'に' | 'を'
-        | 'は' | 'も' | 'へ' | 'が' => (0.78, Plain, Some(LyricFont::Kai)),
-        _ if strong => (1.105, Arc, Some(LyricFont::Auto)),
-        _ if weak => (0.865, Plain, Some(LyricFont::Song)),
-        _ => (0.967, Plain, None),
+        | 'は' | 'も' | 'へ' | 'が' => (0.78, Plain),
+        _ if strong => (1.105, Arc),
+        _ if weak => (0.865, Plain),
+        _ => (0.967, Plain),
     };
-    (
-        LetterArt {
-            scale,
-            mark,
-            ..LetterArt::default()
-        },
-        face,
-    )
+    LetterArt {
+        scale,
+        mark,
+        ..LetterArt::default()
+    }
 }
 
 /// Resolve accents once before measuring. Layout, rasterization and seeking
 /// then share the same advances. Never split a shaped word or combining mark.
-pub(super) fn carve(
-    window: &Window,
-    text: &str,
-    plan: &mut [Unit],
-    times: &[GraphemeTiming],
-    probe: &gpui::SharedString,
-    automatic: bool,
-    hero: bool,
-) {
+pub(super) fn carve(text: &str, plan: &mut [Unit], times: &[GraphemeTiming], hero: bool) {
     let duration = |u: &Unit| {
         times
             .get(u.voice.start)
@@ -89,7 +78,7 @@ pub(super) fn carve(
         !part.chars().any(punctuation)
             && part.chars().any(|ch| {
                 matches!(
-                    inscription(ch, false, false).0.mark,
+                    inscription(ch, false, false).mark,
                     Engraving::Chisel | Engraving::Sun
                 )
             })
@@ -101,7 +90,7 @@ pub(super) fn carve(
             continue;
         };
         let strong = hero && Some(i) == peak && count > 1 && duration(u) > 0.24;
-        let (mut art, face) = inscription(ch, strong, count > 1 && (i + 1 < count || !hero));
+        let mut art = inscription(ch, strong, count > 1 && (i + 1 < count || !hero));
         if marked
             || featured.is_some_and(|pos| pos != i)
             || part.chars().any(punctuation)
@@ -110,16 +99,6 @@ pub(super) fn carve(
             art.mark = Engraving::Plain;
         }
         marked |= art.mark != Engraving::Plain;
-        if automatic && let Some(font) = face {
-            u.face = Some(Box::new(fonts::typeface(
-                window,
-                LyricStyle::Roma,
-                font,
-                hero,
-                probe,
-                false,
-            )));
-        }
         u.art = art;
     }
 }
@@ -156,6 +135,11 @@ pub(super) struct Unit {
 }
 
 impl Unit {
+    #[cfg(all(test, feature = "cinema-preview"))]
+    pub(super) fn end_byte(&self) -> usize {
+        self.bytes.end
+    }
+
     pub(super) fn vertical_cell(&mut self, len: usize) -> Self {
         Self {
             art: self.art,
@@ -356,13 +340,9 @@ pub(super) fn tracked(text: &str, style: LyricStyle, hero: bool) -> Vec<Unit> {
     for u in &mut units {
         if u.gap == 0.052 {
             u.gap = match style {
-                LyricStyle::Roma => {
-                    if hero {
-                        0.115
-                    } else {
-                        0.152
-                    }
-                }
+                // Keep the white space inside the characters, especially at card size.
+                LyricStyle::Roma => if hero { 0.047 } else { 0.068 },
+                LyricStyle::Coast => if hero { 0.024 } else { 0.041 },
                 LyricStyle::Monet => {
                     if hero {
                         -0.028
@@ -395,7 +375,7 @@ pub(super) fn measure(window: &Window, text: &str, plan: &[Unit], face: &gpui::T
     plan.iter()
         .map(|u| {
             let part = &text[u.bytes.clone()];
-            let face = fonts::unit_face(window, u.face.as_deref().unwrap_or(face), part);
+            let face = u.face.as_deref().unwrap_or(face);
             let line = window.text_system().shape_line(
                 part.to_owned().into(),
                 px(48.),
@@ -405,6 +385,23 @@ pub(super) fn measure(window: &Window, text: &str, plan: &[Unit], face: &gpui::T
             u.gap + u.art.scale * f32::from(line.width) / 48.
         })
         .sum()
+}
+
+/// Shaped advances in em units, with UTF-8 boundaries for safe wrapping.
+/// A unit includes its punctuation and may contain a whole connected word.
+#[cfg(feature = "cinema-preview")]
+pub(super) fn advances(
+    window: &Window,
+    text: &str,
+    style: LyricStyle,
+    font: LyricFont,
+) -> Vec<(usize, f32)> {
+    let probe = fonts::probe(text);
+    let face = fonts::typeface(window, style, font, true, &probe, text.is_ascii());
+    let units = tracked(text, style, true);
+    units.iter().map(|u| {
+        (u.bytes.end, measure(window, text, std::slice::from_ref(u), &face))
+    }).collect()
 }
 
 pub(super) fn shape(
@@ -426,7 +423,7 @@ pub(super) fn shape(
     let mut letters = Vec::with_capacity(plan.len());
     for u in plan {
         let part = &text[u.bytes.clone()];
-        let face = fonts::unit_face(window, u.face.as_deref().unwrap_or(face), part);
+        let face = u.face.as_deref().unwrap_or(face);
         let shape = window
             .text_system()
             .shape_text(
@@ -559,15 +556,20 @@ mod tests {
     }
 
     #[test]
-    fn carved_units_have_distinct_weights_and_backgrounds() {
-        let (strike, face) = inscription('撞', false, false);
-        let (light, sunset) = inscription('明', false, false);
-        let (link, _) = inscription('的', false, false);
+    fn carved_units_keep_the_line_face_and_distinct_ornaments() {
+        let strike = inscription('撞', false, false);
+        let light = inscription('明', false, false);
+        let link = inscription('的', false, false);
         assert!(strike.scale > light.scale && light.scale > link.scale);
-        assert_ne!(face, sunset);
         assert_eq!(strike.mark, Engraving::Chisel);
         assert_eq!(light.mark, Engraving::Sun);
         assert_eq!(link.mark, Engraving::Plain);
+        for text in ["光", "风的方向", "撞成黎明"] {
+            let mut units = plan(text);
+            carve(text, &mut units, &[], true);
+            assert!(units.iter().all(|u| u.face.is_none()));
+            assert_eq!(units.iter().filter(|u| u.art.mark != Engraving::Plain).count(), 1);
+        }
     }
 
     #[test]

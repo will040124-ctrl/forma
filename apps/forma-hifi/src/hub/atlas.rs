@@ -11,6 +11,7 @@ mod chart;
 pub(super) mod input_test;
 mod material;
 mod motion;
+mod online;
 mod names;
 #[cfg(windows)]
 mod native;
@@ -21,6 +22,7 @@ mod world;
 #[derive(Default)]
 pub(crate) struct Atlas {
     pub(crate) open: bool,
+    cloud: Option<std::sync::Arc<online::Cloud>>,
     choice: Vec<usize>,
     catalog: bool,
     selection_only: bool,
@@ -166,7 +168,11 @@ impl AppState {
         self.atlas.open = true;
         self.atlas.catalog = false;
         self.open_canvas_page(1, cx);
-        self.prepare_atlas(cx);
+        if self.atlas.cloud.is_some() || (self.tracks.is_empty() && !self.online_points().songs.is_empty()){
+            self.switch_atlas_layer(true,cx);
+        }else{
+            self.prepare_atlas(cx);
+        }
         cx.notify();
     }
 
@@ -200,16 +206,20 @@ impl AppState {
     }
 
     fn atlas_current(&self) -> Option<usize> {
+        if let Some(cloud)=&self.atlas.cloud{
+            let now=self.now_online.as_ref()?;
+            return cloud.songs.iter().position(|s|Some(&s.provider)==now.provider.as_ref() && Some(&s.id)==now.id.as_ref());
+        }
         self.selected.filter(|&i| {
             self.now_online.is_none() && self.pending_online.is_none() && i < self.tracks.len()
         })
     }
 
     fn locate_atlas_song(&mut self, i: usize, cx: &mut Context<Self>) {
-        if i >= self.tracks.len() {
+        if i >= self.atlas_count() {
             return;
         }
-        if self.sonic.profile(i).is_none() {
+        if self.atlas.cloud.is_none() && self.sonic.profile(i).is_none() {
             self.analyze_tracks(&[i], cx);
             if self.sonic.paused() {
                 self.show_toast("恢复分析后将定位这首歌", self.palette().accent, cx);
@@ -221,18 +231,18 @@ impl AppState {
         cx.notify();
     }
     fn atlas_preview(&mut self, i: usize, cx: &mut Context<Self>) {
-        if self.is_map_preview(i)
+        if (self.atlas.cloud.is_some() || self.is_map_preview(i))
             && self.atlas_current() == Some(i)
             && self.snapshot_matches_track(&self.snap)
         {
             self.toggle_play_in(false, cx);
         } else {
-            self.start_map_route(&[i], cx);
+            if self.atlas.cloud.is_some(){self.online_map_route(self.online_route(&[i]),false,cx);}else{self.start_map_route(&[i], cx);}
         }
     }
 
     fn atlas_pick(&mut self, i: usize, add: bool, cx: &mut Context<Self>) {
-        if i >= self.tracks.len() {
+        if i >= self.atlas_count() {
             return;
         }
         if add {
@@ -242,7 +252,7 @@ impl AppState {
 
             self.atlas_preview(i, cx);
         }
-        if self.sonic.profile(i).is_none() {
+        if self.atlas.cloud.is_none() && self.sonic.profile(i).is_none() {
             self.atlas.rebuild = true;
             self.analyze_tracks(&[i], cx);
         }
@@ -293,28 +303,15 @@ impl AppState {
     }
 
     fn atlas_artwork(&self, i: usize, side: f32) -> AnyElement {
-        let cover = self.cover_of(i);
-        let Some(profile) = self.sonic.profile(i).filter(|_| cover.is_none()) else {
+        let cover = self.atlas_cover(i);
+        if let Some(cloud) = &self.atlas.cloud {
+            if let Some(song) = cloud.songs.get(i).filter(|_| cover.is_none()) {
+                let glass = super::Sleeve::new(&song.album, &song.title, self.palette().is_dark());
+                return Self::glass_cover(glass, side).into_any_element();
+            }
             return Self::collection_artwork(cover, side, self.palette());
-        };
-        let color = chart::tint(profile, self.theme_light);
-        let values = [
-            profile.bass,
-            profile.attacks,
-            profile.energy,
-            profile.pulse,
-            profile.brightness,
-        ];
-        artwork_placeholder(side, color_alpha(color, 31))
-            .gap(px(side * 0.052))
-            .children(values.into_iter().map(|v| {
-                div()
-                    .rounded_full()
-                    .w(px(side * 0.066))
-                    .h(px(side * (0.1 + 0.49 * v.sqrt())))
-                    .bg(color_alpha(color, 201))
-            }))
-            .into_any_element()
+        }
+        self.shelf_sleeve(cover, Some(i), side)
     }
 
     fn atlas_list(
@@ -334,7 +331,7 @@ impl AppState {
         } else if selecting {
             self.atlas.choice.len()
         } else {
-            region.map_or(self.tracks.len(), |r| {
+            region.map_or(self.atlas_count(), |r| {
                 sheet.as_ref().unwrap().world.regions[r].members.len()
             })
         };
@@ -374,7 +371,7 @@ impl AppState {
                         } else {
                             row
                         };
-                        let track = this.tracks.get(i)?;
+                        let track = this.atlas_label(i)?;
                         let selected = this.atlas.choice.contains(&i);
                         let focused = searching && this.atlas.search.target() == Some(i);
                         let active = this.atlas_current() == Some(i);
@@ -383,8 +380,8 @@ impl AppState {
                                 .locate(i)
                                 .map(|(k, _)| this.atlas.names.title(&p.world.regions[k]))
                         }) {
-                            this.radio_reason(i).unwrap_or(name)
-                        } else if this.sonic.profile(i).is_some() {
+                            if let Some(cloud)=&this.atlas.cloud{crate::catalog::short(&cloud.songs[i].provider)}else{this.radio_reason(i).unwrap_or(name)}
+                        } else if this.atlas.cloud.is_some() { "在线" } else if this.sonic.profile(i).is_some() {
                             "已分析"
                         } else if this.sonic.is_failed(i) {
                             "分析失败 · 点选重试"
@@ -569,11 +566,12 @@ impl AppState {
         let gap = if compact { 5. } else { 11. };
         let header_h = if compact { 32. } else { 39. };
         let footer_h = if compact { 36. } else { 44. };
-        let count = self.tracks.len();
-        let ready = self.sonic.indices().len();
-        let paused = self.sonic.paused();
-        let busy = self.sonic.pending() > 0;
-        let failed = self.sonic.failed();
+        let cloud=self.atlas.cloud.is_some();
+        let count=self.atlas_count();
+        let ready=if cloud{count}else{self.sonic.indices().len()};
+        let paused=!cloud&&self.sonic.paused();
+        let busy=!cloud&&self.sonic.pending()>0;
+        let failed=if cloud{0}else{self.sonic.failed()};
         let radio = self.radio_active();
         let current = self.atlas_current();
         let zones = self
@@ -582,7 +580,9 @@ impl AppState {
             .as_ref()
             .map_or(0, |p| p.world.regions.len());
         let mapped = self.atlas.sheet.as_ref().map_or(0, |p| p.world.count);
-        let mut summary = if ready == count && zones > 0 {
+        let mut summary = if cloud{
+            format!("在线 · {count} 首 · 按歌手和来源分区")
+        }else if ready == count && zones > 0 {
             format!("{zones} 个片区  ·  {mapped} 首")
         } else {
             format!("已分析 {ready} / {count}")
@@ -639,6 +639,10 @@ impl AppState {
                             .child(summary),
                     ),
             )
+            .when(cloud || !self.sources.selection.added.is_empty(),|d|d.child(self.atlas_button(
+                "atlas:layer",if cloud{"本地图"}else{"在线图"},Tinted,move |s,_,cx|s.switch_atlas_layer(!cloud,cx),cx)))
+            .when(cloud&&!compact,|d|d.child(self.atlas_button(
+                "atlas:sync","更新",Ghost,|s,_,cx|s.switch_atlas_layer(true,cx),cx)))
             .when(
                 mapped > 0 && mapped < ready && self.atlas.exploring(),
                 |d| {
@@ -655,7 +659,7 @@ impl AppState {
                 },
             )
             .when_some(
-                current.filter(|&i| self.sonic.profile(i).is_some()),
+                current.filter(|&i| cloud || self.sonic.profile(i).is_some()),
                 |d, i| {
                     d.child(self.atlas_button(
                         "atlas:locate",
@@ -894,7 +898,7 @@ impl AppState {
         if set.len() == 1 {
             self.atlas_preview(i, cx);
         } else {
-            self.start_map_route(&set, cx);
+            if self.atlas.cloud.is_some(){self.online_map_route(self.online_route(&set),false,cx);}else{self.start_map_route(&set, cx);}
         }
     }
 
@@ -945,7 +949,7 @@ impl AppState {
                 } else if let Some(r) = region {
                     format!("{} · {} 首", self.atlas.names.title(r), r.members.len())
                 } else {
-                    format!("整座曲库 · {} 首", self.tracks.len())
+                    format!("整座曲库 · {} 首", self.atlas_count())
                 };
                 let list = self.atlas_list(results, selecting, cx);
                 row.child(
@@ -1015,8 +1019,7 @@ impl AppState {
             } else {
                 "↑ ↓ 选择歌曲    ·    回车定位    ·    Esc 清空".to_owned()
             }
-        } else if let Some(i) = hot.filter(|&i| i < self.tracks.len()) {
-            let song = &self.tracks[i];
+        } else if let Some(song) = hot.and_then(|i|self.atlas_label(i)) {
             format!("{}  ·  {}", song.title, song.artist)
         } else if self.atlas.select_box {
             "拖动框选，按 Ctrl 追加".to_owned()
@@ -1057,7 +1060,7 @@ impl AppState {
         let caption = if choice > 1 {
             "播放选区"
         } else if let Some(i) = single {
-            if self.is_map_preview(i)
+            if (self.atlas.cloud.is_some() || self.is_map_preview(i))
                 && current == Some(i)
                 && self.snap.playing
                 && self.snapshot_matches_track(&self.snap)
@@ -1201,12 +1204,16 @@ impl AppState {
                     },
                     Ghost,
                     |s, _, cx| {
-                        s.queue_map_selection(&s.atlas.route(), cx);
+                        if s.atlas.cloud.is_some(){s.online_map_route(s.online_route(&s.atlas.route()),true,cx);}else{s.queue_map_selection(&s.atlas.route(), cx);}
                     },
                     cx,
                 ))
             })
-            .when((1..=8).contains(&choice), |d| {
+            .when(self.atlas.cloud.is_some()&&single.is_some(),|d|d.child(self.atlas_button(
+                "atlas:save-cloud","收藏",Tinted,move |s,_,cx|{
+                    if let Some(song)=s.online_route(&[single.unwrap()]).pop(){s.toggle_saved_song(song,cx);}
+                },cx)))
+            .when(self.atlas.cloud.is_none() && (1..=8).contains(&choice), |d| {
                 d.child(self.atlas_button(
                     "atlas:station",
                     if compact { "电台" } else { "私人电台" },

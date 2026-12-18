@@ -179,7 +179,7 @@ fn place_neighbours(voices: &[Voice], ids: &mut [usize], sites: &mut [Pt], pull_
     }
 }
 
-fn anchors(n: usize) -> Vec<Pt> {
+pub(super) fn anchors(n: usize) -> Vec<Pt> {
     match n {
         1 => vec![[0.5, 0.5]],
         2 => vec![[0.28, 0.57], [0.72, 0.43]],

@@ -54,6 +54,26 @@ impl TrackKey {
         Self(format!("{:x}", hash.finalize()))
     }
 
+    /// Move a recording's per-CUE choices together without changing the source.
+    /// Existing target choices must never be silently replaced.
+    pub(crate) fn copy_for_move(old: &Path, new: &Path, profile: &Path) -> io::Result<()> {
+        let lyrics = profile.join("lyrics");
+        let src = lyrics.join(format!("{}.json", Self::local(old).0));
+        let dst = lyrics.join(format!("{}.json", Self::local(new).0));
+        if src == dst || !src.try_exists()? { return Ok(()); }
+        let data = read_bounded(&src, MAX_RECORD_BYTES)?;
+        let _: LyricPreferences = serde_json::from_slice(&data)?;
+        if dst.try_exists()? {
+            if data == read_bounded(&dst, MAX_RECORD_BYTES)? { return Ok(()); }
+            return Err(io::Error::other("新文件已有不同的歌词或演出设置，请核对版本"));
+        }
+        let mut temp = tempfile::NamedTempFile::new_in(&lyrics)?;
+        temp.write_all(&data)?;
+        temp.as_file().sync_all()?;
+        temp.persist_noclobber(&dst).map_err(|e| e.error)?;
+        Ok(())
+    }
+
     fn file(&self) -> io::Result<PathBuf> {
         let data = std::env::var_os("APPDATA").ok_or_else(|| io::Error::other("APPDATA is unavailable"))?;
         Ok(PathBuf::from(data).join("forma-hifi").join("lyrics").join(format!("{}.json", self.0)))
@@ -176,6 +196,25 @@ impl LyricPreferences {
             copy.0 = false;
         }
     }
+}
+
+#[test]
+fn moved_lyrics_preserve_calibration_and_refuse_conflicts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("lyrics");
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = tmp.path().join("a.flac");
+    let new = tmp.path().join("b.flac");
+    let file = |p: &Path| dir.join(format!("{}.json", TrackKey::local(p).0));
+    let data = br#"{"offset_ms":187}"#;
+    std::fs::write(file(&old), data).unwrap();
+    TrackKey::copy_for_move(&old, &new, tmp.path()).unwrap();
+    TrackKey::copy_for_move(&old, &new, tmp.path()).unwrap();
+    assert_eq!(std::fs::read(file(&new)).unwrap(), data);
+    std::fs::write(file(&new), b"{}").unwrap();
+    assert!(TrackKey::copy_for_move(&old, &new, tmp.path()).is_err());
+    assert_eq!(std::fs::read(file(&new)).unwrap(), b"{}");
+    assert_eq!(std::fs::read(file(&old)).unwrap(), data);
 }
 
 #[test]
@@ -484,10 +523,11 @@ impl AppState {
         sources.search_serial = sources.search_serial.wrapping_add(1);
         sources.candidates.clear();
         let request = netease::Req::LyricCandidates {
+            providers:self.sources.selection.providers(),
             track: sources.track, serial: sources.search_serial, query,
         };
         sources.searching = self.netease.as_ref().is_some_and(|worker| worker.tx.send(request).is_ok());
-        sources.status = (!sources.searching).then(|| "网易云暂不可用".into());
+        sources.status = (!sources.searching).then(|| "在线歌词服务暂不可用".into());
         cx.notify();
     }
 
@@ -504,10 +544,11 @@ impl AppState {
         } else {
             format!("{} · {} · {}", song.title, song.artist, song.album)
         };
+        sources.preview_label=format!("{} · {}",crate::catalog::short(&song.provider),sources.preview_label);
         sources.preview_loading = self.netease.as_ref().is_some_and(|worker| {
             worker.tx.send(netease::Req::Lyrics(request, song)).is_ok()
         });
-        sources.status = (!sources.preview_loading).then(|| "网易云暂不可用".into());
+        sources.status = (!sources.preview_loading).then(|| "在线歌词服务暂不可用".into());
         cx.notify();
     }
 

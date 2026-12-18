@@ -8,7 +8,7 @@ use gpui::{AnyElement, FontWeight, HighlightStyle, StyledText, TextRun, WrappedL
 mod studio;
 #[cfg(windows)]
 pub(crate) use studio::{reel_prepared, warm_monet_preview};
-pub(crate) use studio::fonts::{LyricFont, StageFonts, display_family};
+pub(crate) use studio::fonts::{LyricFont, StageFonts, display_family, specimen};
 
 /* ─────────── styles ─────────── */
 
@@ -36,10 +36,12 @@ pub enum LyricStyle {
     Album,
     Mad,
     Coast,
+    Orbit,
+    Journal,
 }
 
 impl LyricStyle {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 23] = [
         Self::Scroll,
         Self::Classic,
         Self::Partita,
@@ -61,16 +63,22 @@ impl LyricStyle {
         Self::Album,
         Self::Mad,
         Self::Coast,
+        Self::Orbit,
+        Self::Journal,
     ];
 
     /// All entry points expose the same set. Old IDs stay readable so
     /// existing installations can transition without losing saved settings.
-    pub const CURATED: [Self; 7] = [
+    pub const CURATED: [Self; 7 + 2 * cfg!(all(windows, feature = "cinema-preview")) as usize] = [
         Self::Roma,
         Self::Monet,
         Self::Album,
         Self::Mad,
         Self::Coast,
+        #[cfg(all(windows, feature = "cinema-preview"))]
+        Self::Orbit,
+        #[cfg(all(windows, feature = "cinema-preview"))]
+        Self::Journal,
         Self::Nebbia,
         Self::Scroll,
     ];
@@ -81,6 +89,8 @@ impl LyricStyle {
             Self::Claddagh3D | Self::Cadenza | Self::NeonEcho | Self::Scatter | Self::Inversion => Self::Album,
             Self::Still | Self::Depth3D | Self::Partita | Self::Mirror | Self::Strings => Self::Monet,
             Self::Classic => Self::Scroll,
+            #[cfg(not(all(windows, feature = "cinema-preview")))]
+            Self::Orbit | Self::Journal => Self::Coast,
             other => other,
         }
     }
@@ -94,11 +104,12 @@ impl LyricStyle {
     }
 
     pub fn has_performance(self) -> bool {
-        matches!(self, Self::Roma | Self::Monet | Self::Album | Self::Mad | Self::Coast)
+        matches!(self, Self::Roma | Self::Monet | Self::Album | Self::Mad | Self::Coast
+            | Self::Orbit | Self::Journal)
     }
 
     pub fn uses_rhythm(self) -> bool {
-        matches!(self, Self::Mad | Self::Coast)
+        matches!(self, Self::Mad | Self::Coast | Self::Orbit | Self::Journal)
     }
 
     pub fn is_kinetic(self) -> bool {
@@ -122,8 +133,8 @@ impl LyricStyle {
             Self::Roma => StageBackdropMode::Travertine,
             Self::Monet => StageBackdropMode::Garden,
             Self::Album => StageBackdropMode::Spectrum,
-            Self::Cut => StageBackdropMode::Newsprint,
-            Self::Scatter => StageBackdropMode::Midnight,
+            Self::Cut | Self::Journal => StageBackdropMode::Newsprint,
+            Self::Scatter | Self::Orbit => StageBackdropMode::Midnight,
             Self::Inversion | Self::Mad => StageBackdropMode::Duotone,
             Self::Coast => StageBackdropMode::Coast,
             Self::Mirror => StageBackdropMode::Aqua,
@@ -146,6 +157,8 @@ impl LyricStyle {
             Self::Album => "专辑取色 · 漏掉的一拍",
             Self::Mad => "MAD · 破格",
             Self::Coast => "海风电车",
+            Self::Orbit => "星轨纸页",
+            Self::Journal => "构筑手稿",
             Self::Cut => "切镜 · 朱日折光",
             Self::Scatter => "星图 · 金线星尘",
             Self::Inversion => "反相 · 暗房曝光",
@@ -185,6 +198,8 @@ impl LyricStyle {
             Self::Album => "album-color",
             Self::Mad => "mad",
             Self::Coast => "coast",
+            Self::Orbit => "orbit",
+            Self::Journal => "journal",
             Self::Cut => "cut",
             Self::Scatter => "scatter",
             Self::Inversion => "inversion",
@@ -201,6 +216,8 @@ impl LyricStyle {
             Self::Album => (0x172d92, 0xfff6e5, 0xff4125),
             Self::Mad => (0xd4fa20, 0x101012, 0x101012),
             Self::Coast => (0x1556a8, 0xfffbf4, 0xffda81),
+            Self::Orbit => (0x091928, 0xfff4df, 0xffcf78),
+            Self::Journal => (0xf9efd9, 0x1b3546, 0xc74939),
             Self::Cut => (0xf3f0e6, 0x242326, 0xbd311f),
             Self::Scatter => (0x111625, 0xf2f2ff, 0xffdf96),
             Self::Inversion => (0x14121d, 0xfff3db, 0xff603b),
@@ -229,6 +246,8 @@ impl LyricStyle {
             Self::Album => "专辑取色",
             Self::Mad => "MAD",
             Self::Coast => "海风电车",
+            Self::Orbit => "星轨纸页",
+            Self::Journal => "构筑手稿",
             Self::Cut => "切镜",
             Self::Scatter => "星图",
             Self::Inversion => "反相",
@@ -1965,7 +1984,8 @@ impl LyricStage {
                 | LyricStyle::Depth3D
                 | LyricStyle::Nebbia | LyricStyle::Cut | LyricStyle::Scatter
                 | LyricStyle::Inversion | LyricStyle::Mirror | LyricStyle::Strings
-                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album | LyricStyle::Mad | LyricStyle::Coast => unreachable!(),
+                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album | LyricStyle::Mad
+                | LyricStyle::Coast | LyricStyle::Orbit | LyricStyle::Journal => unreachable!(),
             };
             motion.ensure_rows(row_limit);
             let motion = &*motion;
@@ -1997,7 +2017,8 @@ impl LyricStage {
                         | LyricStyle::Depth3D
                         | LyricStyle::Nebbia | LyricStyle::Cut | LyricStyle::Scatter
                 | LyricStyle::Inversion | LyricStyle::Mirror | LyricStyle::Strings
-                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album | LyricStyle::Mad | LyricStyle::Coast => unreachable!(),
+                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album | LyricStyle::Mad
+                | LyricStyle::Coast | LyricStyle::Orbit | LyricStyle::Journal => unreachable!(),
                     }
                 };
                 let featured = style == LyricStyle::Tilt && featured_row == Some(row);
@@ -2203,7 +2224,8 @@ impl LyricStage {
                 | LyricStyle::Depth3D
                 | LyricStyle::Nebbia | LyricStyle::Cut | LyricStyle::Scatter
                 | LyricStyle::Inversion | LyricStyle::Mirror | LyricStyle::Strings
-                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album | LyricStyle::Mad | LyricStyle::Coast => unreachable!(),
+                | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album | LyricStyle::Mad
+                | LyricStyle::Coast | LyricStyle::Orbit | LyricStyle::Journal => unreachable!(),
             };
             let offset = if leaving { -transition } else { 1.0 - transition };
             let breath = if leaving { 0.0 } else { line_breathing(time, display.audio_energy.0) };
@@ -3757,6 +3779,10 @@ mod tests {
             ("album-color", "专辑取色", "spectrum"),
             ("mad", "MAD", "duotone"),
             ("coast", "海风电车", "coast"),
+            #[cfg(all(windows, feature = "cinema-preview"))]
+            ("orbit", "星轨纸页", "midnight"),
+            #[cfg(all(windows, feature = "cinema-preview"))]
+            ("journal", "构筑手稿", "newsprint"),
         ] {
             let style = LyricStyle::from_id(id);
             assert_eq!(style.name_zh(), name);
@@ -3771,7 +3797,14 @@ mod tests {
     #[test]
     fn scene_picker_keeps_reading_and_handwriting_alongside_art_themes() {
         let choices: Vec<_> = LyricStyle::CURATED.into_iter().map(LyricStyle::id).collect();
-        assert_eq!(choices, ["roma", "monet", "album-color", "mad", "coast", "nebbia", "scroll"]);
+        assert_eq!(choices, [
+            "roma", "monet", "album-color", "mad", "coast",
+            #[cfg(all(windows, feature = "cinema-preview"))]
+            "orbit",
+            #[cfg(all(windows, feature = "cinema-preview"))]
+            "journal",
+            "nebbia", "scroll",
+        ]);
         for s in LyricStyle::ALL {
             assert_eq!(LyricStyle::from_id(s.id()), s);
             assert!(LyricStyle::CURATED.contains(&s.current_scene()));
@@ -3781,7 +3814,7 @@ mod tests {
 
     #[test]
     fn styles_expose_distinct_scenes_and_restore_monet() {
-        assert_eq!(LyricStyle::ALL.len(), 21);
+        assert_eq!(LyricStyle::ALL.len(), 23);
         assert_eq!(LyricStyle::Scroll.id(), "scroll");
         assert_eq!(LyricStyle::Cadenza.id(), "cadenza");
         assert_eq!(LyricStyle::Classic.name_zh(), "流光");
@@ -3810,7 +3843,13 @@ mod tests {
             assert!(!style.scene_label_zh().is_empty());
         }
         // Curated unified scenes map 1-to-1 to distinct companion backdrops.
-        assert_eq!(LyricStyle::CURATED.len(), 7);
+        let has_cinema = cfg!(all(windows, feature = "cinema-preview"));
+        assert_eq!(LyricStyle::CURATED.len(), if has_cinema { 9 } else { 7 });
+        for (id, style) in [("orbit", LyricStyle::Orbit), ("journal", LyricStyle::Journal)] {
+            assert_eq!(LyricStyle::from_id(id), style);
+            assert_eq!(style.current_scene(), if has_cinema { style } else { LyricStyle::Coast });
+            assert!(style.has_performance() && style.directed() && style.uses_rhythm());
+        }
         assert_eq!(LyricStyle::from_id("monet"), LyricStyle::Monet);
         assert!(LyricStyle::CURATED.iter().any(|style| style.id() == "monet"));
         let mut paired = std::collections::HashSet::new();

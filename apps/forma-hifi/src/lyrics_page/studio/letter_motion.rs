@@ -11,7 +11,7 @@ pub(super) struct Pose {
 
 impl Pose {
     pub fn at(piece: &Piece, g: &Letter, frame: Frame, display: LyricDisplay, time: f64) -> Self {
-        let animated = display.word_reveal && !display.reduced;
+        let animated = display.word_reveal && !display.visual.reduced(display.reduced);
         let opacity = if animated { g.enter(time) } else { 1. };
         let age = if animated {
             (time - g.start).max(0.) as f32
@@ -35,7 +35,29 @@ impl Pose {
             1.
         };
         let kind = frame.take.map_or(0, |t| t.kind);
+        #[cfg(feature = "cinema-preview")]
+        let entry = frame.take.and_then(|take| take.entry);
         match display.style {
+            #[cfg(feature = "cinema-preview")]
+            _ if entry.is_some() => {
+                let entry = entry.unwrap();
+                let [dx, dy] = if piece.ordinal == 0 {
+                    let shift = if animated {
+                        entry.recede * amplitude
+                    } else {
+                        entry.recede
+                    };
+                    let k = 1. - 0.20 * shift;
+                    x -= g.x * frame.zoom * (1. - k);
+                    y -= em * 0.084 * shift;
+                    scale = [frame.zoom * k; 2];
+                    entry.first
+                } else {
+                    entry.second
+                };
+                x += em * dx * wait;
+                y += em * dy * wait;
+            }
             LyricStyle::Roma => {
                 x -= em * 0.044 * wait;
                 y += em * 0.086 * wait;
@@ -102,6 +124,24 @@ impl Pose {
             }
             _ => {}
         }
+        // Keep the written phrase at rest. The current note catches
+        // a single swell of water or the rising edge of a vaulted arch.
+        // Hit targets go through this exact same transform.
+        if animated && matches!(display.style, LyricStyle::Coast | LyricStyle::Roma) {
+            let light = Lilt::at(g.start, g.end, time);
+            let lift = light.arch * amplitude * opacity;
+            let wide = (g.width / base.max(1.)).max(1.);
+            let vertical = piece.place.angle.sin().abs() > 0.5;
+            let water = display.style == LyricStyle::Coast;
+            let delta = em * lift * if water { 0.059 } else { 0.044 };
+            x += delta * s;
+            y -= delta * c;
+            if !vertical && water {
+                angle += 0.027 * lift * (light.u * 2. - 1.) / wide;
+            }
+            let swell = 1. + lift * (if water { 0.019 } else { 0.033 }) / wide;
+            scale = [scale[0] * swell, scale[1] * swell];
+        }
         Self {
             center: [x, y],
             angle,
@@ -130,8 +170,91 @@ impl Pose {
     }
 }
 
-/// Centre, size in viewport heights and emphasis. Only the most recent note
-/// excites the scenery. Fade the tail and leave instrumental negative space.
+/// Decode a word from song time. A held note must stay illuminated until
+/// its actual end. A small overlap joins successive letters optically.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Lilt {
+    pub u: f32,
+    pub arch: f32,
+    pub power: f32,
+}
+
+impl Lilt {
+    pub fn at(start: f64, end: f64, now: f64) -> Self {
+        let smooth = |u: f32| {
+            let u = u.clamp(0., 1.);
+            u * u * (3. - 2. * u)
+        };
+        let span = ((end - start) as f32).max(0.09);
+        let elapsed = (now - start) as f32;
+        let u = (elapsed / span).clamp(0., 1.);
+        let envelope = smooth((elapsed + 0.036) / (span * 0.29).clamp(0.07, 0.17))
+            * (1. - smooth((elapsed - span) / (span * 0.33).clamp(0.12, 0.31)));
+        let arch = (std::f32::consts::PI * u).sin().max(0.);
+        Self {
+            u: 0.50 * (smooth(u) + u),
+            arch: arch * arch * smooth(span / 0.26),
+            power: envelope * (0.78 + 0.22 * arch),
+        }
+    }
+}
+
+// Blend positions on the *same* baseline, over a narrow musical overlap.
+// Never sweep across the whole screen between unrelated lines or singers.
+fn film_light(
+    pieces: &[Piece],
+    frame: Frame,
+    display: LyricDisplay,
+    time: f64,
+    w: f32,
+    h: f32,
+) -> [f32; 4] {
+    let mut best = [0.; 4];
+    for piece in pieces {
+        let (mut sum, mut peak, mut point) = (0., 0.0_f32, [0.; 3]);
+        for g in piece.letters() {
+            if time < g.start - 0.036 || time > (g.start + 0.09).max(g.end) + 0.31 {
+                continue;
+            }
+            let lilt = Lilt::at(g.start, g.end, time);
+            let pose = Pose::at(piece, g, frame, display, time);
+            let gain = if g.art.accent == Accent::None {
+                0.84
+            } else {
+                1.0
+            };
+            let power = lilt.power * pose.opacity * gain;
+            let advance = g.width * pose.scale[0] * (lilt.u - 0.5) * 0.84;
+            let (s, c) = pose.angle.sin_cos();
+            let em = piece.place.font * g.art.scale * pose.scale[1];
+            let k = power * power;
+            point[0] += (pose.center[0] + advance * c) * k;
+            point[1] += (pose.center[1] + advance * s) * k;
+            point[2] += em * k;
+            sum += k;
+            peak = peak.max(power);
+        }
+        if sum > 0.00001 && peak > best[3] {
+            let x = point[0] / (sum * w);
+            let x = if frame.take.is_some_and(|t| t.flip) {
+                1. - x
+            } else {
+                x
+            };
+            best = [
+                x,
+                point[1] / (sum * h),
+                (point[2] / (sum * h)).min(0.63),
+                peak,
+            ];
+        }
+    }
+    best[3] *= frame.shot.vocal * display.visual.amplitude(display.reduced);
+    best
+}
+
+/// Centre, size in viewport heights and emphasis. Print-based scenes
+/// retain the leading note and counterform sign as a discrete stamp.
 pub(super) fn light_source(
     pieces: &[Piece],
     frame: Frame,
@@ -140,8 +263,16 @@ pub(super) fn light_source(
     w: f32,
     h: f32,
 ) -> [f32; 4] {
-    if display.reduced || !display.word_reveal || frame.shot.vocal < 0.01 {
+    if display.visual.reduced(display.reduced)
+        || !display.word_reveal
+        || frame.shot.vocal < 0.01
+        || w < 1.
+        || h < 1.
+    {
         return [0.; 4];
+    }
+    if matches!(display.style, LyricStyle::Coast | LyricStyle::Roma) {
+        return film_light(pieces, frame, display, time, w, h);
     }
     let Some((p, g)) = pieces
         .iter()
@@ -174,4 +305,29 @@ pub(super) fn light_source(
         if ring { -em } else { em },
         punch * pose.opacity * tail * frame.shot.vocal,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn note_light_traverses_the_real_duration_and_can_be_scrubbed() {
+        for end in [4.0, 4.015, 4.31, 7.65, 13.2] {
+            let at = |t| Lilt::at(4., end, t);
+            let held = at((4. + end) * 0.5);
+            assert!(at(3.9).power == 0. && at(end + 0.44).power == 0.);
+            let mut last = 0.;
+            for step in 0..500 {
+                let frame = at(3.8 + step as f64 * 0.026);
+                assert!(frame.u >= last && frame.u <= 1.);
+                assert!((0.0..=1.0).contains(&frame.power));
+                last = frame.u;
+            }
+            assert_eq!(at((4. + end) * 0.5), held);
+            if end > 5. {
+                assert!(at(end - 0.05).power > 0.75);
+                assert!((held.u - 0.5).abs() < 0.001);
+            }
+        }
+    }
 }

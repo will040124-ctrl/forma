@@ -14,6 +14,7 @@ type Slot = Rc<Cell<Option<[f32; 4]>>>;
 pub(super) struct AlbumTransition {
     pub song: u64,
     pub artwork: Option<Arc<RenderImage>>,
+    pub printed: Option<super::Sleeve>,
     source: Slot,
     player: Slot,
 }
@@ -42,6 +43,7 @@ impl AlbumTransition {
         Self {
             song,
             artwork,
+            printed: None,
             source: Slot::default(),
             player: Slot::default(),
         }
@@ -62,7 +64,11 @@ impl AlbumTransition {
     }
 
     pub fn layer(&self, progress: f32) -> Option<AnyElement> {
-        let art = self.artwork.clone()?;
+        let art = self.artwork.clone();
+        let print = self.printed;
+        if art.is_none() && print.is_none() {
+            return None;
+        }
         let from = self.source.clone();
         let to = self.player.clone();
         Some(
@@ -92,6 +98,12 @@ impl AlbumTransition {
                         CONTINUOUS_RECT_SMOOTHNESS,
                         &[shadow],
                     );
+                    let Some(art) = art else {
+                        if let Some(glass) = print {
+                            super::sleeve::paint_sleeve(window, bounds, glass);
+                        }
+                        return;
+                    };
                     let image_bounds = gpui::ObjectFit::Cover.get_bounds(bounds, art.size(0));
                     let _ = paint_squircle_image(
                         window,

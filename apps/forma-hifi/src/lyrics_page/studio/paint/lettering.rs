@@ -4,7 +4,7 @@ use super::super::{
     reels::{Pigments, Take},
 };
 use super::*;
-use crate::lyric_backdrop::pigment::mix;
+
 
 fn colour(c: u32) -> Hsla {
     rgb(c).into()
@@ -13,7 +13,7 @@ fn colour(c: u32) -> Hsla {
 impl Canvas<'_> {
     // The inlay grows from its own syllable. Keep ornament and counterforms
     // inside the same safe area, even on a very narrow player card.
-    fn inlay(
+    pub(super) fn inlay(
         &mut self,
         mark: timing::Engraving,
         mid: [f32; 2],
@@ -191,62 +191,8 @@ impl Canvas<'_> {
                 let em = font * z;
                 let stamp = self.accent_plate(g, &pose, font, frame, take, inks, alpha);
                 match style {
-                    LyricStyle::Roma => {
-                        let dark = take.sunlit();
-                        let face = if dark { 0x391a10 } else { 0xffedc7 };
-                        let back = if dark { 0xffd99b } else { 0x281207 };
-                        let light = if dark { 0x762c10 } else { 0xffcc82 };
-                        self.inlay(g.art.mark, [x, y], em, tilt, dark, alpha, a, frame);
-                        // The moving shaft picks out the raised lip of a
-                        // letter, then leaves an engraved face in its wake.
-                        let incidence = if take.long_form && !self.display.reduced {
-                            let dx = (x - take.glint[0] * self.w) / em.max(1.);
-                            let dy = (y - take.glint[1] * self.h) / em.max(1.);
-                            (1. - (dx * dx + dy * dy) * 0.46).clamp(0., 1.)
-                        } else {
-                            0.
-                        };
-                        let raised = em * (0.022 + 0.014 * incidence);
-                        let cast = if take.long_form {
-                            0.91 - 1.62 * take.song_phase
-                        } else {
-                            0.53
-                        };
-                        self.impression(
-                            g,
-                            font,
-                            [x + raised * cast, y + raised],
-                            tilt,
-                            [z; 2],
-                            colour(back),
-                            alpha * 0.79,
-                            Some(clip),
-                        );
-                        self.impression(
-                            g,
-                            font,
-                            [x - raised * 0.34, y - raised * 0.47],
-                            tilt,
-                            [z; 2],
-                            colour(light),
-                            alpha * (0.53 + incidence * 0.28),
-                            Some(clip),
-                        );
-                        let bronze = mix(
-                            face,
-                            light,
-                            ((-age * 4.3).exp() * 0.85).max(incidence * 0.58),
-                        );
-                        self.impression(
-                            g,
-                            font,
-                            [x, y],
-                            tilt,
-                            [z; 2],
-                            colour(bronze),
-                            alpha,
-                            Some(clip),
-                        );
+                    LyricStyle::Roma | LyricStyle::Coast => {
+                        self.scene_letter(g, &pose, font, frame, take, alpha, clip, ready);
                     }
                     LyricStyle::Album => {
                         let bounce = (age * 20.).sin() * (-age * 8.).exp();
@@ -297,30 +243,7 @@ impl Canvas<'_> {
                             Some(clip),
                         );
                     }
-                    LyricStyle::Coast => {
-                        // White cel lettering with a fine blue key, never a colour split.
-                        let depth = (em * 0.026).clamp(0.8, 3.);
-                        self.impression(
-                            g,
-                            font,
-                            [x, y + depth],
-                            tilt,
-                            [z; 2],
-                            colour(0x102249),
-                            alpha * 0.55,
-                            Some(clip),
-                        );
-                        self.impression(
-                            g,
-                            font,
-                            [x, y],
-                            tilt,
-                            [z; 2],
-                            colour(0xfffdf3),
-                            alpha,
-                            Some(clip),
-                        );
-                    }
+
                     LyricStyle::Mad => {
                         if matches!(take.kind, 6 | 8 | 9) {
                             // The first and final chorus use a single clean print.

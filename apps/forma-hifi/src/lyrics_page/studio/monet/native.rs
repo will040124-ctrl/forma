@@ -17,6 +17,7 @@ mod models;
 #[cfg(test)]
 pub(in crate::lyrics_page::studio) mod profile;
 
+#[cfg(not(feature = "stream-monet"))]
 const ORIGINALS: [&[u8]; PLATES] = [
     include_bytes!("../../../../resources/monet/meadow.png"),
     include_bytes!("../../../../resources/monet/wind.png"),
@@ -26,10 +27,40 @@ const ORIGINALS: [&[u8]; PLATES] = [
     include_bytes!("../../../../resources/monet/woman.png"),
 ];
 
-fn decode(data: &[u8]) -> Result<Pigment, String> {
-    let pixels = image::load_from_memory_with_format(data, image::ImageFormat::Png)
-        .map_err(|e| e.to_string())?
-        .into_rgba8();
+// Keep standalone builds self-contained. In the distribution, read the same
+// originals through a small buffer instead of faulting 17 MiB of embedded
+// PNGs into the executable's working set for the rest of the session.
+#[cfg(feature = "stream-monet")]
+fn original(index: usize) -> std::io::Result<impl std::io::BufRead + std::io::Seek> {
+    const FILES: [&str; PLATES] = [
+        "meadow.png",
+        "wind.png",
+        "path.png",
+        "flower.png",
+        "parasol.png",
+        "woman.png",
+    ];
+    #[cfg(not(test))]
+    let folder = std::env::current_exe()?.with_file_name("monet");
+    #[cfg(test)]
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/monet");
+    std::fs::File::open(folder.join(FILES[index])).map(std::io::BufReader::new)
+}
+
+#[cfg(not(feature = "stream-monet"))]
+fn original(index: usize) -> std::io::Result<impl std::io::BufRead + std::io::Seek> {
+    Ok(std::io::Cursor::new(ORIGINALS[index]))
+}
+
+fn decode(index: usize) -> Result<Pigment, String> {
+    let source = original(index).map_err(|e| e.to_string())?;
+    let mut reader = image::ImageReader::with_format(source, image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let pixels = reader.decode().map_err(|e| e.to_string())?.into_rgba8();
     let size = [pixels.width(), pixels.height()];
     let mut rgba = pixels.into_raw();
     for p in rgba.chunks_exact_mut(4) {
@@ -52,12 +83,13 @@ fn offline() -> bool {
 type Layers = Receiver<Result<Pigment, String>>;
 
 fn prepare() -> Option<Layers> {
-    let (tx, rx) = mpsc::sync_channel(PLATES);
+    // Bound the upload backlog to one decoded layer, even on a paused window.
+    let (tx, rx) = mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("forma-monet".into())
         .spawn(move || {
-            for data in ORIGINALS {
-                if tx.send(decode(data)).is_err() {
+            for index in 0..PLATES {
+                if tx.send(decode(index)).is_err() {
                     break; // the user left the scene
                 }
             }

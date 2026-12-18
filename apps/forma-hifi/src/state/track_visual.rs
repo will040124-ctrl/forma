@@ -262,6 +262,26 @@ mod tests {
     }
 
     #[test]
+    fn typography_scenes_are_independent_track_choices_with_a_portable_fallback() {
+        let global = (LyricStyle::Coast, StageBackdropMode::Coast);
+        let mut state = TrackVisuals::new(global.0, global.1);
+        for (id, style, backdrop) in [
+            ("orbit", LyricStyle::Orbit, StageBackdropMode::Midnight),
+            ("journal", LyricStyle::Journal, StageBackdropMode::Newsprint),
+        ] {
+            let scene = SavedScene::new(style, backdrop, 99);
+            let saved: SavedScene =
+                serde_json::from_slice(&serde_json::to_vec(&scene).unwrap()).unwrap();
+            assert_eq!(saved.style, id);
+            #[cfg(all(windows, feature = "cinema-preview"))]
+            assert_eq!(state.resolve(Some(&saved)), (style, backdrop));
+            #[cfg(not(all(windows, feature = "cinema-preview")))]
+            assert_eq!(state.resolve(Some(&saved)), global);
+            assert_eq!(state.resolve(None), global);
+        }
+    }
+
+    #[test]
     fn system_reduced_motion_wins_over_every_track_setting() {
         let mut p = Performance::default();
         for intensity in [Intensity::Standard, Intensity::Gentle, Intensity::Static] {

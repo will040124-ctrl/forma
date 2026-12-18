@@ -7,7 +7,7 @@ cbuffer Weather : register(b0) {
     uint ambient_drops;
     uint total_drops;
     float has_wipe;
-    float pad0;
+    float side_window;
 };
 
 struct Drop {
@@ -22,6 +22,7 @@ StructuredBuffer<Drop> drops : register(t0);
 Texture2D<float4> fog_sharp : register(t1);
 Texture2D<float4> fog_glow : register(t2);
 Texture2D<float> wipe_mask : register(t3);
+Texture2D<float4> rain_film : register(t4);
 SamplerState linear_sampler : register(s0);
 
 float hash(float2 px) {
@@ -65,7 +66,7 @@ float4 building_layer(float2 q, float blur, float t, float near_layer) {
     float aa = max(blur * 0.13, 0.0045);
     float c0 = floor(x / cw);
     float4 res = float4(0.0, 0.0, 0.0, 0.0);
-    [unroll]
+    [loop]
     for (int k = -1; k <= 1; k++) {
         float n = c0 + (float)k + near_layer * 100.0;
         float w = cw * (0.58 + 0.34 * h1(n));
@@ -108,6 +109,55 @@ float4 building_layer(float2 q, float blur, float t, float near_layer) {
     return res;
 }
 
+// Traffic behind the glass. The same lights must move through the refracted
+// image in each bead and through the blurred background.
+float3 traffic(float2 uv, float blur) {
+    float2 q = float2(uv.x * aspect, uv.y);
+    // Storefronts at different depths, seen past dark bridge piers.
+    float shop = q.x + seconds * 0.063;
+    float block = floor(shop * 3.8);
+    float tint = h1(block+21.3);
+    float awning = 0.54 - 0.11 * tint;
+    float2 shop_uv = float2(frac(shop * 3.8) - 0.5, q.y - awning);
+    float sign = exp(-pow(abs(shop_uv.x * 2.35),4.0) - shop_uv.y*shop_uv.y*1060.0);
+    float windows = exp(-pow(abs(shop_uv.x * 2.6),4.0) - pow(abs((shop_uv.y-0.089)*14.0),4.0));
+    float3 col = lerp(float3(0.50,0.77,0.93),float3(1.12,0.54,0.17),tint*tint)
+        * (sign*0.39 + windows*0.23) * (0.28+0.72*h1(block+12.9));
+    float pier = abs(frac((shop+0.09)*1.26)-0.5);
+    col *= smoothstep(0.015,0.13,pier);
+    float ref_noise = noise(float2(q.x*31.0+seconds*0.83,q.y*124.0));
+    float perspective = smoothstep(0.64,0.78,q.y) * (1.0-smoothstep(0.75,1.06,q.y));
+    [loop]
+    for (int i = 0; i < 24; ++i) {
+        float seed = (float)i;
+        bool car = i >= 12;
+        float key = car ? floor(seed * 0.5) + 37.0 : seed;
+        float lane = h1(key + 13.33);
+        float speed = car ? lerp(0.031, 0.085, lane) : lerp(0.009, 0.027, lane);
+        float x = frac(h1(key+37.1) - seconds * speed) * 1.28 - 0.14;
+        if (car) x += (i % 2) * (0.018 + lane * 0.068) / aspect;
+        float y = car ? 0.561 + 0.124 * lane : 0.215 + 0.34 * h1(seed + 1.31);
+        float2 d = (uv - float2(x,y)) * float2(aspect,1);
+        float radius = (car ? 0.005 + 0.014 * lane : 0.006 + 0.032 * lane*lane);
+        float r = radius * (0.52 + blur * 0.97);
+        float z = dot(d,d) / (r*r);
+        float3 lamp = car ? (fmod(key,2.0)<1.0 ? float3(1.42,0.125,0.043) : float3(0.78,0.94,1.08))
+            : ((i % 3 == 0) ? float3(1.24,0.62,0.18) : float3(0.18,0.69,0.91));
+        lamp *= 0.52 + 0.53 * h1(seed+14.2);
+        float disc = 1.0 - smoothstep(0.23, 1.55, z);
+        float glow = 0.40 * exp(-z * 0.36) + 0.08 * exp(-z * 0.042);
+        col += lamp * (disc * 0.79 + glow) / (0.76 + blur * 0.76);
+        // Stretched, broken reflections below the headlights.
+        if (uv.y > 0.64) {
+            float shift = (ref_noise-0.5)*0.049 + d.y*(0.5-x)*0.11;
+            float tx = (d.x-shift) / (r + 0.011 + 0.09 * d.y);
+            col += lamp * exp(-tx*tx*1.7) * (0.06 + ref_noise * 0.36)
+                * perspective * (car ? 1.0 : 0.44);
+        }
+    }
+    return col;
+}
+
 float3 street(float2 uv, float blur) {
     float2 q = float2(uv.x * aspect, uv.y);
     // Deep moody rainy teal-slate night sky behind the bus window
@@ -129,7 +179,7 @@ float3 street(float2 uv, float blur) {
 
     // Luminous cyan, turquoise, and warm sodium street bokeh lights
     [loop]
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < (side_window > 0.5 ? 0 : 16); i++) {
         float fi = (float)i;
         float speed = 0.008 + 0.0016 * (float)(i % 4);
         float x = frac(fi * 0.381966 + seconds * speed) * 1.24 - 0.12;
@@ -151,6 +201,9 @@ float3 street(float2 uv, float blur) {
     // Wet dark night road below horizon with soft vertical light reflection
     float road = smoothstep(0.70 - blur * 0.04, 0.76 + blur * 0.04, uv.y);
     col = lerp(col, float3(0.022, 0.036, 0.046) + col * 0.28, road * 0.82);
+    if (side_window > 0.5) {
+        col = col * float3(0.88,0.84,0.97) + traffic(uv,blur);
+    }
 
     // Subtle backlit cyan-amber halo around the live writing tip
     if (spotlight.w > 0.01) {
@@ -181,6 +234,76 @@ float3 environment(float2 uv, float blur) {
     return lerp(sharp, glow, smoothstep(0.0, 1.0, blur) * 0.84) * (0.78 + 0.04 * sin(seconds * 0.50));
 }
 
+// Off-axis rain behind the focal plane. Shear before tiling so streaks cross
+// tile boundaries without bending; each depth band has its own speed and angle.
+float showers(float2 pane, float slant, float speed, float cells, float seed) {
+    float2 p = float2(pane.x + slant * pane.y, pane.y - seconds*speed);
+    p = p * float2(cells, cells*0.56) + seed;
+    float2 key = floor(p);
+    float2 f = frac(p) - 0.5;
+    f.x += (hash(key+seed) - 0.5) * 0.85;
+    float power = hash(key+9.45);
+    float edge = 1.0 - smoothstep(0.0,0.035,abs(f.x));
+    return edge * (1.0-smoothstep(0.02,0.12+0.26*power,abs(f.y))) * power * power;
+}
+
+struct SurfaceWater {
+    float4 film;
+    float3 normal;
+    float2 wake;
+    float2 bent;
+};
+
+SurfaceWater sample_water(float2 uv) {
+    SurfaceWater water = (SurfaceWater)0;
+    float4 film = rain_film.SampleLevel(linear_sampler, uv, 0);
+    water.film = film;
+    [branch]
+    if (film.g + film.b > 0.002) {
+        // The gradient of the accumulated film bends at a contact line, not
+        // around an assumed circular centre. A thin wake refracts much less.
+        uint fw, fh;
+        rain_film.GetDimensions(fw,fh);
+        float2 step_uv = 1.0 / max(float2(fw,fh),1.0);
+        float4 l = rain_film.SampleLevel(linear_sampler, uv - float2(step_uv.x,0), 0);
+        float4 r = rain_film.SampleLevel(linear_sampler, uv + float2(step_uv.x,0), 0);
+        float4 t = rain_film.SampleLevel(linear_sampler, uv - float2(0,step_uv.y), 0);
+        float4 b = rain_film.SampleLevel(linear_sampler, uv + float2(0,step_uv.y), 0);
+        float2 wake = float2(l.b-r.b,t.b-b.b);
+        float2 grad = float2(l.r-r.r,t.r-b.r)*5.80 + wake*0.48;
+        float3 n = normalize(float3(grad,1.0));
+        float2 ray = float2(n.x/aspect,n.y);
+        water.normal = n;
+        water.wake = wake;
+        water.bent = saturate(uv - ray * lerp(0.09,0.50,film.g));
+    }
+    return water;
+}
+
+float3 side_glass(float2 uv, float3 glass, float3 back, float clear, SurfaceWater water_sample, float3 scene) {
+    float4 film = water_sample.film;
+    float2 pane = uv * float2(aspect,1.0);
+    float far_rain = showers(pane,0.78,1.21,23.0,1.58)
+                   + showers(pane,0.97,1.76,14.0,6.72);
+    float3 light = float3(0.11,0.15,0.185) + back * 0.60;
+    glass += light * (far_rain * 0.25 + film.a * 1.26);
+    [branch]
+    if (film.g + film.b > 0.002) {
+        float3 n = water_sample.normal;
+        float2 wake = water_sample.wake;
+        float coverage = saturate(film.g + 0.77*film.b);
+        float edge = 1.0-smoothstep(0.44,0.97,n.z);
+        float3 transmitted = lerp(glass,scene,0.60) * (0.99-0.43*edge);
+        float3 skylight = float3(0.49,0.68,0.83) + 0.43 * back;
+        float glint = pow(saturate(dot(n,normalize(float3(-0.31,-0.57,0.76)))),31.0);
+        float rim = smoothstep(0.31,0.86,n.y) * (1.0-smoothstep(0.78,0.97,n.y));
+        float3 water = transmitted + glint * (0.58 + 0.40 * back)
+            + skylight * (0.64 * rim + 0.085 * edge + 0.18 * wake.x);
+        glass = lerp(glass, water, coverage * (1.0 - clear * 0.80));
+    }
+    return glass;
+}
+
 groupshared uint tile_drops[64];
 groupshared uint tile_count;
 
@@ -207,7 +330,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
         bool hit_body = (d.shape.x + dx >= tile_min.x) && (d.shape.x - dx <= tile_max.x)
                      && (d.shape.y + dy >= tile_min.y) && (d.shape.y - dy <= tile_max.y);
         bool hit_trail = false;
-        if (!hit_body && di >= 82u && (di >= ambient_drops || di % 3u == 0u) && d.trail.y > 0.0) {
+        if (!hit_body && (di >= ambient_drops || (di >= 82u && di % 3u == 0u)) && d.trail.y > 0.0) {
             float tpad = 0.0035 + d.shape.z * 0.50 * inv_aspect;
             float wet_start = max(d.trail.x, d.shape.y - (0.042 + h1((float)di) * 0.082));
             hit_trail = (tile_max.y > wet_start) && (tile_min.y < d.shape.y)
@@ -306,7 +429,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
             }
         }
         float wet_start = max(drop.trail.x, drop.shape.y - (0.042 + h1((float)i) * 0.082));
-        if (i >= 82u && (i >= ambient_drops || i % 3u == 0u)
+        if ((i >= ambient_drops || (i >= 82u && i % 3u == 0u))
             && drop.trail.y > 0.0 && uv.y > wet_start && uv.y < drop.shape.y) {
             float along = saturate((uv.y - drop.trail.x) / max(drop.shape.y - drop.trail.x, 0.0001));
             float branch = sin(uv.y * 36.0 + (float)i * 0.91) * sin(along * 3.14159);
@@ -324,35 +447,69 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
     float3 haze = lerp(float3(0.48, 0.53, 0.54), float3(0.50, 0.54, 0.58), cover_mix);
 
     // Steamed-up frosted window surface (untouched fog)
-    float3 soft_scene = environment(uv, saturate(0.28 + 0.77 * mist));
+    SurfaceWater rain = (SurfaceWater)0;
+    if (side_window > 0.5) rain = sample_water(uv);
+    float nz = sqrt(max(0.0, 1.0 - closest));
+    float2 lens_slope = lens / max(0.32, nz);
+    float2 refracted_uv = saturate(lens_centre - lens_slope * lens_radius * float2(2.6, 3.1) / aspect_vec);
+
+    // Keep one copy of the procedural city in the compiled shader. Evaluate
+    // only the rays that actually reach it through fog, ink or a water lens.
+    float3 soft_scene = 0, sharp_scene = 0, through_rain = 0, refracted = 0;
+    [loop]
+    for (int ray = 0; ray < 4; ++ray) {
+        if (ray == 1 && clear <= 0.001) continue;
+        if (ray == 2 && rain.film.g + rain.film.b <= 0.002) continue;
+        if (ray == 3 && closest >= 1.0) continue;
+        float2 point_uv = ray == 2 ? rain.bent : (ray == 3 ? refracted_uv : uv);
+        float blur = ray == 0 ? saturate(0.28 + 0.77 * mist)
+                   : ray == 1 ? 0.018 : ray == 2 ? 0.12 : 0.05;
+        float3 sample_color = environment(point_uv, blur);
+        if (ray == 0) soft_scene = sample_color;
+        else if (ray == 1) sharp_scene = sample_color;
+        else if (ray == 2) through_rain = sample_color;
+        else refracted = sample_color;
+    }
     float soft_luma = dot(soft_scene, float3(0.2126, 0.7152, 0.0722));
     soft_scene = lerp(soft_scene, soft_luma.xxx, mist * lerp(0.43, 0.19, cover_mix));
     float veil = mist * lerp(0.63, 0.49, cover_mix);
     float3 scattered = haze * (0.57 + 0.65 * sqrt(saturate(soft_luma)));
     float3 fog_col = lerp(soft_scene, scattered, veil);
     fog_col += (tooth * 0.034 + grain * 0.014) * mist;
+    if (side_window > 0.5) {
+        float3 scatter = float3(0.33,0.42,0.50) * (0.42+0.62*sqrt(saturate(soft_luma)));
+        fog_col = lerp(soft_scene,scatter,0.26*mist+0.06*edge_fog);
+        // Interior condensation is densest across the writing area. Keep
+        // the corners dark and let bright street lights through the steam.
+        float fog_bank = 1.0 - smoothstep(0.32,0.71,length((uv-0.5)*float2(0.99,1.14)));
+        float smoke = has_wipe * fog_bank * (0.14 + 0.16*banks + 0.095*moisture);
+        fog_col += max(0.0, float3(0.51,0.60,0.64)-fog_col) * smoke;
+        fog_col += (tooth*0.017 + grain*0.009)*mist;
+    }
 
     float3 color = fog_col;
     if (clear > 0.001) {
         // The wipe uncovers the same city, including the lights hidden by the fog.
-        float3 sharp_scene = environment(uv, 0.018);
         float3 wiped = lerp(sharp_scene, fog_col, 0.105 + moisture * 0.10);
+        if (side_window > 0.5) {
+            // Preserve dark, readable finger writing even under passing headlights.
+            wiped = min(wiped*0.54, fog_col*0.44) + float3(0.004,0.009,0.012);
+        }
         float rim = stroke_clear * (1.0 - stroke_clear) * 4.0;
         color = lerp(fog_col, wiped, clear);
         color += rim * haze * (0.095 + 0.25 * max(stroke_bevel, 0.0)) * mist;
+        color += side_window * rim * max(stroke_bevel,0.0) * float3(0.10,0.14,0.16);
         color -= rim * max(-stroke_bevel, 0.0) * 0.06;
     }
 
     color = color * (1.0 - shadow_mask) + trail_clear * haze * 0.11;
+    if (side_window > 0.5) {
+        color = side_glass(uv,color,soft_scene,stroke_clear,rain,through_rain);
+    }
 
     // Refracting convex raindrop & stroke-bead lenses with chromatic dispersion and catchlight
     if (closest < 1.0) {
-        float nz = sqrt(max(0.0, 1.0 - closest));
         float3 normal = float3(lens, nz);
-        float2 slope = normal.xy / max(0.32, nz);
-        float2 refract_vec = slope * lens_radius * float2(2.6, 3.1) / aspect_vec;
-        float2 refracted_uv = saturate(lens_centre - refract_vec);
-        float3 refracted = environment(refracted_uv, 0.05);
         // Subtle optical dispersion tint from lens surface normal without 3x environment re-eval.
         refracted *= float3(1.0 + normal.x * 0.05, 1.0, 1.0 - normal.x * 0.05);
         float lamp_side = lerp(-0.48, 0.28, h1(lens_seed + 13.0));

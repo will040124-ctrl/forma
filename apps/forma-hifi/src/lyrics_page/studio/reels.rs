@@ -5,7 +5,14 @@ use super::{
     director::{Block, Frame},
 };
 use crate::lyric_backdrop::pigment::mix;
+pub(super) mod cinema;
+#[cfg(feature = "cinema-preview")]
+mod cutlist;
 mod mad;
+#[cfg(feature = "cinema-preview")]
+pub(super) mod staging;
+#[cfg(feature = "cinema-preview")]
+pub(super) mod veil;
 #[cfg(feature = "mad-studies")]
 mod studies;
 
@@ -153,7 +160,7 @@ pub(super) fn layout(
             })
             .collect();
     }
-    if carriage
+    if (cinema::enabled(style) && widths.len() == 1) || carriage
         || ((axial
             || (style == LyricStyle::Mad && plate == Some(mad::DAYLIGHT))
             || (mad && plate == Some(mad::HORIZON)))
@@ -286,8 +293,20 @@ struct Mark {
     flip: bool,
 }
 
+// Song seconds and the lyric correction are available even when audio
+// analysis is disabled (streams, short songs and long recordings).
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct Transport {
+    pub duration: f64,
+    pub offset: f64,
+}
+
 #[derive(Default)]
 pub(super) struct Sequence {
+    #[cfg(feature = "cinema-preview")]
+    cinema: Option<cutlist::CutList>,
+    #[cfg(feature = "cinema-preview")]
+    blocking: Vec<Option<staging::Cue>>,
     marks: Vec<Mark>,
     journey: Option<roma::Journey>,
     #[cfg(feature = "mad-studies")]
@@ -307,7 +326,38 @@ impl Sequence {
         Self::with_music(lines, style, seed, None)
     }
 
+    #[cfg(test)]
     pub(super) fn with_music(
+        lines: &[LoadedLine],
+        style: LyricStyle,
+        seed: u64,
+        music: Option<&crate::music_map::SyncMap>,
+    ) -> Self {
+        Self::with_transport(lines, style, seed, music, Transport::default())
+    }
+
+    pub(super) fn with_transport(
+        lines: &[LoadedLine],
+        style: LyricStyle,
+        seed: u64,
+        music: Option<&crate::music_map::SyncMap>,
+        _transport: Transport,
+    ) -> Self {
+        #[cfg(feature = "cinema-preview")]
+        if cinema::enabled(style) {
+            let mut s = Self::default();
+            s.music = music.cloned();
+            if !cinema::study(style) {
+                let film = cutlist::CutList::with_transport(lines, style, seed, music, _transport);
+                s.blocking = staging::compile(lines, style, seed, &film, music);
+                s.cinema = Some(film);
+            }
+            return s;
+        }
+        Self::classic(lines, style, seed, music)
+    }
+
+    fn classic(
         lines: &[LoadedLine],
         style: LyricStyle,
         seed: u64,
@@ -477,16 +527,7 @@ impl Sequence {
         }
     }
 
-    pub(super) fn roma_face(plate: Option<u8>, font: super::LyricFont) -> super::LyricFont {
-        use super::LyricFont::*;
-        match (font, plate) {
-            (Auto, Some(roma::STAIRS | roma::DOME)) => Song,
-            (Auto, Some(roma::HILLS)) => Kai,
-            _ => font,
-        }
-    }
-
-    pub(super) fn auto_song_face(plate: Option<u8>) -> bool {
+    pub(super) fn handwritten_plate(plate: Option<u8>) -> bool {
         matches!(plate, Some(mad::HORIZON | mad::DAYLIGHT))
     }
 
@@ -496,6 +537,11 @@ impl Sequence {
             Some(mad::DAYLIGHT) => plate,
             _ => Some(mad::HORIZON),
         }
+    }
+
+    #[cfg(feature = "cinema-preview")]
+    pub(super) fn blocking(&self, index: usize) -> Option<staging::Cue> {
+        self.blocking.get(index).copied().flatten()
     }
 
     pub(super) fn plate(&self, time: f64) -> Option<u8> {
@@ -514,6 +560,21 @@ impl Sequence {
     }
 
     fn cue(&self, style: LyricStyle, seed: u64, time: f64, reduced: bool) -> Take {
+        #[cfg(feature = "cinema-preview")]
+        if let Some(camera) = self.cinema.as_ref().map(|s| s.at(time, reduced))
+            .or_else(|| cinema::sample(style, time, reduced))
+        {
+            let mut take = Take::from_cinema(camera, self.music.as_ref().map(|s| s.motion(time)), reduced);
+            if !reduced {
+                take.clock = time.max(0.) as f32;
+                if let Some(film) = &self.cinema {
+                    take.song_phase = film.progress(time);
+                } else if let Some(sync) = &self.music {
+                    take.song_phase = ((time + sync.offset) / sync.map.duration().max(0.001)).clamp(0., 1.) as f32;
+                }
+            }
+            return take;
+        }
         if let Some(journey) = &self.journey {
             return journey.cue(time, self.music.as_ref().map(|s| s.motion(time)), reduced);
         }
@@ -582,12 +643,13 @@ impl Sequence {
         mut shot: Block,
         page: &Page,
         time: f64,
-        reduced: bool,
+        amount: f32,
         w: f32,
         h: f32,
         top: f32,
         body: f32,
     ) -> Frame {
+        let reduced = amount == 0.;
         let mut take = self.cue(style, shot.seed, time, reduced);
         let anchor = self.cue(style, shot.seed, page.start, reduced);
         shot.focus = None;
@@ -675,7 +737,24 @@ impl Sequence {
                 layout[2] = 0.81;
                 layout[3] = layout[3].min(0.65);
             }
-            let ride = style == LyricStyle::Coast
+            if let Some(camera) = anchor.scene {
+                layout = camera.title;
+                if narrow {
+                    layout[2] = (layout[2] * 1.45).min(0.82);
+                }
+            }
+            #[cfg(feature = "cinema-preview")]
+            if let Some(cue) = page.cue {
+                [layout[2], layout[3]] = cue.size(style, w / body, body);
+                if reduced {
+                    layout[0] = 0.50;
+                    layout[1] = 0.36;
+                    layout[2] = layout[2].max(0.76);
+                } else {
+                    take.entry = Some(cue.arrival(page.pieces.get(1).map(|p| time - p.start)));
+                }
+            }
+            let ride = style == LyricStyle::Coast && !cinema::enabled(style)
                 && !reduced
                 && matches!(take.kind, 0 | mad::FRACTURE)
                 && page.end > page.start;
@@ -714,6 +793,20 @@ impl Sequence {
                 (w * layout[0]).clamp(half + 0.042 * w, 0.958 * w - half)
             };
             let cy = top + (body * layout[1]).clamp(height, body - height);
+            #[cfg(feature = "cinema-preview")]
+            let (cx, cy) = if let Some(cue) = page.cue.filter(|_| !reduced) {
+                let [x, y] = cue.travelling(
+                    style,
+                    anchor.scene.map_or(anchor.kind, |camera| camera.shots[0] as u8),
+                    [half / w.max(1.), height / body],
+                    time - page.start,
+                    page.end - page.start,
+                    amount,
+                );
+                (x * w, top + y * body)
+            } else {
+                (cx, cy)
+            };
             frame.left = cx - (bounds.x + bounds.w * 0.5) * frame.zoom;
             frame.water = cy - (bounds.y + bounds.h * 0.5) * frame.zoom;
             let x = cx / w;
@@ -729,10 +822,10 @@ impl Sequence {
                 half / w,
                 height / h,
             ];
-            if self.journey.is_some() {
-                // A beat can anticipate the next lyric by up to 230 ms.
-                // Keep this line's ink and caption contrast through its tail.
-                take.inscription_light = Some(anchor.sunlit());
+            if self.journey.is_some() || cinema::enabled(style) {
+                // A lyric can outlive its camera. Its baseline stays fixed, but
+                // the ink crosses over with the lit surfaces behind it.
+                take.inscription_light = Some(take.scene.map_or_else(|| anchor.sunlit(), |s| s.dark_ink));
                 take.glint = if reduced {
                     [x, cy / h]
                 } else {
@@ -769,6 +862,9 @@ pub(super) struct Take {
     pub clock: f32,
     pub song_phase: f32,
     pub carriage: f32,
+    pub(super) scene: Option<cinema::Sample>,
+    #[cfg(feature = "cinema-preview")]
+    pub entry: Option<staging::Arrival>,
     pub kind: u8,
     pub phase: f32,
     pub flip: bool,
@@ -792,6 +888,22 @@ pub(super) struct Take {
     pub rhythm: crate::music_map::Motion,
 }
 impl Take {
+    fn from_cinema(scene: cinema::Sample, rhythm: Option<crate::music_map::Motion>, reduced: bool) -> Self {
+        Self {
+            scene: Some(scene),
+            clock: scene.lens[1],
+            phase: scene.shots[1],
+            kind: scene.shots[0] as u8,
+            destination: scene.shots[2] as u8,
+            shutter: scene.lens[0],
+            inscription_light: Some(scene.dark_ink),
+            mapped: !reduced && rhythm.is_some(),
+            rhythm: if reduced { Default::default() } else { rhythm.unwrap_or_default() },
+            long_form: true,
+            ..Default::default()
+        }
+    }
+
     // Both sides of a transition evaluate the same destination geometry.
     // Signed coverage is positive before the cut, negative after it.
     fn long_mad(
@@ -839,6 +951,18 @@ impl Take {
         duration: f64,
         music: Option<&crate::music_map::MusicMap>,
     ) -> Self {
+        #[cfg(feature = "cinema-preview")]
+        if cinema::enabled(style) {
+            let length = cutlist::audio_duration(duration, music);
+            let camera = cinema::sample(style, time, reduced)
+                .unwrap_or_else(|| cutlist::instrumental(style, time, length, music, reduced));
+            let mut take = Self::from_cinema(camera, music.map(|m| m.sample(time)), reduced);
+            if !reduced {
+                take.clock = time.max(0.) as f32;
+                take.song_phase = (time / length.max(0.001)).clamp(0., 1.) as f32;
+            }
+            return take;
+        }
         if style == LyricStyle::Roma {
             let duration = music.map_or(duration, |m| m.duration());
             if duration > roma::SHORT {
@@ -926,7 +1050,7 @@ impl Take {
     }
     pub fn backdrop(self, style: LyricStyle, p: Pigments) -> u32 {
         if style == LyricStyle::Coast {
-            return 0x133059;
+            return if self.inscription_light == Some(true) { 0xffe2c8 } else { 0x133059 };
         }
         match style {
             LyricStyle::Roma => {

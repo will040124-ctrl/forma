@@ -4,6 +4,148 @@ use super::*;
 use crate::lyric_sources::{LyricQuery, TrackKey};
 use std::time::{Duration, Instant};
 
+/// Standalone native settings capture. Run with FORMA_UI_FRAMES in its
+/// own filtered test process. No catalogue, platform login or LX file needed.
+#[test]
+#[ignore = "requires the Windows renderer and FORMA_UI_FRAMES"]
+fn render_music_sources() {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::{
+        Foundation::{HWND, RECT},
+        UI::WindowsAndMessaging::*,
+    };
+
+    let out = PathBuf::from(std::env::var_os("FORMA_UI_FRAMES").unwrap());
+    std::fs::create_dir_all(&out).unwrap();
+    let done = Rc::new(Cell::new(false));
+    let finish = done.clone();
+    gpui_platform::application().run(move |cx| {
+        let root = tempfile::tempdir().unwrap();
+        assert!(crate::state::app_profile_dir().is_none());
+        let win = cx
+            .open_window(
+                WindowOptions {
+                    show: false,
+                    focus: false,
+                    titlebar: None,
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|cx| AppState::new(cx, root.path().to_owned())),
+            )
+            .unwrap();
+        let any: gpui::AnyWindowHandle = win.into();
+        win.update(cx, |s, _, cx| {
+            assert!(s.netease.is_none());
+            s.engine = forma_audio::Engine::spawn(|| Box::new(forma_audio::NullSink::new()));
+            s.preview_queue_store(root.path());
+            s.reduced = true;
+            s.output_list_loading = true;
+            s.open_canvas_page(3, cx);
+            s.output_list_loading = false;
+            s.settings_section = 5;
+            cx.notify();
+        })
+        .unwrap();
+        cx.spawn(async move |cx| {
+            let _root = root;
+            for (label, width, height, multiple) in [
+                ("MusicSources", 1920, 1080, false),
+                ("MusicSources-added", 1920, 1080, true),
+                ("MusicSources-small", 840, 600, false),
+                ("MusicSources-added-small", 840, 600, true),
+            ] {
+                // Hidden windows defer placement. Set the physical client
+                // size before drawing so Windows DPI scaling is accounted for.
+                let hwnd = any
+                    .update(cx, |_, w, _| {
+                        let raw = HasWindowHandle::window_handle(w).unwrap();
+                        let RawWindowHandle::Win32(raw) = raw.as_raw() else {
+                            unreachable!()
+                        };
+                        raw.hwnd.get()
+                    })
+                    .unwrap();
+                let (mut outer, mut client) = (RECT::default(), RECT::default());
+                // SAFETY: the hidden GPUI window is owned by this test and
+                // remains alive on this thread for the whole capture loop.
+                unsafe {
+                    let native = HWND(hwnd as *mut _);
+                    GetWindowRect(native, &mut outer).unwrap();
+                    GetClientRect(native, &mut client).unwrap();
+                    SetWindowPos(
+                        native,
+                        None,
+                        0,
+                        0,
+                        width + outer.right - outer.left - client.right,
+                        height + outer.bottom - outer.top - client.bottom,
+                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    )
+                    .unwrap();
+                }
+                win.update(cx, |s, w, cx| {
+                    w.bounds_changed(cx);
+                    s.theme_light = width >= 1280;
+                    // Populate only in-memory display state. User-facing
+                    // activation handlers would request a real QR session.
+                    s.sources = Default::default();
+                    if multiple {
+                        for id in ["kugou", "bodian", "qishui", "qq"] {
+                            assert!(s.sources.selection.select(id));
+                        }
+                        s.sources
+                            .plugins
+                            .plugins
+                            .push(crate::source_plugins::Plugin {
+                                id: "offline-fixture".into(),
+                                name: "本地试听".into(),
+                                enabled: false,
+                                detail: "1.0 · 网易云 / QQ 音乐".into(),
+                            });
+                    }
+                    s.login_status = format!("{} · 未登录", s.sources.name());
+                    cx.notify();
+                })
+                .unwrap();
+                for _ in 0..5 {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(42))
+                        .await;
+                    win.update(cx, |s, _, cx| {
+                        assert!(s.netease.is_none());
+                        assert_eq!(s.settings_section, 5);
+                        for _ in 0..24 {
+                            s.hub_tick(1. / 60., cx);
+                        }
+                    })
+                    .unwrap();
+                    any.update(cx, |_, w, cx| {
+                        w.refresh();
+                        w.draw(cx).clear(cx);
+                    })
+                    .unwrap();
+                }
+                any.update(cx, |_, w, _| {
+                    let img = w.render_to_image().unwrap();
+                    println!(
+                        "{label} {} × {} {:?}",
+                        img.width(),
+                        img.height(),
+                        w.viewport_size()
+                    );
+                    assert_eq!((img.width(), img.height()), (width as u32, height as u32));
+                    img.save(out.join(format!("{label}.png"))).unwrap();
+                })
+                .unwrap();
+            }
+            finish.set(true);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    assert!(done.get());
+}
+
 #[test]
 #[ignore = "requires a Windows renderer and the v0.5 demo files"]
 fn render_private_space() {
@@ -225,6 +367,195 @@ fn render_private_space() {
             key(cx, "enter");
             win.update(cx, |s, _, _| assert!(!s.search_open && !s.editor.open))
                 .unwrap();
+            finish.set(true);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    assert!(done.get());
+}
+
+/// A separate process keeps the native renderer isolated. Only copy known
+/// fixtures to the scratch library. All playback goes to a null sink and
+/// neither system device discovery nor the online worker is used.
+#[test]
+#[ignore = "requires a Windows renderer and the v0.5 demo files"]
+fn render_hifi_workspace() {
+    use crate::library_mgr::LibraryToolsTab;
+    let demos = PathBuf::from(std::env::var_os("FORMA_ATLAS_DEMOS").unwrap());
+    let out = PathBuf::from(std::env::var_os("FORMA_UI_FRAMES").unwrap());
+    std::fs::create_dir_all(&out).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("试听曲库");
+    std::fs::create_dir_all(&root).unwrap();
+    for name in ["SeaWind", "FirstLight", "Break", "Roma", "Express"] {
+        let file = format!("{name}.flac");
+        std::fs::copy(demos.join(&file), root.join(&file)).unwrap();
+    }
+    // Include a second path for one recording so the A/B workflow opens on
+    // a genuine duplicate candidate rather than the no-matches placeholder.
+    std::fs::copy(root.join("SeaWind.flac"), root.join("SeaWind-B.flac")).unwrap();
+    let done = Rc::new(Cell::new(false));
+    let finish = done.clone();
+    gpui_platform::application().run(move |cx| {
+        let opts = WindowOptions {
+            show: false,
+            focus: false,
+            titlebar: Some(gpui::TitlebarOptions {
+                appears_transparent: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let win = cx
+            .open_window(opts, |_, cx| cx.new(|cx| AppState::new(cx, root.clone())))
+            .unwrap();
+        let any: gpui::AnyWindowHandle = win.into();
+        win.update(cx, |s, w, cx| {
+            w.resize(size(px(1160.), px(800.)));
+            s.netease = None;
+            s.reduced = true;
+            s.engine = forma_audio::Engine::spawn(|| Box::new(forma_audio::NullSink::new()));
+            s.preview_queue_store(tmp.path());
+            s.hub_focus.focus(w, cx);
+            s.theme_light = true;
+            s.output_devices = vec![forma_audio::OutputDevice {
+                id: "test:usb".into(),
+                name: "USB DAC".into(),
+            }];
+            s.select_output_device(Some("test:usb".into()), cx);
+            s.select_device_profile(1, cx);
+            s.rename_device_profile("开放式耳机", cx);
+            s.set_dsp(
+                forma_audio::DspConfig {
+                    crossfeed: forma_audio::CrossfeedMode::Default,
+                    replay_gain: forma_audio::ReplayGainMode::Album,
+                    ..forma_audio::DspConfig::preset_harman()
+                },
+                cx,
+            );
+            s.select_device_profile(2, cx);
+            s.select_device_profile(1, cx);
+            assert_eq!(s.active_device_profile(), "开放式耳机");
+            assert_eq!(s.dsp.peq_preset_name, "Harman");
+            s.toast = forma_ui::ToastState::new();
+        })
+        .unwrap();
+        cx.spawn(async move |cx| {
+            let _tmp = tmp;
+            let start = Instant::now();
+            let paint = |cx: &mut gpui::AsyncApp| {
+                any.update(cx, |_, w, cx| {
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                })
+                .unwrap();
+            };
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(40))
+                    .await;
+                paint(cx);
+                if win.update(cx, |s, _, _| s.scan_rx.is_none()).unwrap() {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(30));
+            }
+            win.update(cx, |s, _, cx| {
+                assert_eq!(s.tracks.len(), 6);
+                s.selected = Some(
+                    s.tracks
+                        .iter()
+                        .position(|t| t.path.ends_with("SeaWind.flac"))
+                        .unwrap(),
+                );
+                s.refresh_duplicates(cx);
+                assert!(!s.library_mgr.duplicates.is_empty());
+            })
+            .unwrap();
+            for narrow in [false, true] {
+                let (width, height) = if narrow { (660., 540.) } else { (1160., 800.) };
+                for label in [
+                    "Tuning",
+                    "Profiles",
+                    "Manager",
+                    "Tag-editor",
+                    "Duplicates",
+                    "Versions",
+                    "Albums",
+                    "Album-editor",
+                    "Maintenance",
+                ] {
+                    win.update(cx, |s, w, cx| {
+                        assert!(!s.has_library_modal_open());
+                        w.resize(size(px(width), px(height)));
+                        s.theme_light = !narrow;
+                        if matches!(label, "Profiles" | "Tuning") {
+                            // Do not enumerate the user's real WASAPI endpoints.
+                            s.output_list_loading = true;
+                            s.open_canvas_page(3, cx);
+                            s.output_list_loading = false;
+                            if label == "Profiles" && narrow {
+                                s.show_device_profiles(cx);
+                            } else {
+                                s.settings_section = usize::from(label == "Tuning");
+                                s.hub_settings_scroll.set_offset(Default::default());
+                            }
+                        } else {
+                            s.open_canvas_page(1, cx);
+                            match label {
+                                "Manager" => s.open_library_tools(LibraryToolsTab::Folders, cx),
+                                "Tag-editor" => s.open_tag_editor_for_track(s.selected.unwrap(), cx),
+                                "Duplicates" => {
+                                    s.open_library_tools(LibraryToolsTab::Duplicates, cx)
+                                }
+                                "Versions" => s.open_versions(cx),
+                                "Albums" => s.open_album_info(cx),
+                                "Album-editor" => s.edit_album_info(s.selected.unwrap(), cx),
+                                "Maintenance" => s.open_maintenance(cx),
+                                _ => unreachable!(),
+                            }
+                            assert!(s.has_library_modal_open(), "{label} did not open");
+                        }
+                        cx.notify();
+                    })
+                    .unwrap();
+                    for pass in 0..4 {
+                        win.update(cx, |s, _, cx| {
+                            for _ in 0..25 {
+                                s.hub_tick(1. / 60., cx);
+                                s.immersive.tick(1. / 60., true);
+                            }
+                            if narrow && label == "Profiles" && pass == 3 {
+                                let offset = f32::from(s.hub_settings_scroll.offset().y);
+                                let max = f32::from(s.hub_settings_scroll.max_offset().y);
+                                assert!(max < 1. || offset < -1., "profile card still offscreen: {offset}/{max}");
+                            }
+                        })
+                        .unwrap();
+                        paint(cx);
+                        cx.background_executor()
+                            .timer(Duration::from_millis(36))
+                            .await;
+                    }
+                    any.update(cx, |_, w, _| {
+                        let img = w.render_to_image().unwrap();
+                        let suffix = if narrow { "-small" } else { "" };
+                        println!("{label}{suffix} {} × {}", img.width(), img.height());
+                        assert!(img.width() >= 480 && img.height() >= 320);
+                        img.save(out.join(format!("HiFi-{label}{suffix}.png")))
+                            .unwrap();
+                    })
+                    .unwrap();
+                    win.update(cx, |s, _, cx| {
+                        if s.has_library_modal_open() {
+                            assert!(s.close_library_modals(cx));
+                            assert!(!s.has_library_modal_open());
+                        }
+                    })
+                    .unwrap();
+                }
+            }
             finish.set(true);
             cx.update(|cx| cx.quit());
         })

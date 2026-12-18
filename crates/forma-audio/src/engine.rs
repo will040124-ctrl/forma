@@ -7,7 +7,7 @@ use crate::dsp::{DsdMode, DspConfig, DspProcessor, TrackReplayGain};
 use crate::sink::{OutputMode, OutputPreferences, OutputRoute, Sink};
 use crate::{AudioSpec, SharedRing};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,9 @@ pub enum Command {
     /// Repeat [a, b) within a local track. Times are relative to its CUE start.
     /// Zero passes repeats indefinitely. The last pass continues into the song.
     PlaySection { path: PathBuf, start: f64, end: Option<f64>, a: f64, b: f64, passes: u32 },
+    /// Loop a local excerpt with temporary, attenuation-only loudness matching.
+    /// The next source returns to the user's normal ReplayGain policy.
+    CompareSection { path: PathBuf, start: f64, end: Option<f64>, a: f64, b: f64, gain_db: f32 },
     LoadPaused { path: PathBuf, position: f64 },
     /// Restore a CUE subtrack without briefly starting the output. Position is track-relative.
     LoadRangePaused { path: PathBuf, start: f64, end: Option<f64>, position: f64 },
@@ -63,6 +66,7 @@ pub struct Snapshot {
     pub first_output_at: Option<Instant>,
     pub dsp_active: bool,
     pub dsp_summary: String,
+    pub comparison_gain_db: Option<f32>,
     pub dsd_dop: bool,
 }
 
@@ -109,12 +113,18 @@ struct State {
     first_output_at: Option<Instant>,
     dsp_active: bool,
     dsp_summary: String,
+    comparison_gain_db: Option<f32>,
     dsd_dop: bool,
 }
 
 struct Shared {
     ring: Arc<SharedRing>,
     shutdown: AtomicBool,
+    // Source submissions can overtake a slow open. Unlike generation, this
+    // changes before the decoder processes the command and not on every seek.
+    source: AtomicU64,
+    decoder_thread: std::sync::OnceLock<std::thread::Thread>,
+    prefill_samples: AtomicUsize,
     playing: AtomicBool,
     frames: AtomicU64,
     /// Position requested by a seek/load; only the output thread copies this
@@ -145,6 +155,49 @@ struct Shared {
     stream_failure: Mutex<Option<u64>>,
 }
 
+impl Shared {
+    fn wake_decoder(&self) {
+        if let Some(thread) = self.decoder_thread.get() {
+            thread.unpark();
+        }
+    }
+
+    fn discard_boundary(&self) {
+        let mut boundary = self.format_boundary.lock().unwrap();
+        *boundary = None;
+        self.format_boundary_drained.store(false, Ordering::Release);
+    }
+
+    // Sleep until the producer fills the ring, a command supersedes this
+    // output, or the existing startup budget expires. Never wait for more
+    // samples than a short track has left to give.
+    fn prefill(&self, generation: u64, need: usize, budget: Duration) -> bool {
+        self.prefill_samples.store(need, Ordering::Release);
+        let deadline = Instant::now() + budget;
+        let ready = loop {
+            if self.shutdown.load(Ordering::Acquire)
+                || !self.playing.load(Ordering::Relaxed)
+                || self.generation.load(Ordering::Acquire) != generation
+                || self.output_config_dirty.load(Ordering::Acquire)
+            {
+                break false;
+            }
+            if self.ring.len() >= need
+                || self.decode_done.load(Ordering::Acquire)
+                || self.format_boundary.lock().unwrap().is_some()
+            {
+                break true;
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                break true;
+            };
+            std::thread::park_timeout(left.min(Duration::from_millis(8)));
+        };
+        self.prefill_samples.store(0, Ordering::Release);
+        ready
+    }
+}
+
 pub struct Engine {
     tx: mpsc::Sender<QueuedCommand>,
     output: std::thread::Thread,
@@ -162,6 +215,7 @@ struct PositionReset {
 
 struct QueuedCommand {
     command: Command,
+    source: u64,
     cancel: Option<Arc<AtomicBool>>,
     seek: u64,
 }
@@ -186,6 +240,7 @@ fn begin_queued_track(shared: &Shared, path: PathBuf, decoder: &Decoder, origin:
     state.duration = decoder.duration();
     state.track = path;
     state.gapless_origin = origin;
+    state.comparison_gain_db = None;
     state.section = None;
     state.ended = false;
     state.stream_ready = None;
@@ -200,7 +255,9 @@ fn begin_queued_track(shared: &Shared, path: PathBuf, decoder: &Decoder, origin:
 fn reset_position(shared: &Shared, frame: u64, seek: u64, flush: bool) -> u64 {
     let mut reset = shared.position_reset.lock().unwrap();
     let flush_serial = reset.flush_serial.wrapping_add(u64::from(flush));
-    *reset = PositionReset { frame, seek, flush_serial };
+    // A load can replace the pending reset before the output thread sees
+    // the preceding seek. Acknowledge that cancelled serial on the new reset.
+    *reset = PositionReset { frame, seek: reset.seek.max(seek), flush_serial };
     shared.generation.fetch_add(1, Ordering::Release) + 1
 }
 
@@ -220,6 +277,17 @@ fn decode_watermark_samples(spec: &AudioSpec) -> usize {
     let ch = spec.channels.max(1) as usize;
     (sr * ch * 9 / 20).clamp(16_384, RING_CAP * 3 / 4)
 }
+// A/B matching is scoped to this decoder. Rebuild the same temporary gain
+// on live EQ changes, without changing the shared settings or music tags.
+fn playback_dsp(shared: &Shared, comparison_gain_db: Option<f32>) -> (DspConfig, TrackReplayGain) {
+    let (mut cfg, mut rg) = shared.dsp.lock().unwrap().clone();
+    if let Some(db) = comparison_gain_db {
+        cfg.replay_gain = crate::ReplayGainMode::Track;
+        rg = TrackReplayGain { track_gain_db: Some(db), ..Default::default() };
+    }
+    (cfg, rg)
+}
+
 const RECONNECT_WINDOW: Duration = Duration::from_secs(10);
 const RECONNECT_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -232,6 +300,9 @@ impl Engine {
         let shared = Arc::new(Shared {
             ring: ring.clone(),
             shutdown: AtomicBool::new(false),
+            source: AtomicU64::new(0),
+            decoder_thread: std::sync::OnceLock::new(),
+            prefill_samples: AtomicUsize::new(0),
             playing: AtomicBool::new(false),
             frames: AtomicU64::new(0),
             position_reset: Mutex::default(),
@@ -262,6 +333,7 @@ impl Engine {
                 first_output_at: None,
                 dsp_active: false,
                 dsp_summary: "未启用 DSP".into(),
+                comparison_gain_db: None,
                 dsd_dop: false,
             }),
             tap: Mutex::new(Vec::new()),
@@ -330,6 +402,7 @@ impl Engine {
                         acc = reset.frame;
                         shared.frames.store(acc, Ordering::Relaxed);
                         shared.output_generation.store(seen, Ordering::Release);
+                        shared.wake_decoder();
                         shared.completed_seek.fetch_max(reset.seek, Ordering::Release);
                         capture_output = shared.measure_output.load(Ordering::Relaxed);
                         frac = 0.0;
@@ -399,17 +472,28 @@ impl Engine {
                         if !output_matches {
                             sink.close();
                             opened = None;
+                            prefill_after_flush = false;
                             if let Some(spec) = want {
                                 // Start the stream with some audio already decoded,
                                 // so the first device period is not an underrun.
                                 let need = (spec.sample_rate as usize / 10).max(256)
                                     * spec.channels.max(1) as usize;
-                                let deadline = Instant::now() + Duration::from_millis(150);
-                                while ring.len() < need && Instant::now() < deadline {
-                                    std::thread::sleep(Duration::from_millis(1));
+                                if !shared.prefill(seen, need, Duration::from_millis(150)) {
+                                    continue;
                                 }
                                 let result = sink.open(&spec);
                                 let mut state = shared.state.lock().unwrap();
+                                // A device can finish opening after another source or
+                                // endpoint was selected. Its failure must not stop that
+                                // new playback attempt.
+                                if shared.generation.load(Ordering::Acquire) != seen
+                                    || shared.output_config_dirty.load(Ordering::Acquire)
+                                {
+                                    state.output_open = false;
+                                    drop(state);
+                                    sink.close();
+                                    continue;
+                                }
                                 state.route = sink.route();
                                 match result {
                                     Ok(()) => {
@@ -458,14 +542,9 @@ impl Engine {
                         // after a seek or same-format track switch before restarting
                         // exclusive DMA, eliminating initial underrun clicks.
                         let need = (rate as usize / 25).max(512) * channels;
-                        let deadline = Instant::now() + Duration::from_millis(120);
-                        while ring.len() < need
-                            && Instant::now() < deadline
-                            && shared.playing.load(Ordering::Relaxed)
-                            && shared.generation.load(Ordering::Acquire) == seen
-                            && !shared.decode_done.load(Ordering::Relaxed)
-                        {
-                            std::thread::sleep(Duration::from_millis(1));
+                        if !shared.prefill(seen, need, Duration::from_millis(120)) {
+                            prefill_after_flush = true;
+                            continue;
                         }
                     }
                     sink.set_raw_passthrough(dsd_dop);
@@ -479,6 +558,11 @@ impl Engine {
                         frac = 0.0;
                         let mut state = shared.state.lock().unwrap();
                         state.output_open = false;
+                        if shared.generation.load(Ordering::Acquire) != seen
+                            || shared.output_config_dirty.load(Ordering::Acquire)
+                        {
+                            continue;
+                        }
                         state.output_error = Some(error.into());
                         let now = Instant::now();
                         let deadline = reconnect_until.unwrap_or(now + RECONNECT_WINDOW);
@@ -504,6 +588,7 @@ impl Engine {
                                 if let Some(boundary) = boundary.as_mut().filter(|b| b.generation == seen) {
                                     boundary.drained = true;
                                     shared.format_boundary_drained.store(true, Ordering::Release);
+                                    shared.wake_decoder();
                                 } else if done {
                                     drop(boundary);
                                     let mut state = shared.state.lock().unwrap();
@@ -551,6 +636,7 @@ impl Engine {
             let shared = shared.clone();
             let output = output.clone();
             std::thread::spawn(move || {
+                let _ = shared.decoder_thread.set(std::thread::current());
                 let mut dec: Option<Decoder> = None;
                 let mut next: Option<(PathBuf, Option<u64>)> = None;
                 let mut next_format: Option<(PathBuf, Decoder, Option<u64>)> = None;
@@ -567,6 +653,7 @@ impl Engine {
                 let mut skip_frames = 0u64;
                 let mut pass = 1u32;
                 let mut dsp_proc: Option<DspProcessor> = None;
+                let mut comparison_gain_db = None;
                 while !shared.shutdown.load(Ordering::Acquire) {
                     let watermark = dec
                         .as_ref()
@@ -581,14 +668,32 @@ impl Engine {
                     } else {
                         None
                     };
-                    for QueuedCommand { command: cmd, cancel, seek } in waiting_command.into_iter().chain(rx.try_iter()) {
+                    for QueuedCommand { command: cmd, source, cancel, seek } in waiting_command.into_iter().chain(rx.try_iter()) {
+                        // Keep mixer settings ordered, but only open the latest
+                        // source and apply its queue, seek and transport commands.
+                        if source != shared.source.load(Ordering::Acquire)
+                            && !matches!(&cmd, Command::Volume(_) | Command::SetDsp(_) | Command::SetTrackReplayGain(_))
+                        {
+                            if seek != 0 {
+                                shared.completed_seek.fetch_max(seek, Ordering::Release);
+                            }
+                            continue;
+                        }
                         match cmd {
-                            Command::Play(_) | Command::PlayRange { .. } | Command::PlaySection { .. } | Command::LoadPaused { .. } | Command::LoadRangePaused { .. } | Command::PlayStream { .. } => {
+                            Command::Play(_) | Command::PlayRange { .. } | Command::PlaySection { .. } | Command::CompareSection { .. } | Command::LoadPaused { .. } | Command::LoadRangePaused { .. } | Command::PlayStream { .. } => {
+                                comparison_gain_db = None;
                                 section = None;
                                 skip_frames = 0;
                                 pass = 1;
                                 let mut requested_section = None;
                                 let (path, mut decoder, duration_hint, paused_at, req_range) = match cmd {
+                                    Command::CompareSection { path, start, end, a, b, gain_db } => {
+                                        stream_request = None;
+                                        comparison_gain_db = Some(if gain_db.is_finite() { gain_db.clamp(-96., 0.) } else { 0. });
+                                        let decoder = Decoder::open(&path);
+                                        requested_section = Some((a, b, 0));
+                                        (path, decoder, 0.0, Some(a), Some((start.max(0.), end)))
+                                    }
                                     Command::PlaySection { path, start, end, a, b, passes } => {
                                         stream_request = None;
                                         let decoder = Decoder::open(&path);
@@ -630,13 +735,13 @@ impl Engine {
                                     _ => unreachable!(),
                                 };
 
+                                if source != shared.source.load(Ordering::Acquire) {
+                                    continue;
+                                }
                                 if let Ok(ref mut opened) = decoder
                                     && let Some((dop_rate, dop_ch)) = opened.dop_candidate()
                                 {
-                                    let (cfg, rg) = {
-                                        let guard = shared.dsp.lock().unwrap();
-                                        (guard.0.clone(), guard.1)
-                                    };
+                                    let (cfg, rg) = playback_dsp(&shared, comparison_gain_db);
                                     let vol = shared.state.lock().unwrap().volume;
                                     let prefs = shared.output_prefs.lock().unwrap().clone();
                                     let want_dop = cfg.dsd_mode == DsdMode::DopPreferred
@@ -669,6 +774,11 @@ impl Engine {
                                             Ok(reached) => {
                                                 let rate = f64::from(opened.spec().sample_rate);
                                                 start_frame = ((reached - r_start).max(0.0) * rate).round() as u64;
+                                                if requested_section.is_some() {
+                                                    // A packet may start before the CUE itself. Keep that
+                                                    // leading distance in addition to the relative offset.
+                                                    skip_frames = ((r_start - reached).max(0.0) * rate).round() as u64;
+                                                }
                                                 decoded_frames = start_frame;
                                             }
                                             Err(error) => decoder = Err(error),
@@ -691,7 +801,7 @@ impl Engine {
                                         let start = from.max(start_frame);
                                         if to > start {
                                             section = Some(Section { start, end: to, passes });
-                                            skip_frames = start - start_frame;
+                                            skip_frames += start - start_frame;
                                             start_frame = start;
                                             decoded_frames = start;
                                         }
@@ -704,14 +814,14 @@ impl Engine {
                                 chunk_offset = 0;
                                 next = None;
                                 next_format = None;
-                                shared.format_boundary.lock().unwrap().take();
-                                pending_seek = None;
+                                shared.discard_boundary();
+                                if let Some((_, seek)) = pending_seek.take() {
+                                    shared.completed_seek.fetch_max(seek, Ordering::Release);
+                                }
+                                shared.decode_done.store(false, Ordering::Relaxed);
                                 shared.ring.clear();
                                 if let Some(d) = &dec {
-                                    let (cfg, rg) = {
-                                        let guard = shared.dsp.lock().unwrap();
-                                        (guard.0.clone(), guard.1)
-                                    };
+                                    let (cfg, rg) = playback_dsp(&shared, comparison_gain_db);
                                     let effective_active = !d.is_dop() && cfg.is_active(rg);
                                     let summary = if d.is_dop() {
                                         "DSD DoP v1.1 (绕过 DSP)".into()
@@ -736,6 +846,7 @@ impl Engine {
                                     st.stream_ready = None;
                                     st.stream_wait = d.stream_wait();
                                     st.first_output_at = None;
+                                    st.comparison_gain_db = comparison_gain_db;
                                     st.dsp_active = effective_active;
                                     st.dsp_summary = summary;
                                     st.dsd_dop = d.is_dop();
@@ -747,13 +858,13 @@ impl Engine {
                                     wait_for_output = Some(reset_position(&shared, 0, 0, true));
                                     report_stream_failure(&shared, stream_request.as_ref());
                                 }
-                                shared.decode_done.store(false, Ordering::Relaxed);
                                 shared.playing.store(dec.is_some() && (paused_at.is_none() || requested_section.is_some()), Ordering::Relaxed);
                                 output.unpark();
                             }
                             Command::QueueNext(_) | Command::QueueNextTracked { .. } | Command::ClearNext => {
                                 if next_format.take().is_some() {
-                                    shared.format_boundary.lock().unwrap().take();
+                                    shared.discard_boundary();
+                                    output.unpark();
                                 }
                                 next = match cmd {
                                     Command::QueueNext(path) => Some((path, None)),
@@ -782,9 +893,10 @@ impl Engine {
                                 next = None;
                                 next_format = None;
                                 wait_for_output = None;
-                                shared.format_boundary.lock().unwrap().take();
-                                shared.format_boundary_drained.store(false, Ordering::Release);
-                                pending_seek = None;
+                                shared.discard_boundary();
+                                if let Some((_, seek)) = pending_seek.take() {
+                                    shared.completed_seek.fetch_max(seek, Ordering::Release);
+                                }
                                 shared.decode_done.store(false, Ordering::Relaxed);
                                 let mut st = shared.state.lock().unwrap();
                                 st.gapless_origin = None;
@@ -793,6 +905,7 @@ impl Engine {
                                 skip_frames = 0;
                                 st.ended = false;
                                 st.exact_pcm = false;
+                                st.comparison_gain_db = None;
                                 st.dsd_dop = false;
                                 shared.dsd_dop_flag.store(false, Ordering::Relaxed);
                                 st.stream_ready = None;
@@ -832,7 +945,7 @@ impl Engine {
                         };
                         if let Some((path, _, origin)) = next_format.take() {
                             next = Some((path, origin));
-                            shared.format_boundary.lock().unwrap().take();
+                            shared.discard_boundary();
                         }
                         shared.ring.clear();
                         chunk.clear();
@@ -843,7 +956,13 @@ impl Engine {
                         decoded_frames = rel_frames;
                         skip_frames = 0;
                         section = None;
-                        shared.state.lock().unwrap().section = None;
+                        if comparison_gain_db.take().is_some() {
+                            dsp_proc = None;
+                        }
+                        let mut st = shared.state.lock().unwrap();
+                        st.section = None;
+                        st.comparison_gain_db = None;
+                        drop(st);
                         wait_for_output = Some(reset_position(&shared, rel_frames, seek, true));
                         output.unpark();
                     }
@@ -851,19 +970,18 @@ impl Engine {
                         let drained = shared.format_boundary.lock().unwrap().as_ref().is_some_and(|boundary| boundary.drained);
                         if drained && let Some((path, decoder, origin)) = next_format.take() {
                             begin_queued_track(&shared, path, &decoder, origin);
-                            shared.format_boundary.lock().unwrap().take();
-                            shared.format_boundary_drained.store(false, Ordering::Release);
+                            shared.discard_boundary();
                             stream_request = None;
                             dec = Some(decoder);
                             output.unpark();
                         } else {
-                            std::thread::sleep(Duration::from_millis(4));
+                            std::thread::park_timeout(Duration::from_millis(8));
                         }
                         continue;
                     }
                     if let Some(generation) = wait_for_output {
                         if shared.output_generation.load(Ordering::Acquire) < generation {
-                            std::thread::sleep(Duration::from_millis(2));
+                            std::thread::park_timeout(Duration::from_millis(8));
                             continue;
                         }
                         wait_for_output = None;
@@ -878,8 +996,12 @@ impl Engine {
                         let channels = d.spec().channels.max(1) as usize;
                         let written = shared.ring.push_available(&chunk[chunk_offset..], channels);
                         chunk_offset += written;
+                        let need = shared.prefill_samples.load(Ordering::Acquire);
+                        if need != 0 && shared.ring.len() >= need {
+                            output.unpark();
+                        }
                         if written == 0 {
-                            std::thread::sleep(Duration::from_millis(2));
+                            std::thread::park_timeout(Duration::from_millis(2));
                         } else if !stream_ready && let Some((request, _)) = &stream_request {
                             shared.state.lock().unwrap().stream_ready = Some(*request);
                             stream_ready = true;
@@ -887,7 +1009,7 @@ impl Engine {
                         continue;
                     }
                     if shared.ring.len() > decode_watermark_samples(d.spec()) {
-                        std::thread::sleep(std::time::Duration::from_millis(2));
+                        std::thread::park_timeout(Duration::from_millis(8));
                         continue;
                     }
                     // Turn at B before reading another packet, including when B
@@ -939,10 +1061,7 @@ impl Engine {
                                 if shared.dsp_dirty.swap(false, Ordering::AcqRel)
                                     || dsp_proc.as_ref().is_none_or(|p| !p.matches_stream(sr, d.spec().channels))
                                 {
-                                    let (cfg, rg) = {
-                                        let guard = shared.dsp.lock().unwrap();
-                                        (guard.0.clone(), guard.1)
-                                    };
+                                    let (cfg, rg) = playback_dsp(&shared, comparison_gain_db);
                                     let proc = DspProcessor::new(&cfg, rg, sr, d.spec().channels);
                                     let mut st = shared.state.lock().unwrap();
                                     st.dsp_active = proc.is_active();
@@ -999,6 +1118,9 @@ impl Engine {
                             Decoder::open(&path).ok().map(|decoder| (path, decoder, origin))
                         });
                         if let Some((path, decoder, origin)) = queued {
+                            if comparison_gain_db.take().is_some() {
+                                dsp_proc = None;
+                            }
                             range_start_secs = 0.0;
                             range_end_secs = None;
                             decoded_frames = 0;
@@ -1014,9 +1136,10 @@ impl Engine {
                                 });
                             }
                         } else {
-                            shared.decode_done.store(true, Ordering::Relaxed);
+                            shared.decode_done.store(true, Ordering::Release);
                             dec = None;
                         }
+                        output.unpark();
                     }
                 }
             });
@@ -1031,11 +1154,14 @@ impl Engine {
             return;
         }
         let mut current = self.stream_cancel.lock().unwrap();
-        if matches!(&c, Command::Play(_) | Command::PlayRange { .. } | Command::PlaySection { .. } | Command::LoadPaused { .. } | Command::LoadRangePaused { .. } | Command::PlayStream { .. } | Command::Stop) {
+        let source = if matches!(&c, Command::Play(_) | Command::PlayRange { .. } | Command::PlaySection { .. } | Command::CompareSection { .. } | Command::LoadPaused { .. } | Command::LoadRangePaused { .. } | Command::PlayStream { .. } | Command::Stop) {
             if let Some(previous) = current.take() {
                 previous.store(true, Ordering::Release);
             }
-        }
+            self.shared.source.fetch_add(1, Ordering::AcqRel) + 1
+        } else {
+            self.shared.source.load(Ordering::Acquire)
+        };
         let cancel = if matches!(&c, Command::PlayStream { .. }) {
             let cancel = Arc::new(AtomicBool::new(false));
             *current = Some(cancel.clone());
@@ -1055,16 +1181,19 @@ impl Engine {
                 self.output.unpark();
             }
         }
-        let _ = self.tx.send(QueuedCommand { command: c, cancel, seek: 0 });
+        let _ = self.tx.send(QueuedCommand { command: c, source, cancel, seek: 0 });
+        self.shared.wake_decoder();
     }
 
     /// Request a seek and return its sequence number for comparison with a snapshot.
     pub fn seek(&self, position: f64) -> u64 {
         let _submission = self.stream_cancel.lock().unwrap();
         let seek = self.seek_serial.fetch_add(1, Ordering::Relaxed) + 1;
-        if self.tx.send(QueuedCommand { command: Command::Seek(position), cancel: None, seek }).is_err() {
+        let source = self.shared.source.load(Ordering::Acquire);
+        if self.tx.send(QueuedCommand { command: Command::Seek(position), source, cancel: None, seek }).is_err() {
             self.shared.completed_seek.fetch_max(seek, Ordering::Release);
         }
+        self.shared.wake_decoder();
         seek
     }
 
@@ -1171,6 +1300,7 @@ impl Engine {
             first_output_at: st.first_output_at,
             dsp_active: st.dsp_active,
             dsp_summary,
+            comparison_gain_db: st.comparison_gain_db,
             dsd_dop: st.dsd_dop,
         }
     }
@@ -1235,6 +1365,7 @@ pub fn compute_energy_envelope(samples: &[f32]) -> (f32, f32) {
 impl Drop for Engine {
     fn drop(&mut self) {
         self.shared.shutdown.store(true, Ordering::Release);
+        self.shared.wake_decoder();
         if let Ok(Some(cancel)) = self.stream_cancel.get_mut() {
             cancel.store(true, Ordering::Release);
         }
@@ -1266,6 +1397,164 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("condition never held: {what}");
+    }
+
+    #[test]
+    fn only_latest_source_is_opened_after_a_blocked_probe() {
+        let e = Engine::spawn(|| Box::new(crate::NullSink::new()));
+        let blocked = fixture_named("blocked-probe.wav");
+        let last = fixture_named("latest-source.wav");
+        let (started, wait_started) = mpsc::channel();
+        let (release, wait_release) = mpsc::channel();
+        e.command(Command::PlayStream {
+            request: 1,
+            duration_hint: 1.2,
+            input: StreamInput {
+                path: blocked.clone(),
+                open_source: Some(Box::new(move |_| {
+                    started.send(()).unwrap();
+                    wait_release.recv_timeout(Duration::from_secs(3)).unwrap();
+                    Box::new(std::fs::File::open(blocked).unwrap())
+                })),
+            },
+        });
+        wait_started.recv_timeout(Duration::from_secs(2)).unwrap();
+        let stale = fixture_named("stale-source.wav");
+        for _ in 0..12 {
+            e.command(Command::Play(stale.clone()));
+            e.command(Command::QueueNext(stale.clone()));
+        }
+        let seek = e.seek(0.3);
+        e.command(Command::Volume(0.37));
+        e.command(Command::SetDsp(DspConfig::preset_warm()));
+        e.command(Command::LoadPaused { path: last.clone(), position: 0.0 });
+        release.send(()).unwrap();
+        wait_until("final source", || e.snapshot().track == last);
+        let snap = e.snapshot();
+        assert_eq!(e.shared.generation.load(Ordering::Acquire), 1);
+        assert!(!snap.playing && snap.dsp_active);
+        assert_eq!(snap.volume, 0.37);
+        assert!(snap.completed_seek >= seek);
+        assert_eq!(e.take_stream_failure(), None);
+    }
+
+    #[test]
+    fn stale_device_error_does_not_stop_a_replacement_or_lose_a_seek() {
+        struct SlowDevice {
+            inner: crate::NullSink,
+            started: Option<mpsc::Sender<()>>,
+            released: mpsc::Receiver<()>,
+        }
+        impl Sink for SlowDevice {
+            fn open(&mut self, spec: &AudioSpec) -> Result<(), String> {
+                if let Some(started) = self.started.take() {
+                    started.send(()).unwrap();
+                    self.released.recv_timeout(Duration::from_secs(5)).unwrap();
+                    return Err("old output unavailable".into());
+                }
+                self.inner.open(spec)
+            }
+            fn pump(&mut self, ring: &SharedRing, frames: usize, gain: f32) -> usize {
+                self.inner.pump(ring, frames, gain)
+            }
+            fn mode(&self) -> OutputMode { self.inner.mode() }
+            fn info(&self) -> crate::sink::OutputInfo { self.inner.info() }
+            fn close(&mut self) { self.inner.close(); }
+        }
+
+        let (started, wait_started) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let e = Engine::spawn(move || Box::new(SlowDevice {
+            inner: crate::NullSink::new(), started: Some(started), released,
+        }));
+        e.command(Command::Play(fixture_named("slow-open.wav")));
+        wait_started.recv_timeout(Duration::from_secs(2)).unwrap();
+        let seek = e.seek(0.2);
+        wait_until("seek queued for output", || e.shared.position_reset.lock().unwrap().seek == seek);
+        let latest = fixture_named("after-slow-open.wav");
+        e.command(Command::Play(latest.clone()));
+        wait_until("decoder replacement", || e.snapshot().track == latest);
+        release.send(()).unwrap();
+        wait_until("new output", || e.snapshot().position > 0.02);
+        let s = e.snapshot();
+        assert!(s.playing && s.output_open && s.output_error.is_none());
+        assert!(s.completed_seek >= seek);
+    }
+
+    #[test]
+    fn replacing_drained_boundary_does_not_silence_new_track() {
+        let e = Engine::spawn(|| Box::new(crate::NullSink::new()));
+        // Schedule a manual switch in the small window after the sink
+        // drained an old format but before the decoder began its successor.
+        *e.shared.format_boundary.lock().unwrap() = Some(FormatBoundary {
+            generation: 0,
+            drained: true,
+        });
+        e.shared.format_boundary_drained.store(true, Ordering::Release);
+        e.command(Command::Play(fixture_named("replace-drained.wav")));
+        wait_until("replacement output", || e.snapshot().position > 0.02);
+        assert!(!e.shared.format_boundary_drained.load(Ordering::Acquire));
+        assert!(e.shared.format_boundary.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn short_track_drains_before_switching_sample_rate() {
+        let e = Engine::spawn(|| Box::new(crate::NullSink::new()));
+        let first = fixture_named("short-before-rate-change.wav");
+        let next = fixture_named("after-rate-change.wav");
+        crate::decode::tests_support::write_wav(&next, 48_000, 1.2);
+        e.command(Command::LoadRangePaused {
+            path: first, start: 0.0, end: Some(0.05), position: 0.0,
+        });
+        e.command(Command::QueueNextTracked { path: next.clone(), origin: 42 });
+        e.command(Command::Resume);
+        wait_until("new sample rate", || {
+            let s = e.snapshot();
+            s.track == next && s.spec.sample_rate == 48_000 && s.position > 0.02
+        });
+        assert_eq!(e.snapshot().gapless_origin, Some(42));
+        assert!(!e.shared.format_boundary_drained.load(Ordering::Acquire));
+    }
+
+    /// Compare equivalent local transports without opening a system endpoint.
+    /// First output includes NullSink's simulated device period, not UI delay.
+    #[test]
+    #[ignore = "requires a directory of local FLACs in FORMA_ATLAS_DEMOS"]
+    fn time_local_track_switches() {
+        let root = std::env::var_os("FORMA_ATLAS_DEMOS").unwrap();
+        let mut files: Vec<_> = std::fs::read_dir(root).unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("flac")))
+            .collect();
+        files.sort();
+        assert!(files.len() >= 3);
+        let engine = Engine::spawn(|| Box::new(crate::NullSink::new()));
+        engine.enable_output_timing();
+        for count in [1, 12] {
+            let mut timings = Vec::new();
+            for trial in 0..27 {
+                let start = Instant::now();
+                for i in 0..count {
+                    let path = &files[(trial + i) % files.len()];
+                    engine.command(Command::Play(path.clone()));
+                    engine.command(Command::QueueNext(files[(trial + i + 1) % files.len()].clone()));
+                }
+                let expected = &files[(trial + count - 1) % files.len()];
+                loop {
+                    let snap = engine.snapshot();
+                    if snap.track == *expected && let Some(at) = snap.first_output_at && at >= start {
+                        if trial >= 3 { timings.push(at.duration_since(start).as_secs_f64() * 1000.); }
+                        break;
+                    }
+                    assert!(start.elapsed() < Duration::from_secs(3), "no output: {snap:?}");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            timings.sort_by(f64::total_cmp);
+            println!("{count} request(s): n={} median={:.2} ms p95={:.2} ms max={:.2} ms",
+                timings.len(), timings[11], timings[22], timings[23]);
+        }
     }
 
     #[test]
@@ -1393,6 +1682,31 @@ mod tests {
         assert!((s.position - 0.8).abs() < 0.002);
         let expected = (1.10 * f64::from(s.spec.sample_rate)).round() as u64;
         assert!(written.load(Ordering::Relaxed).abs_diff(expected) <= 2);
+    }
+
+    #[test]
+    fn comparison_gain_follows_only_the_loop_and_never_boosts() {
+        let e = Engine::spawn(|| Box::new(crate::NullSink::new()));
+        let path = fixture_named("matched-comparison.wav");
+        let clip = |gain_db| Command::CompareSection {
+            path: path.clone(), start: 0.25, end: Some(1.05), a: 0.1, b: 0.3, gain_db,
+        };
+        e.command(clip(-6.0));
+        wait_until("comparison loop", || e.snapshot().section_pass == Some(2));
+        let s = e.snapshot();
+        assert_eq!(s.comparison_gain_db, Some(-6.0));
+        assert!(s.dsp_active && !s.bit_perfect && s.dsp_summary.contains("-6.0 dB"));
+        e.command(Command::SetDsp(DspConfig::preset_warm()));
+        wait_until("live EQ with matched level", || {
+            let s = e.snapshot();
+            s.dsp_summary.contains("PEQ") && s.dsp_summary.contains("-6.0 dB")
+        });
+        e.command(clip(10.));
+        wait_until("no positive comparison boost", || e.snapshot().comparison_gain_db == Some(0.));
+        e.command(Command::Play(path.clone()));
+        wait_until("ordinary playback", || e.snapshot().comparison_gain_db.is_none());
+        assert!(e.snapshot().dsp_summary.contains("PEQ"));
+        assert!(!e.snapshot().dsp_summary.contains("RG("));
     }
 
     #[test]

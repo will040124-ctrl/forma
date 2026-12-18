@@ -27,6 +27,7 @@ pub struct Dialog<V> {
     actions: Vec<AnyElement>,
     material: Option<AnyElement>,
     glass: Option<GlassSheet>,
+    glass_backing: bool,
     material_state: Option<MaterialState>,
     material_opacity: f32,
     focus: FocusHandle,
@@ -45,6 +46,7 @@ impl<V: 'static> Dialog<V> {
             actions: Vec::new(),
             material: None,
             glass: None,
+            glass_backing: false,
             material_state: None,
             material_opacity: 0.55,
             focus: focus.clone(),
@@ -86,6 +88,14 @@ impl<V: 'static> Dialog<V> {
         self
     }
 
+    /// Keep dense text legible over album grids, including when no sampled
+    /// backdrop is available. Preserve the glass layer and its rounded rim.
+    pub fn backed_glass(mut self, glass: GlassSheet) -> Self {
+        self.glass = Some(glass);
+        self.glass_backing = true;
+        self
+    }
+
     pub fn material_opacity(mut self, opacity: f32) -> Self {
         self.material_opacity = opacity.clamp(0.0, 1.0);
         self
@@ -109,6 +119,14 @@ impl<V: 'static> Dialog<V> {
         self
     }
 
+    /// Present the settled dialog immediately when system animations are disabled.
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        if reduced {
+            self.transition = Some(1.0);
+        }
+        self
+    }
+
     pub fn into_element(
         self,
         palette: ControlPalette,
@@ -124,6 +142,7 @@ impl<V: 'static> Dialog<V> {
             actions,
             material,
             glass,
+            glass_backing,
             material_state,
             material_opacity,
             focus,
@@ -204,7 +223,9 @@ impl<V: 'static> Dialog<V> {
             .w(px(width))
             .p(px(metrics.card_padding))
             .rounded(px(radius))
-            .bg(if nonopaque {
+            .bg(if glass_backing {
+                rgba(palette.card << 8 | 0xee)
+            } else if nonopaque {
                 rgba(0x00000000)
             } else {
                 rgb(palette.card)

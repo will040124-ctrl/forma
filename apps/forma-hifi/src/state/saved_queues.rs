@@ -16,7 +16,7 @@ use std::{
 const FILE: &str = "saved-queues-v1.json";
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Playlist {
     name: String,
     tracks: Vec<QueueTrack>,
@@ -61,6 +61,8 @@ fn write_lists(path: &Path, lists: &Library) -> io::Result<()> {
 struct Undo {
     previous: VecDeque<QueuedTrack>,
     scoped: bool,
+    personal_fm: bool,
+    multi: bool,
     history: Option<VecDeque<QueueTrack>>,
     // Entries added after a clear or a restore must survive undo.
     replaced: Option<(u64, u64)>,
@@ -74,6 +76,8 @@ impl Undo {
         self.previous.append(current);
         *current = self.previous;
         order.scoped = self.scoped;
+        order.personal_fm = self.personal_fm;
+        order.multi = self.multi;
         if let Some(history) = self.history {
             order.previous = history;
         }
@@ -89,6 +93,8 @@ fn replace(
     let mut undo = Undo {
         previous: std::mem::take(current),
         scoped: order.scoped,
+        personal_fm: std::mem::take(&mut order.personal_fm),
+        multi: std::mem::take(&mut order.multi),
         history: None,
         replaced: None,
     };
@@ -123,6 +129,28 @@ pub(super) struct SavedQueues {
 }
 
 impl SavedQueues {
+    pub(super) fn relink(&mut self, old: &Path, new: &Path) -> Result<(), String> {
+        if self.writing || (self.requested.get() && !self.ready) {
+            return Err("待播歌单正在读写，请稍后重试".into());
+        }
+        let Some(file) = self.file.as_deref() else { return Ok(()); };
+        let mut lists = if self.ready { self.lists.clone() } else {
+            read_lists(file).map_err(|e| e.to_string())?
+        };
+        let mut changed = false;
+        for list in &mut lists {
+            for track in &mut Arc::make_mut(list).tracks {
+                changed |= super::maintenance::remap(track, old, new);
+            }
+        }
+        if changed {
+            write_lists(file, &lists).map_err(|e| e.to_string())?;
+            if self.ready { self.lists = lists; }
+        }
+        self.invalidate_undo();
+        Ok(())
+    }
+
     pub(super) fn invalidate_undo(&mut self) {
         self.undo = None;
         self.confirming = false;
@@ -225,14 +253,19 @@ impl AppState {
         let idx = self.saved_queues.selected;
         let count = self.saved_queues.lists.len();
         let message = match action {
-            Action::Clear if !self.manual_queue.is_empty() => {
+            Action::Clear if !self.manual_queue.is_empty() || self.personal_fm_active() => {
+                let was_fm = self.personal_fm_active();
                 self.saved_queues.undo = Some(replace(
                     &mut self.manual_queue,
                     &mut self.itinerary,
                     &mut self.next_queue_id,
                     None,
                 ));
-                "已清空待播，可撤销"
+                if was_fm {
+                    "已结束漫游并清空待播，可撤销"
+                } else {
+                    "已清空待播，可撤销"
+                }
             }
             Action::Undo => {
                 let Some(undo) = self.saved_queues.undo.take() else {
@@ -305,6 +338,8 @@ impl AppState {
                 return;
             }
         };
+        self.fm.reset();
+        self.ensure_fm_tail(cx);
         self.save_queue(false);
         self.refresh_playback_successor();
         self.show_toast(message, self.palette().accent, cx);
@@ -344,7 +379,12 @@ impl AppState {
                 Action::Save,
                 pending && !busy,
             ))
-            .child(button("saved:clear", "清空待播", Action::Clear, pending));
+            .child(button(
+                "saved:clear",
+                if self.personal_fm_active() { "结束并清空" } else { "清空待播" },
+                Action::Clear,
+                pending || self.personal_fm_active(),
+            ));
         if let Some(undo) = &saved.undo {
             actions = actions.child(button(
                 "saved:undo",
@@ -396,7 +436,7 @@ impl AppState {
                         ),
                 )
             })
-            .when(pending || saved.undo.is_some(), |d| d.child(actions));
+            .when(pending || self.personal_fm_active() || saved.undo.is_some(), |d| d.child(actions));
         let i = saved.selected;
         let n = saved.lists.len();
         if let Some(list) = saved.lists.get(i) {
@@ -463,6 +503,25 @@ mod tests {
                 QueueTrack::Local("disc.flac".into(), Some(47.75)),
             ],
         }
+    }
+
+    #[gpui::test]
+    fn clearing_while_fm_waits_cancels_late_results_and_can_be_undone(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        let dir = tempfile::tempdir().unwrap();
+        let app = cx.new(|cx| AppState::new(cx, dir.path().to_owned()));
+        app.update(cx, |s, cx| {
+            s.itinerary.scoped = true;
+            s.itinerary.personal_fm = true;
+            s.await_fm_tail(true, cx);
+            assert!(s.fm.waiting());
+            s.manage_pending(Action::Clear, cx);
+            assert!(!s.personal_fm_active());
+            assert!(!s.fm.waiting());
+            s.manage_pending(Action::Undo, cx);
+            assert!(s.personal_fm_active());
+            assert!(!s.fm.waiting());
+        });
     }
 
     #[gpui::test]

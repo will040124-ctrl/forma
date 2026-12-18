@@ -1,11 +1,15 @@
 [package]
 name = "forma-hifi"
-version = "0.5.0"
+version = "0.7.0"
 edition.workspace = true
 license = "AGPL-3.0-only"
 
 [features]
+default = ["cinema-preview"]
 mad-studies = ["forma-gpu/mad-studies"]
+# The Windows distribution ships the six original PNGs beside the player.
+stream-monet = []
+cinema-preview = ["forma-gpu/cinema-preview"]
 
 [dependencies]
 chrono = "0.4"
@@ -22,7 +26,8 @@ smallvec = "1"
 pinyin = { version = "0.10", default-features = false, features = ["plain"] }
 folia-lyrics = { path = "../../vendor/folia-rust/crates/folia-lyrics" }
 folia-core = { path = "../../vendor/folia-rust/crates/folia-core" }
-folia-omni = { path = "../../vendor/folia-rust/crates/folia-omni", default-features = false, features = ["netease"] }
+folia-omni = { path = "../../vendor/folia-rust/crates/folia-omni", default-features = false, features = ["netease", "kugou", "qq", "bodian", "qishui"] }
+folia-store = { path = "../../vendor/folia-rust/crates/folia-store" }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync"] }
 
 tempfile = "3"
@@ -36,5 +41,6 @@ gpui = { workspace = true, features = ["test-support"] }
 embed-resource = "3"
 
 [target.'cfg(windows)'.dependencies]
+ttf-parser = "0.25.1"
 raw-window-handle = "0.6"
 windows = { version = "0.62.2", features = ["Foundation", "Media", "Storage_Streams", "Win32_Graphics_Dwm", "Win32_Graphics_Direct3D11", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT", "Win32_Security", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }

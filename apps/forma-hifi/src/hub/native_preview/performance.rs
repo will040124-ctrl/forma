@@ -84,6 +84,12 @@ fn profile_library_frames() {
                     CollectionView::SmartPlaylists,
                     QualityFilter::All,
                 ),
+                (
+                    "today",
+                    Some(RECOMMENDATIONS),
+                    CollectionView::Albums,
+                    QualityFilter::All,
+                ),
                 ("queue", Some(0), CollectionView::Albums, QualityFilter::All),
             ] {
                 handle

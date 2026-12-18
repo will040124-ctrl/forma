@@ -1,12 +1,14 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
-/// A scoped queue has an explicit end. It never leaks into the library's
-/// storage order. The back stack is independent of listening statistics.
+/// A scoped queue never falls through into library order. Personal FM can
+/// extend its tail. The back stack is independent of listening statistics.
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Itinerary {
     pub(crate) scoped: bool,
+    pub(crate) personal_fm: bool,
+    pub(super) multi: bool,
     pub(super) previous: VecDeque<QueueTrack>,
 }
 
@@ -25,7 +27,7 @@ impl AppState {
         }
     }
 
-    fn queued(&mut self, track: QueueTrack) -> QueuedTrack {
+    pub(super) fn queued(&mut self, track: QueueTrack) -> QueuedTrack {
         self.next_queue_id = self.next_queue_id.wrapping_add(1);
         QueuedTrack {
             id: self.next_queue_id,
@@ -40,6 +42,7 @@ impl AppState {
     }
 
     pub(super) fn leave_scope(&mut self) {
+        self.fm.reset();
         if self.itinerary.scoped {
             self.manual_queue.clear();
         }
@@ -48,6 +51,9 @@ impl AppState {
     }
 
     pub(super) fn reset_order(&mut self) {
+        self.fm.reset();
+        self.itinerary.personal_fm = false;
+        self.itinerary.multi = false;
         self.saved_queues.invalidate_undo();
         self.itinerary.scoped = true;
         self.itinerary.previous.clear();

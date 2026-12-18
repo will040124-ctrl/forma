@@ -1,15 +1,6 @@
 use super::*;
 use gpui::{Bounds, PathBuilder, Pixels, point, size};
 
-pub(super) fn tint(p: Profile, day: bool) -> u32 {
-    match (day, p.bpm) {
-        (true, b) if b >= 125. => 0xa05d36,
-        (false, b) if b >= 125. => 0xf5c796,
-        (true, _) => 0x276766,
-        (false, _) => 0x97d5c6,
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct View {
     pub center: Pt,
@@ -561,7 +552,7 @@ impl AppState {
                 cx.text_system(),
                 crate::lyrics_page::LyricStyle::Monet,
             )
-            .unwrap_or("KaiTi");
+            .unwrap_or("Microsoft YaHei UI");
             for (k, r) in map.regions.iter().enumerate() {
                 let [x, y] = v.pixel(r.center, dims);
                 let width =
@@ -655,18 +646,12 @@ impl AppState {
                         let mut ids: Vec<usize> = Vec::new();
                         for i in std::iter::once(lead).chain(r.members.iter().copied().take(7)) {
                             if ids.contains(&i)
-                                || ids.iter().any(|&j| {
-                                    let t = &self.tracks[i];
-                                    t.path == self.tracks[j].path
-                                        || (!t.album.is_empty()
-                                            && t.album == self.tracks[j].album
-                                            && t.artist == self.tracks[j].artist)
-                                })
+                                || ids.iter().any(|&j|self.same_sleeve(i,j))
                             {
                                 continue;
                             }
                             ids.push(i);
-                            let cover = self.cover_of(i);
+                            let cover = self.atlas_cover(i);
                             if i == lead || cover.is_some() {
                                 covers.push(cover);
                             }
@@ -811,7 +796,7 @@ impl AppState {
             nodes.push(frame);
             let art = if !overview && !pack && sleeves < 26 {
                 sleeves += 1;
-                self.cover_of(i)
+                self.atlas_cover(i)
             } else {
                 None
             };
@@ -856,15 +841,15 @@ impl AppState {
             }
         }
         for (i, x, y, r) in taken {
-            let song = &self.tracks[i];
-            let title = &song.title;
+            let Some(song)=self.atlas_label(i) else {continue;};
+            let title = song.title;
             let subtitle = if !song.artist.trim().is_empty()
                 && !song.album.trim().is_empty()
                 && song.artist != song.album
             {
                 format!("{} · {}", song.artist, song.album)
             } else if !song.artist.trim().is_empty() {
-                song.artist.clone()
+                song.artist.to_owned()
             } else {
                 song.album.clone()
             };

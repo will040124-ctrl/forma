@@ -16,11 +16,16 @@ pub enum CommandId {
     SelectScene(LyricStyle),
     ToggleExclusiveOutput,
     ToggleTheme,
+    MusicSources,
     OpenAudioSettings,
     History,
+    Studio(crate::state::studio::Section),
     Atlas,
     Clips,
     Workshop,
+    Versions,
+    AlbumInfo,
+    Maintenance,
     ListeningTools,
     #[cfg(windows)]
     Mini,
@@ -67,6 +72,27 @@ pub fn all_commands(state: &AppState) -> Vec<PaletteCommand> {
             subtitle: "比较歌词来源，校准时间，编辑与导出演出",
             shortcut: "",
             keywords: "lrc ttml lyrics studio 工作室 编辑 时间轴 调整 geci",
+        },
+        PaletteCommand {
+            id: CommandId::Versions,
+            title: "多版本试听",
+            subtitle: "对齐同一段音乐，切换 A / B 版本并指定默认录音",
+            shortcut: "",
+            keywords: "versions 对比 版本比较 试听 banben 发行版 查重",
+        },
+        PaletteCommand {
+            id: CommandId::AlbumInfo,
+            title: "专辑资料",
+            subtitle: "补充封面、发行年份、流派与唱片公司",
+            shortcut: "",
+            keywords: "album metadata tags 专辑信息 补全 zhuanji",
+        },
+        PaletteCommand {
+            id: CommandId::Maintenance,
+            title: "曲库修复",
+            subtitle: "增量扫描曲库，重新关联移动或更名的文件",
+            shortcut: "",
+            keywords: "rescan relink repair 缺失文件 修复 重新关联 xiufu",
         },
         PaletteCommand {
             id: CommandId::ToggleAcousticConsole,
@@ -132,6 +158,22 @@ pub fn all_commands(state: &AppState) -> Vec<PaletteCommand> {
             shortcut: "",
             keywords: "coast sea wind train 海风电车 海边 道口 动画 场景 歌词",
         },
+        #[cfg(all(windows, feature = "cinema-preview"))]
+        PaletteCommand {
+            id: CommandId::SelectScene(LyricStyle::Orbit),
+            title: "场景 · 星轨纸页",
+            subtitle: "跟随歌声在字间移动，重音处点亮星轨",
+            shortcut: "",
+            keywords: "orbit 星轨纸页 星轨 纸页 逐字 排版 镜头 动画 场景 歌词",
+        },
+        #[cfg(all(windows, feature = "cinema-preview"))]
+        PaletteCommand {
+            id: CommandId::SelectScene(LyricStyle::Journal),
+            title: "场景 · 构筑手稿",
+            subtitle: "建筑线稿随歌声展开，歌词沿透视线落笔",
+            shortcut: "",
+            keywords: "构筑手稿 建筑 线稿 结构线 透视 素描 封面取色 sketch architecture journal travel scrapbook 旅行手账 旅行手帐 日记 拼贴 手写 逐字 排版 场景 歌词",
+        },
         PaletteCommand {
             id: CommandId::SelectScene(LyricStyle::Scroll),
             title: "场景 · 经典滚动",
@@ -169,6 +211,34 @@ pub fn all_commands(state: &AppState) -> Vec<PaletteCommand> {
             keywords: "定时 睡眠 停止 定时关闭 ab a-b 循环 复读 sleep timer loop",
         },
         PaletteCommand {
+            id: CommandId::Studio(crate::state::studio::Section::Today),
+            title: "今日推荐与混合漫游",
+            subtitle: "从本地与多个在线平台挑选，开启连续漫游",
+            shortcut: "",
+            keywords: "daily mix radio 每日 混合漫游",
+        },
+        PaletteCommand {
+            id: CommandId::Studio(crate::state::studio::Section::Saved),
+            title: "本机收藏",
+            subtitle: "在同一条队列播放本地和在线收藏",
+            shortcut: "",
+            keywords: "heart saved 我喜欢 收藏",
+        },
+        PaletteCommand {
+            id: CommandId::Studio(crate::state::studio::Section::Related),
+            title: "相似歌曲",
+            subtitle: "从当前歌曲寻找相关曲目与同歌手作品",
+            shortcut: "",
+            keywords: "similar 推荐 相似 歌手",
+        },
+        PaletteCommand {
+            id: CommandId::Studio(crate::state::studio::Section::Report),
+            title: "听歌报告",
+            subtitle: "查看常听歌手、曲风、音源和时段",
+            shortcut: "",
+            keywords: "report 统计 歌手 时长 周报 年报",
+        },
+        PaletteCommand {
             id: CommandId::History,
             title: "最近播放",
             subtitle: "浏览本机的播放历史，点击歌曲重新播放",
@@ -190,6 +260,13 @@ pub fn all_commands(state: &AppState) -> Vec<PaletteCommand> {
             subtitle: "设置关闭到托盘和全局快捷键",
             shortcut: "",
             keywords: "tray hotkey desktop 托盘 后台 热键 全局快捷键",
+        },
+        PaletteCommand {
+            id: CommandId::MusicSources,
+            title: "管理音乐源",
+            subtitle: "添加平台、扫码登录、切换账号与导入本地播放插件",
+            shortcut: "",
+            keywords: "音乐源 音源 插件 扫码 登录 账号 网易云 酷狗 qq 音乐 汽水 波点 LX js source login plugin",
         },
         PaletteCommand {
             id: CommandId::OpenAudioSettings,
@@ -265,12 +342,19 @@ impl AppState {
                 self.save_settings();
                 cx.notify();
             }
+            CommandId::Versions => self.open_versions(cx),
+            CommandId::AlbumInfo => self.open_album_info(cx),
+            CommandId::Maintenance => self.open_maintenance(cx),
             CommandId::Clips => self.open_editor(false, window, cx),
             CommandId::Workshop => self.open_editor(true, window, cx),
             CommandId::ListeningTools => self.open_listening_tools(window, cx),
             CommandId::Atlas => {
                 if self.immersive.stage_visible() { self.set_immersive(false, window, cx); }
                 self.open_atlas(cx);
+            }
+            CommandId::Studio(section) => {
+                if self.immersive.stage_visible() { self.set_immersive(false,window,cx); }
+                self.show_studio(section,cx);
             }
             CommandId::History => {
                 if self.immersive.stage_visible() { self.set_immersive(false,window,cx); }
@@ -286,6 +370,13 @@ impl AppState {
                 } else {
                     crate::desktop::open_settings(cx);
                 }
+            }
+            CommandId::MusicSources => {
+                self.open_sound_preferences(window, cx);
+                self.settings_section=5;
+                self.reveal_device_profiles=false;
+                self.profile_name_input=None;
+                cx.notify();
             }
             CommandId::OpenAudioSettings => {
                 self.open_sound_preferences(window, cx);
@@ -337,8 +428,10 @@ impl AppState {
                     CommandId::Atlas => IconKind::Disc,
                     CommandId::Workshop | CommandId::TogglePlayerLyrics => IconKind::Lyrics,
                     CommandId::Clips | CommandId::ToggleAcousticConsole => IconKind::WaveScan,
+                    CommandId::MusicSources => IconKind::Disc,
                     CommandId::OpenAudioSettings => IconKind::Sliders,
                     CommandId::History => IconKind::Queue,
+                    CommandId::Studio(_) => IconKind::Playlist,
                     _ => IconKind::Sparkles,
                 }, 15., palette.accent).into_element())
                 .child(

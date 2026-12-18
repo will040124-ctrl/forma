@@ -147,7 +147,9 @@ impl Decoder {
         Self::from_reader(reader, spec, duration, None)
     }
 
-    pub(crate) fn open_input(path: &Path, open_source: Option<StreamSourceFactory>, cancelled: Arc<AtomicBool>) -> Result<Self, DecodeError> {
+    /// Open a local or progressive audio input without an output device.
+    /// Set `cancelled` when abandoning a pending read or probe.
+    pub fn open_input(path: &Path, open_source: Option<StreamSourceFactory>, cancelled: Arc<AtomicBool>) -> Result<Self, DecodeError> {
         let Some(open_source) = open_source else { return Self::open(path); };
         let stream = Arc::new(StreamReadState {
             cancelled,

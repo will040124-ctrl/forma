@@ -13,7 +13,7 @@ pub mod scan;
 pub mod tag;
 
 pub use analyze::{analyze_track_loudness, compute_album_gain, LoudnessAnalysis};
-pub use catalog_index::CatalogIndex;
+pub use catalog_index::{CatalogIndex, MissingSource, ScanReport};
 pub use cover::{cover_rgba, file_cover_rgba, resize_png, Cover};
 pub use cue::{parse_cue_file, CueSheet, CueTrack};
 pub use dedupe::{fidelity_score, find_duplicates, DuplicateGroup, DuplicateItem};

@@ -5,6 +5,7 @@ mod audition;
 mod performance;
 mod atlas_preview;
 mod rooms;
+mod edition;
 use crate::lyrics_page::{LoadedLine, LoadedLyrics, LyricStage, LyricStyle};
 use gpui::{Bounds, WindowBounds, WindowOptions, point, size};
 
@@ -108,7 +109,7 @@ fn render_player_shell() {
                     std::thread::sleep(std::time::Duration::from_millis(6));
                 }
             }
-            if label == "handwriting" {
+            if label == "handwriting" || label == "handwriting-restored" {
                 let start = std::time::Instant::now();
                 loop {
                     let ready = window
@@ -117,6 +118,7 @@ fn render_player_shell() {
                             s.stage_backdrop.step_transition(1. / 60., false, w);
                             s.stage_backdrop
                                 .ink_ready(&s.lyric.as_ref().unwrap().lyrics, s.lyric_time())
+                                && s.stage_backdrop.frame().is_some()
                         })
                         .unwrap();
                     if ready {
@@ -129,7 +131,10 @@ fn render_player_shell() {
                     std::thread::sleep(std::time::Duration::from_millis(8));
                     any.update(cx, |_, w, cx| {
                         w.refresh();
-                        w.draw(cx).clear(cx)
+                        w.draw(cx).clear(cx);
+                        // A hidden test window builds a scene without presenting it.
+                        // Execute the D3D passes and poll the delayed glass feed.
+                        w.render_to_image().unwrap();
                     })
                     .unwrap();
                 }
@@ -329,6 +334,25 @@ fn render_player_shell() {
         })
         .unwrap();
         draw(cx, "handwriting");
+        window.update(cx, |s, w, _| {
+            s.set_backdrop_visibility(false, w);
+            w.refresh();
+        }).unwrap();
+        any.update(cx, |_, w, cx| w.draw(cx).clear(cx)).unwrap();
+        window.update(cx, |s, w, _| {
+            s.stage_backdrop.poll_worker(std::time::Instant::now(), w);
+            assert!(s.stage_backdrop.frame().is_none());
+            assert!(s.stage_backdrop.render_cached_layer(px(0.)).is_none());
+            s.set_backdrop_visibility(true, w);
+            w.refresh();
+        }).unwrap();
+        draw(cx, "handwriting-restored");
+        #[cfg(windows)]
+        window.update(cx, |s, _, _| {
+            let direct = std::env::var_os("FORMA_RAIN_READBACK").is_none();
+            assert_eq!(s.stage_backdrop.presented_native_rain(), direct);
+            assert!(s.stage_backdrop.frame().is_some(), "missing glass feed");
+        }).unwrap();
         window
             .update(cx, |s, w, _| s.stage_backdrop.clear(w))
             .unwrap();

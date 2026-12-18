@@ -21,6 +21,9 @@ mod music_map;
 mod sonic;
 mod nebbia_ink;
 mod netease;
+mod music_sources;
+mod catalog;
+mod source_plugins;
 mod online_audio;
 mod playback_motion;
 mod seek_preview;
@@ -40,15 +43,28 @@ use gpui::{
 };
 use state::AppState;
 
+#[cfg(windows)]
+fn audition_style(args: &[String]) -> lyrics_page::LyricStyle {
+    use lyrics_page::LyricStyle;
+
+    args.windows(2)
+        .find(|pair| pair[0] == "--preview-style")
+        .and_then(|pair| {
+            // Nebbia writes directly onto the rainy glass, outside the reel renderer.
+            LyricStyle::CURATED.into_iter().find(|style| {
+                style.id() == pair[1] && (style.has_performance() || *style == LyricStyle::Nebbia)
+            })
+        })
+        .unwrap_or(LyricStyle::Monet)
+}
+
 fn main() {
     let started = std::time::Instant::now();
     let args: Vec<String> = std::env::args().collect();
     // An opt-in audition uses the normal player, audio engine and sidecar
     // lookup. Isolate its library, output settings and last-session file.
     #[cfg(windows)]
-    let preview_style = args.windows(2).find(|v|v[0]=="--preview-style")
-        .and_then(|pair|lyrics_page::LyricStyle::CURATED.into_iter().find(|s|s.id()==pair[1] && s.has_performance()))
-        .unwrap_or(lyrics_page::LyricStyle::Monet);
+    let preview_style = audition_style(&args);
     #[cfg(windows)]
     let atlas_preview = args.iter().any(|a| a == "--preview-atlas");
     #[cfg(windows)]
@@ -61,7 +77,7 @@ fn main() {
         let Some(base) = std::env::var_os("LOCALAPPDATA").filter(|p| !p.is_empty()) else {
             return;
         };
-        let profile = PathBuf::from(base).join("Forma-v05-preview");
+        let profile = PathBuf::from(base).join("Forma-v06-preview");
         if std::fs::create_dir_all(&profile).is_err() {
             return;
         }
@@ -192,7 +208,7 @@ fn main() {
                 window_bounds: Some(WindowBounds::Maximized(restore)),
                 window_min_size: Some(size(px(640.0), px(420.0))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some(if space_preview { "Forma · v0.5 预览" } else { "forma" }.into()),
+                    title: Some(if space_preview { concat!("Forma · v", env!("CARGO_PKG_VERSION"), " 试听") } else { "forma" }.into()),
                     appears_transparent: cfg!(target_os = "windows"),
                     ..Default::default()
                 }),
@@ -249,6 +265,7 @@ fn main() {
             window.observe_window_visibility(move |visibility, window, cx| {
                 let _ = owner.update(cx, |state, cx| {
                     state.reset_visual_clock();
+                    state.set_backdrop_visibility(visibility.is_visible(), window);
                     #[cfg(target_os = "windows")]
                     state.update_video_backdrop(window, cx);
                     #[cfg(not(target_os = "windows"))]
@@ -293,4 +310,22 @@ fn main() {
             });
         });
     });
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn nebbia_audition_uses_rainy_night_and_preserves_existing_previews() {
+    use lyric_backdrop::StageBackdropMode;
+    use lyrics_page::LyricStyle;
+
+    let parse = |id: &str| audition_style(&["--preview-style".into(), id.into()]);
+    let rain = parse("nebbia");
+    assert_eq!(rain, LyricStyle::Nebbia);
+    assert_eq!(rain.paired_backdrop(), StageBackdropMode::NebbiaNight);
+    for style in LyricStyle::CURATED.into_iter().filter(|s| s.has_performance()) {
+        assert_eq!(parse(style.id()), style);
+    }
+    assert_eq!(parse("scroll"), LyricStyle::Monet);
+    assert_eq!(parse("unknown"), LyricStyle::Monet);
+    assert_eq!(audition_style(&[]), LyricStyle::Monet);
 }

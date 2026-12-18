@@ -687,7 +687,7 @@ impl AppState {
                 if s.searching {
                     "正在搜索…"
                 } else {
-                    "查找网易云版本"
+                    "查找在线版本"
                 },
                 Secondary,
                 |s, _, cx| s.search_lyric_versions(cx),
@@ -709,7 +709,7 @@ impl AppState {
                     .rounded(px(8.))
                     .p(px(6.))
                     .hover(move |d| d.bg(ink(p.accent, 18)))
-                    .child(heading(p, song.title.clone()).truncate())
+                    .child(heading(p, format!("{} · {}",crate::catalog::short(&song.provider),song.title)).truncate())
                     .child(hint(p, format!("{} · {}", song.artist, song.album)))
                     .on_click(
                         cx.listener(move |s, _, _, cx| s.preview_lyric_version(target.clone(), cx)),

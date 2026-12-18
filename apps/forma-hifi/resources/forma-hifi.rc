@@ -6,14 +6,15 @@
 103 RCDATA "ARPHICPL.TXT"
 
 // Full OFL notices for the unmodified lyric typefaces.
-104 RCDATA "fonts/ZCOOLXiaoWei-OFL.txt"
-105 RCDATA "fonts/MaShanZheng-OFL.txt"
+104 RCDATA "fonts/LXGWMarkerGothic-OFL.txt"
 106 RCDATA "fonts/ZCOOLQingKeHuangYou-OFL.txt"
-107 RCDATA "fonts/LXGWMarkerGothic-OFL.txt"
+108 RCDATA "fonts/CaveatBrush-OFL.txt"
+109 RCDATA "fonts/MarckScript-OFL.txt"
+110 RCDATA "fonts/GowunDodum-OFL.txt"
 
 1 VERSIONINFO
-FILEVERSION 0,5,0,0
-PRODUCTVERSION 0,5,0,0
+FILEVERSION 0,7,0,0
+PRODUCTVERSION 0,7,0,0
 FILETYPE 0x1L
 BEGIN
     BLOCK "StringFileInfo"
@@ -21,9 +22,9 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription", "forma"
-            VALUE "FileVersion", "0.5.0"
+            VALUE "FileVersion", "0.7.0"
             VALUE "ProductName", "forma"
-            VALUE "ProductVersion", "0.5.0"
+            VALUE "ProductVersion", "0.7.0"
         END
     END
     BLOCK "VarFileInfo"

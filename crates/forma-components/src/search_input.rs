@@ -62,6 +62,13 @@ impl SearchInput {
         &self.query
     }
 
+    /// Replace the visible query from the owning view, without firing an edit callback.
+    pub fn set_query(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.query = text.to_owned();
+        self.input.update(cx, |input, cx| input.set_value(text, cx));
+        cx.notify();
+    }
+
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.input.read(cx).focus_handle()
     }

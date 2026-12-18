@@ -259,7 +259,10 @@ impl DirectWriteState {
                             &components.factory,
                             data.as_ptr().cast(),
                             data.len() as _,
-                            None,
+                            // The bytes are static. Supply a COM lifetime token so
+                            // DirectWrite can reference them without copying the
+                            // entire font into its own private allocation.
+                            &components.factory,
                         )?;
                     components.builder.AddFontFile(&font_file)?;
                 },

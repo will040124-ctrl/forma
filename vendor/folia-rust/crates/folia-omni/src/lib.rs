@@ -1,6 +1,8 @@
 // Online music: one facade (`Omni`) over every platform provider; only providers talk to platform APIs.
 
 mod audio_cache;
+mod audio_lookup;
+use audio_lookup::cached_file;
 mod cache_location;
 pub use cache_location::{CacheSwitch, CachedCover};
 mod audio_ranges;
@@ -612,6 +614,27 @@ impl Omni {
         result
     }
 
+    /// Resolve with *only* the requested active extension. Keep the
+    /// short-lived URL in the worker, and never open a connection to it.
+    pub async fn probe_custom_source(
+        &self,
+        id: &str,
+        track: &Track,
+        preference: AudioQuality,
+    ) -> Result<AudioQuality, OmniError> {
+        let song = track.online.as_ref().ok_or(OmniError::Unavailable)?;
+        let info = self.provider(&song.provider)?.lx_music_info(track).ok_or(OmniError::Unavailable)?;
+        let (_, script) = self.sources.active(info.source).into_iter()
+            .find(|(key, _)| key == id).ok_or(OmniError::CustomSourceUnavailable)?;
+        let source = Self::custom_audio_source(id, &script, &info, preference)
+            .await.ok_or(OmniError::CustomSourceUnavailable)?;
+        let url = reqwest::Url::parse(&source.url).map_err(|_| OmniError::Unavailable)?;
+        if !matches!(url.scheme(), "https" | "http") || !url.has_host() {
+            return Err(OmniError::Unavailable);
+        }
+        Ok(source.level)
+    }
+
     fn allow_native_audio(&self) -> Result<(), OmniError> {
         if self.sources.custom_only() { Err(OmniError::CustomSourceUnavailable) } else { Ok(()) }
     }
@@ -765,6 +788,12 @@ impl Omni {
     pub async fn logout(&self, provider: &str) -> Result<(), OmniError> {
         self.audio_cache.invalidate();
         self.provider(provider)?.logout().await
+    }
+
+    /// Check whether startup has an account to restore, without constructing
+    /// the network clients. Blocking, like restore_session.
+    pub fn has_saved_session(service: &str, provider: &str) -> Result<bool, OmniError> {
+        Ok(session::load(service, provider)?.is_some())
     }
 
     /// Reads the kept session from the system keyring into the provider. Blocking: call it off the UI thread.
@@ -1006,11 +1035,4 @@ fn resolve_quality(levels: &[AudioQuality], preference: AudioQuality) -> AudioQu
         .find(|level| *level <= preference)
         .or_else(|| levels.first().copied())
         .unwrap_or(AudioQuality::Standard)
-}
-
-/// A finished download of `stem` in any format.
-fn cached_file(dir: &Path, stem: &str) -> Option<PathBuf> {
-    std::fs::read_dir(dir).ok()?.filter_map(Result::ok).map(|entry| entry.path()).find(|path| {
-        path.file_stem().is_some_and(|name| name == stem) && path.extension().is_some_and(|ext| ext != "part")
-    })
 }

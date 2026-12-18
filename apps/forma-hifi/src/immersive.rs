@@ -34,17 +34,19 @@ const STAGE_ART: f32 = 54.0;
 pub(crate) fn scene_sample(style: LyricStyle, monogram: bool, system: &gpui::TextSystem) -> Div {
     let (paper, ink, accent) = style.inks();
     let (first, second, family, weight) = match style {
-        LyricStyle::Roma => ("罗", "马", "SimSun", FontWeight::NORMAL),
-        LyricStyle::Monet => ("莫", "奈", "KaiTi", FontWeight::NORMAL),
+        LyricStyle::Roma => ("罗", "马", "Microsoft YaHei UI", FontWeight::NORMAL),
+        LyricStyle::Monet => ("莫", "奈", "Microsoft YaHei UI", FontWeight::NORMAL),
         LyricStyle::Album => ("取", "色", "Microsoft YaHei UI", FontWeight::NORMAL),
         LyricStyle::Mad => ("M", "AD", "Arial Black", FontWeight::BOLD),
-        LyricStyle::Coast => ("海", "风电车", "SimSun", FontWeight::NORMAL),
-        LyricStyle::Cut => ("切", "镜", "Noto Serif SC", FontWeight::SEMIBOLD),
-        LyricStyle::Scatter => ("星", "图", "STFangsong", FontWeight::NORMAL),
+        LyricStyle::Coast => ("海", "风电车", "Microsoft YaHei UI", FontWeight::NORMAL),
+        LyricStyle::Orbit => ("星", "轨纸页", "Microsoft YaHei UI", FontWeight::NORMAL),
+        LyricStyle::Journal => ("构", "筑手稿", "Microsoft YaHei UI", FontWeight::NORMAL),
+        LyricStyle::Cut => ("切", "镜", "Microsoft YaHei UI", FontWeight::SEMIBOLD),
+        LyricStyle::Scatter => ("星", "图", "Microsoft YaHei UI", FontWeight::NORMAL),
         LyricStyle::Inversion => ("反", "相", "Noto Sans SC", FontWeight::BOLD),
-        LyricStyle::Mirror => ("水", "镜", "STXingkai", FontWeight::NORMAL),
+        LyricStyle::Mirror => ("水", "镜", "Microsoft YaHei UI", FontWeight::NORMAL),
         LyricStyle::Strings => ("琴", "弦", "YouYuan", FontWeight::NORMAL),
-        LyricStyle::Nebbia => ("雾", "笺", "KaiTi", FontWeight::NORMAL),
+        LyricStyle::Nebbia => ("雾", "笺", "Microsoft YaHei UI", FontWeight::NORMAL),
         _ => ("滚", "动", "Microsoft YaHei UI", FontWeight::MEDIUM),
     };
     let family = if style.has_performance() && style != LyricStyle::Mad {
@@ -527,7 +529,6 @@ impl AppState {
     }
 
     fn stage_cover(&self, pixels: f32) -> Div {
-        let palette = self.palette();
         let art = self.displayed_art_light();
         if pixels >= 100.0 {
             let breath = self.play_breath.value().clamp(0.0, 1.0);
@@ -543,9 +544,9 @@ impl AppState {
                 )
                 .blur_radius(px(6.0 + 18.0 * breath)),
             ];
-            self.moving_artwork(pixels, scaled_px, gpui::rgba(palette.elevation().well_bg).into(), glow)
+            self.moving_artwork(pixels, scaled_px, glow)
         } else {
-            self.moving_artwork(pixels, pixels, gpui::rgba(palette.elevation().well_bg).into(), vec![])
+            self.moving_artwork(pixels, pixels, vec![])
                 .overflow_hidden()
         }
     }
@@ -591,7 +592,7 @@ impl AppState {
             }));
         let can_download = self.has_online_item();
         let liked = if let Some(id) = self.now_online.as_ref().and_then(|now| now.id.as_ref()) {
-            Some(self.liked_online_ids.contains(id))
+            Some(self.saved_song(self.now_online.as_ref().and_then(|song|song.provider.as_deref()),id))
         } else {
             self.selected.map(|idx| self.is_local_track_favorite(idx))
         };
@@ -1586,7 +1587,8 @@ impl AppState {
                 .aria_label("歌词样式")
                 .flex().flex_col().gap(px(4.)).pb(px(7.))
                 .border_b_1().border_color(gpui::rgba(elevation.hairline));
-            for styles in curated.chunks(4) {
+            let columns = if curated.len() == 9 { 3 } else { 4 };
+            for styles in curated.chunks(columns) {
                 let mut row = div().w_full().flex().gap(px(4.));
                 for &style in styles {
                     let selected = style == self.lyric_style;
@@ -1737,7 +1739,7 @@ impl AppState {
         if self.lyric_style.is_kinetic() {
             let style = self.lyric_style;
             let font = self.lyric_fonts.get(style);
-            let faces = crate::lyrics_page::LyricFont::ALL.map(|choice| {
+            let faces = crate::lyrics_page::LyricFont::PICKS.map(|choice| {
                 Chip::new(
                     choice.label(),
                     choice == font,

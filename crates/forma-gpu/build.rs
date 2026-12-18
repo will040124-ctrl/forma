@@ -24,6 +24,9 @@ fn compile_shaders() {
         ("FLUTED_CS", "fluted_glass.hlsl", "main"),
         ("CINEMA_CS", "cinema_bokeh.hlsl", "main"),
         ("CHROME_CS", "liquid_chrome.hlsl", "main"),
+        ("FILM_CS", "rain_stage.hlsl", "film_cs"),
+        ("RAIN_VS", "rain_stage.hlsl", "rain_vs"),
+        ("RAIN_PS", "rain_stage.hlsl", "rain_ps"),
         ("NEBBIA_CS", "nebbia_glass.hlsl", "main"),
         ("OIL_VS", "oil_stage.hlsl", "oil_vs"),
         ("OIL_PS", "oil_stage.hlsl", "oil_ps"),
@@ -35,15 +38,50 @@ fn compile_shaders() {
         #[cfg(feature = "mad-studies")]
         ("STUDIES_PS", "reels/studies.hlsl", "stage_ps"),
         ("COAST_PS", "reels/coast.hlsl", "stage_ps"),
+        #[cfg(feature = "cinema-preview")]
+        ("ORBIT_PS", "reels/constellation.hlsl", "stage_ps"),
+        #[cfg(feature = "cinema-preview")]
+        ("JOURNAL_PS", "reels/journal.hlsl", "stage_ps"),
+        // Keep procedural variants for missing art or a failed texture upload.
+        #[cfg(feature = "cinema-preview")]
+        ("COAST_CINEMA_PS", "reels/coast.hlsl", "stage_ps"),
+        #[cfg(feature = "cinema-preview")]
+        ("PORTICO_CINEMA_PS", "reels/portico.hlsl", "stage_ps"),
     ];
 
     for (_, file, _) in shaders {
         println!("cargo:rerun-if-changed={}", src_dir.join(file).display());
     }
-
     let fxc = find_fxc();
     let rs_path = out_dir.join("shaders_bytes.rs");
     let mut rs = fs::File::create(&rs_path).expect("create shaders_bytes.rs");
+
+    #[cfg(feature = "cinema-preview")]
+    {
+        let art_dir = manifest_dir.join("art");
+        println!("cargo:rerun-if-changed={}", art_dir.display());
+        for (film, files) in [
+            ("coast", &["coast-0.png", "coast-1.png", "coast-2.png"][..]),
+            ("roma", &["roma-0.png", "roma-1.png", "roma-2.png"][..]),
+        ] {
+            let name = format!("{}_PLATES", film.to_ascii_uppercase());
+            write!(rs, "pub const {name}: Option<&[&[u8]]> = ").unwrap();
+            if files.iter().all(|f| art_dir.join(f).is_file()) {
+                writeln!(rs, "Some(&[").unwrap();
+                for file in files {
+                    writeln!(
+                        rs,
+                        "include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/art/{file}\")),"
+                    )
+                    .unwrap();
+                }
+                writeln!(rs, "]);").unwrap();
+            } else {
+                println!("cargo:warning=Incomplete {film} plates, using procedural scene");
+                writeln!(rs, "None;").unwrap();
+            }
+        }
+    }
 
     for (const_name, file, entry) in shaders {
         let mut hlsl_path = src_dir.join(file);
@@ -53,7 +91,12 @@ fn compile_shaders() {
             let shared = fs::read_to_string(src_dir.join("reels/stage.hlsl")).unwrap();
             let film = fs::read_to_string(&hlsl_path).unwrap();
             hlsl_path = out_dir.join(format!("{const_name}.hlsl"));
-            fs::write(&hlsl_path, format!("{shared}\n{film}")).unwrap();
+            let prefix = if const_name.ends_with("_CINEMA_PS") {
+                "#define FORMA_CINEMA 1\n"
+            } else {
+                ""
+            };
+            fs::write(&hlsl_path, format!("{prefix}{shared}\n{film}")).unwrap();
         }
         let cso_name = format!("{}.cso", const_name.to_ascii_lowercase());
         let cso_path = out_dir.join(&cso_name);

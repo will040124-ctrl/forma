@@ -132,6 +132,10 @@ pub(crate) fn render_mode(
             });
         }
         state.reset_visual_clock();
+        // The transition uses the still captured above. The compact window
+        // no longer samples the full-size backdrop or its glass feed.
+        state.stage_backdrop.clear(win);
+        state.wallpaper_backdrop.clear(win);
         state.engine.set_meters_active(false);
         window_chrome::compact_chrome(win, true);
         window_chrome::set_desktop_blur(win, false);

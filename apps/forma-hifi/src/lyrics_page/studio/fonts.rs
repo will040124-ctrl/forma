@@ -8,37 +8,46 @@ pub(crate) enum LyricFont {
     #[default]
     Auto,
     Sans,
-    Song,
-    Kai,
-    Running,
+    Light,
+    Round,
+    Marker,
+    Display,
 }
 
 impl LyricFont {
-    pub(crate) const ALL: [Self; 5] =
-        [Self::Auto, Self::Sans, Self::Song, Self::Kai, Self::Running];
+    pub(crate) const PICKS: [Self; 6] = [
+        Self::Auto,
+        Self::Marker,
+        Self::Display,
+        Self::Light,
+        Self::Round,
+        Self::Sans,
+    ];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Auto => "随主题",
             Self::Sans => "黑体",
-            Self::Song => "宋体",
-            Self::Kai => "楷体",
-            Self::Running => "行楷",
+            Self::Light => "细黑",
+            Self::Round => "圆体",
+            Self::Marker => "漫黑",
+            Self::Display => "黄油体",
         }
     }
-
     fn id(self) -> &'static str {
         match self {
             Self::Auto => "auto",
             Self::Sans => "sans",
-            Self::Song => "song",
-            Self::Kai => "kai",
-            Self::Running => "running",
+            Self::Light => "light",
+            Self::Round => "round",
+            Self::Marker => "marker",
+            Self::Display => "display",
         }
     }
-
     pub(crate) fn from_id(name: &str) -> Self {
-        Self::ALL
+        // Earlier presets using calligraphy and serif faces follow the
+        // theme from now on. Keep the remaining per-scene settings intact.
+        Self::PICKS
             .into_iter()
             .find(|v| v.id() == name)
             .unwrap_or_default()
@@ -76,32 +85,45 @@ impl StageFonts {
     }
 }
 
-const INSCRIPTION: &[&str] = &["ZCOOL XiaoWei", "站酷小薇体", "站酷小薇体 常规"];
-const BRUSH: &[&str] = &["Ma Shan Zheng"];
+const GOWUN: &[&str] = &["Gowun Dodum"];
+const MARCK: &[&str] = &["Marck Script"];
+const CAVEAT: &[&str] = &["Caveat Brush"];
 const MARKER: &[&str] = &["LXGW Marker Gothic", "霞鹜漫黑", "霞鶩漫黑"];
 const SLEEVE: &[&str] = &["ZCOOL QingKe HuangYou", "站酷庆科黄油体"];
 
-fn families(system: &gpui::TextSystem) -> &'static [String] {
-    static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
-    FAMILIES.get_or_init(|| {
-        let fonts: [&'static [u8]; 4] = [
-            include_bytes!("../../../resources/fonts/ZCOOLXiaoWei-Regular.ttf"),
-            include_bytes!("../../../resources/fonts/MaShanZheng-Regular.ttf"),
-            include_bytes!("../../../resources/fonts/ZCOOLQingKeHuangYou-Regular.ttf"),
-            include_bytes!("../../../resources/fonts/LXGWMarkerGothic-Regular.ttf"),
-        ];
-        if let Err(error) =
-            system.add_fonts(fonts.into_iter().map(std::borrow::Cow::Borrowed).collect())
-        {
-            eprintln!("Could not load lyric fonts: {error}");
-        }
-        system.all_font_names()
-    })
+pub(super) const BUNDLED: [&'static [u8]; 5] = [
+    include_bytes!("../../../resources/fonts/GowunDodum-Regular.ttf"),
+    include_bytes!("../../../resources/fonts/MarckScript-Regular.ttf"),
+    include_bytes!("../../../resources/fonts/CaveatBrush-Regular.ttf"),
+    include_bytes!("../../../resources/fonts/ZCOOLQingKeHuangYou-Regular.ttf"),
+    include_bytes!("../../../resources/fonts/LXGWMarkerGothic-Regular.ttf"),
+];
+
+const BUNDLED_NAMES: [&[&str]; BUNDLED.len()] = [GOWUN, MARCK, CAVEAT, SLEEVE, MARKER];
+
+// DirectWrite may expose only the localized alias. Resolve it once after
+// registering this face, leaving unrelated scripts out of the working set.
+fn resolve_family(
+    system: &gpui::TextSystem,
+    candidates: &'static [&'static str],
+) -> Option<&'static str> {
+    static SYSTEM: OnceLock<Vec<String>> = OnceLock::new();
+    static REGISTERED: [OnceLock<Option<&'static str>>; BUNDLED.len()] =
+        [const { OnceLock::new() }; BUNDLED.len()];
+    if let Some(index) = BUNDLED_NAMES.iter().position(|names| *names == candidates) {
+        return *REGISTERED[index].get_or_init(|| {
+            if let Err(error) = system.add_fonts(vec![std::borrow::Cow::Borrowed(BUNDLED[index])]) {
+                eprintln!("Could not load lyric font: {error}");
+            }
+            installed_family(&system.all_font_names(), candidates)
+        });
+    }
+    installed_family(SYSTEM.get_or_init(|| system.all_font_names()), candidates)
 }
 
 pub(crate) fn display_family(system: &gpui::TextSystem, style: LyricStyle) -> Option<&'static str> {
     let (candidates, _) = east_asian_face(style, LyricFont::Auto, true);
-    installed_family(families(system), candidates)
+    resolve_family(system, candidates)
 }
 
 const SANS: &[&str] = &[
@@ -116,47 +138,6 @@ const SANS: &[&str] = &[
     "苹方-简",
     "Noto Sans CJK SC",
 ];
-const SONG: &[&str] = &[
-    "Noto Serif SC",
-    "思源宋体",
-    "Source Han Serif SC",
-    "STZhongsong",
-    "华文中宋",
-    "Songti SC",
-    "宋体-简",
-    "SimSun",
-    "宋体",
-    "Noto Serif CJK SC",
-];
-const KAI: &[&str] = &[
-    "KaiTi",
-    "楷体",
-    "STKaiti",
-    "华文楷体",
-    "Kaiti SC",
-    "楷体-简",
-    "AR PL UKai CN",
-];
-const RUNNING: &[&str] = &[
-    "STXingkai",
-    "华文行楷",
-    "Xingkai SC",
-    "行楷-简",
-    "STKaiti",
-    "华文楷体",
-    "KaiTi",
-    "楷体",
-    "Kaiti SC",
-];
-const JP_SERIF: &[&str] = &[
-    "Yu Mincho",
-    "游明朝",
-    "Hiragino Mincho ProN",
-    "Noto Serif JP",
-    "Noto Serif CJK JP",
-    "MS Mincho",
-    "ＭＳ 明朝",
-];
 const JP_SANS: &[&str] = &[
     "Yu Gothic",
     "游ゴシック",
@@ -165,19 +146,6 @@ const JP_SANS: &[&str] = &[
     "Noto Sans CJK JP",
     "Meiryo",
     "メイリオ",
-];
-// The thin strokes in these faces carry the constellation lines through
-// the text. Use the regular cut: a synthesized light is fragile at card size.
-const FANGSONG: &[&str] = &[
-    "STFangsong",
-    "华文仿宋",
-    "FangSong",
-    "仿宋",
-    "FangSong_GB2312",
-    "STSong",
-    "华文宋体",
-    "Songti SC",
-    "宋体-简",
 ];
 const GOTHIC: &[&str] = &[
     "DengXian",
@@ -214,29 +182,86 @@ fn east_asian_face(
 ) -> (&'static [&'static str], FontWeight) {
     match choice {
         LyricFont::Auto => match style {
-            // The cut already enlarges the main phrase. Keep the counters
-            // open and the smaller supporting type quieter than the headline.
-            LyricStyle::Cut if hero => (SONG, FontWeight::SEMIBOLD),
-            LyricStyle::Cut => (GOTHIC, FontWeight::NORMAL),
-            LyricStyle::Roma => (INSCRIPTION, FontWeight::NORMAL),
-            LyricStyle::Monet => (BRUSH, FontWeight::NORMAL),
-            LyricStyle::Album => (SLEEVE, FontWeight::NORMAL),
+            LyricStyle::Cut if !hero => (GOTHIC, FontWeight::NORMAL),
+            LyricStyle::Roma | LyricStyle::Cut | LyricStyle::Album => (SLEEVE, FontWeight::NORMAL),
             LyricStyle::Mad => (SANS, FontWeight::BLACK),
-            LyricStyle::Coast => (MARKER, FontWeight::NORMAL),
-            LyricStyle::Scatter => (FANGSONG, FontWeight::NORMAL),
+            LyricStyle::Coast
+            | LyricStyle::Orbit
+            | LyricStyle::Journal
+            | LyricStyle::Scatter
+            | LyricStyle::Monet
+            | LyricStyle::Mirror => (MARKER, FontWeight::NORMAL),
             LyricStyle::Inversion if hero => (SANS, FontWeight::BOLD),
             LyricStyle::Inversion => (SANS, FontWeight::MEDIUM),
-            LyricStyle::Mirror => (RUNNING, FontWeight::NORMAL),
             LyricStyle::Strings => (ROUND, FontWeight::NORMAL),
             _ => (SANS, FontWeight::NORMAL),
         },
         LyricFont::Sans if hero => (SANS, FontWeight::BOLD),
         LyricFont::Sans => (SANS, FontWeight::MEDIUM),
-        LyricFont::Song if hero => (SONG, FontWeight::BOLD),
-        LyricFont::Song => (SONG, FontWeight::NORMAL),
-        LyricFont::Kai => (KAI, FontWeight::NORMAL),
-        LyricFont::Running => (RUNNING, FontWeight::NORMAL),
+        LyricFont::Light => (GOTHIC, FontWeight::LIGHT),
+        LyricFont::Round => (ROUND, FontWeight::NORMAL),
+        LyricFont::Marker => (MARKER, FontWeight::NORMAL),
+        LyricFont::Display => (SLEEVE, FontWeight::NORMAL),
     }
+}
+
+// Inspect the complete lyric once. A line break must not change the
+// language of either half. Keep script detection identical during fitting.
+pub(super) fn probe(text: &str) -> gpui::SharedString {
+    text.chars()
+        .filter(|c| c.is_alphabetic())
+        .take(192)
+        .collect::<String>()
+        .into()
+}
+
+pub(super) fn hangul(c: char) -> bool {
+    matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{a960}'..='\u{a97f}' | '\u{ac00}'..='\u{d7ff}')
+}
+
+// Pick a family for the entire phrase before splitting it into words.
+// Poster type has no kana. The multilingual gothic has the same weight
+// across kana, traditional Chinese, Cyrillic and mixed-script phrases.
+fn phrase_family(
+    text: &str,
+    style: LyricStyle,
+    cjk: &'static [&'static str],
+) -> &'static [&'static str] {
+    if text.chars().any(hangul) {
+        return GOWUN;
+    }
+    if text.chars().any(|c| matches!(c,'ぁ'..='ヿ'|'ｦ'..='ﾟ')) {
+        return MARKER;
+    }
+    if text.chars().any(super::timing::cjk) {
+        return cjk;
+    }
+    if style == LyricStyle::Journal {
+        return MARKER;
+    }
+    if text.chars().any(|c| matches!(c, '\u{0400}'..='\u{052f}')) {
+        return MARCK;
+    }
+    if text
+        .chars()
+        .all(|c| !c.is_alphabetic() || matches!(c, 'A'..='Z' | 'a'..='z' | 'À'..='ɏ' | 'Ḁ'..='ỿ'))
+    {
+        return if style == LyricStyle::Roma {
+            MARCK
+        } else {
+            CAVEAT
+        };
+    }
+    MARKER
+}
+
+pub(crate) fn specimen(
+    window: &Window,
+    style: LyricStyle,
+    choice: LyricFont,
+    line: &str,
+) -> gpui::Font {
+    typeface(window, style, choice, true, &probe(line), line.is_ascii()).font()
 }
 
 pub(super) fn typeface(
@@ -247,88 +272,64 @@ pub(super) fn typeface(
     probe: &gpui::SharedString,
     latin: bool,
 ) -> TextStyle {
-    let families = families(window.text_system());
     let mut face = window.text_style();
-    let japanese = probe.chars().any(|c| matches!(c, 'ぁ'..='ヿ'));
-    let (cjk, mut weight) = east_asian_face(style, choice, hero);
-    let mut preferred = cjk;
-    let serif = cjk == SONG || cjk == FANGSONG || cjk == INSCRIPTION;
-    let jp = if serif { JP_SERIF } else { JP_SANS };
-    if latin && choice == LyricFont::Auto {
-        preferred = match style {
-            LyricStyle::Coast => MARKER,
-            LyricStyle::Roma => &[
-                "Trajan Pro",
-                "Palatino Linotype",
-                "Georgia",
-                "Times New Roman",
-            ],
-            LyricStyle::Album => SLEEVE,
-            LyricStyle::Mad => &["Arial Black", "Impact", "Segoe UI Black", "Segoe UI"],
-            LyricStyle::Monet | LyricStyle::Mirror => {
-                face.font_style = gpui::FontStyle::Italic;
-                &[
-                    "Garamond",
-                    "Palatino Linotype",
-                    "Georgia",
-                    "Times New Roman",
-                ]
-            }
-            LyricStyle::Scatter => &[
-                "Garamond",
-                "Baskerville Old Face",
-                "Palatino Linotype",
-                "Times New Roman",
-            ],
-            LyricStyle::Strings => &["Century Gothic", "Avenir Next", "Segoe UI"],
-            LyricStyle::Cut if hero => {
-                weight = FontWeight::NORMAL;
-                &[
-                    "Bodoni MT",
-                    "Bodoni 72",
-                    "Didot",
-                    "Baskerville Old Face",
-                    "Times New Roman",
-                ]
-            }
-            _ => &["DIN Next LT Pro", "Bahnschrift", "Helvetica Neue", "Arial"],
-        };
-    } else if japanese && cjk == BRUSH {
-        preferred = KAI;
-    } else if japanese && cjk == SLEEVE {
-        preferred = JP_SANS;
-        weight = FontWeight::BOLD;
-    } else if japanese && cjk == ROUND {
-        preferred = JP_ROUND;
-    } else if japanese && (serif || cjk == SANS || cjk == GOTHIC) {
-        // Many simplified-Chinese display fonts omit kana. Use one Japanese
-        // family for the entire sentence instead of changing weight mid-word.
-        preferred = jp;
-    } else if japanese && cjk == RUNNING {
-        preferred = KAI;
-    }
-    // GPUI returns localized family names on Windows. Use an installed family
-    // even when the system language differs from the language of the lyrics.
-    let mut stack = Vec::new();
-    let companion = if cjk == RUNNING || cjk == KAI || cjk == BRUSH {
-        KAI
-    } else if serif {
-        SONG
-    } else {
-        SANS
-    };
-    for candidates in [preferred, cjk, companion, jp, SANS] {
-        if let Some(name) = installed_family(families, candidates)
-            && !stack.contains(&name)
-        {
-            stack.push(name);
+    let (cjk, weight) = east_asian_face(style, choice, hero);
+    let japanese = probe.chars().any(|c| matches!(c,'ぁ'..='ヿ'|'ｦ'..='ﾟ'));
+    let preferred = if choice == LyricFont::Auto
+        && matches!(
+            style,
+            LyricStyle::Roma
+                | LyricStyle::Coast
+                | LyricStyle::Orbit
+                | LyricStyle::Journal
+                | LyricStyle::Monet
+                | LyricStyle::Scatter
+        ) {
+        phrase_family(probe, style, cjk)
+    } else if probe.chars().any(hangul) {
+        GOWUN
+    } else if japanese {
+        if cjk == ROUND {
+            JP_ROUND
+        } else if cjk == MARKER || cjk == SLEEVE {
+            MARKER
+        } else {
+            JP_SANS
         }
-    }
+    } else if latin && choice == LyricFont::Auto {
+        match style {
+            LyricStyle::Album | LyricStyle::Cut => SLEEVE,
+            LyricStyle::Mad => &["Arial Black", "Impact", "Segoe UI Black", "Segoe UI"],
+            LyricStyle::Mirror => MARCK,
+            LyricStyle::Strings => &["Century Gothic", "Avenir Next", "Segoe UI"],
+            _ => &["DIN Next LT Pro", "Bahnschrift", "Helvetica Neue", "Arial"],
+        }
+    } else {
+        cjk
+    };
     face.font_weight = weight;
-    // Probe the entire East Asian run once per family and shot. A subset font
-    // can be installed, yet contain only a few characters from a sentence.
-    // Keep the first face that shapes the run without switching families.
-    if !latin && !probe.is_empty() && stack.len() > 1 {
+    let mut stack = Vec::new();
+    let mut covered = latin || probe.is_empty();
+    let letters = (!covered).then(|| self::probe(probe));
+    for candidates in [preferred, cjk, MARKER, JP_SANS, SANS, GOWUN] {
+        // Once a run is covered, keep the system fallback stack for symbols,
+        // but do not load a whole extra CJK font for a hypothetical fallback.
+        if covered && !stack.is_empty() && BUNDLED_NAMES.contains(&candidates) {
+            continue;
+        }
+        let Some(name) = resolve_family(window.text_system(), candidates) else {
+            continue;
+        };
+        if stack.contains(&name) {
+            continue;
+        }
+        stack.push(name);
+        if covered {
+            continue;
+        }
+        let Some(probe) = &letters else {
+            continue;
+        };
         let covers = |name: &str| {
             let mut font = face.clone();
             font.font_family = name.to_owned().into();
@@ -348,8 +349,9 @@ pub(super) fn typeface(
                     .all(|r| r.font_id == first.font_id && r.glyphs.iter().all(|g| g.id.0 != 0))
             })
         };
-        if let Some(index) = stack.iter().position(|s| covers(s)) {
-            stack[..=index].rotate_right(1);
+        if covers(name) {
+            stack.rotate_right(1);
+            covered = true;
         }
     }
     if let Some((primary, rest)) = stack.split_first() {
@@ -358,25 +360,6 @@ pub(super) fn typeface(
             .then(|| FontFallbacks::from_fonts(rest.iter().map(|s| s.to_string()).collect()));
     }
     face
-}
-
-// These XiaoWei glyphs have reversed counters. DirectWrite fills their
-// entire enclosure even though shaping reports a valid glyph id. Only switch
-// the affected unit, and use the same face for measurement and rasterisation.
-pub(super) fn unit_face<'a>(
-    window: &Window,
-    face: &'a TextStyle,
-    part: &str,
-) -> std::borrow::Cow<'a, TextStyle> {
-    if part.contains(['圃', '圊', '圄', '回', '徊', '崮', '蛔', '痼'])
-        && INSCRIPTION.contains(&face.font_family.as_ref())
-        && let Some(song) = installed_family(families(window.text_system()), SONG)
-    {
-        let mut alternate = face.clone();
-        alternate.font_family = song.into();
-        return std::borrow::Cow::Owned(alternate);
-    }
-    std::borrow::Cow::Borrowed(face)
 }
 
 #[cfg(test)]
@@ -388,12 +371,11 @@ mod tests {
         for style in LyricStyle::CURATED.into_iter().filter(|s| s.is_kinetic()) {
             let at = |hero| east_asian_face(style, LyricFont::Auto, hero);
             assert_eq!(at(true), at(false));
-            for choice in [
-                LyricFont::Sans,
-                LyricFont::Song,
-                LyricFont::Kai,
-                LyricFont::Running,
-            ] {
+            assert!([MARKER, SLEEVE, SANS, GOTHIC, ROUND].contains(&at(true).0));
+            for choice in LyricFont::PICKS
+                .into_iter()
+                .filter(|c| *c != LyricFont::Auto)
+            {
                 for hero in [false, true] {
                     assert_eq!(
                         east_asian_face(style, choice, hero),
@@ -403,59 +385,86 @@ mod tests {
             }
         }
     }
-
     #[test]
-    fn coast_and_mad_keep_independent_typefaces() {
+    fn display_faces_follow_the_whole_phrase() {
+        for (line, coast, roma) in [
+            ("回到海边", MARKER, SLEEVE),
+            ("君と海へ", MARKER, MARKER),
+            ("그대와 함께", GOWUN, GOWUN),
+            ("海边 stay", MARKER, SLEEVE),
+            ("déjà vu", CAVEAT, MARCK),
+            ("Свет", MARCK, MARCK),
+        ] {
+            assert_eq!(
+                phrase_family(&probe(line), LyricStyle::Coast, MARKER),
+                coast
+            );
+            assert_eq!(phrase_family(&probe(line), LyricStyle::Roma, SLEEVE), roma)
+        }
+        assert_eq!(phrase_family("Line", LyricStyle::Journal, MARKER), MARKER)
+    }
+    #[test]
+    fn film_fonts_are_selectable_and_portable() {
+        for (style, face) in [
+            (LyricStyle::Coast, LyricFont::Marker),
+            (LyricStyle::Roma, LyricFont::Display),
+        ] {
+            assert_eq!(
+                east_asian_face(style, LyricFont::Auto, true),
+                east_asian_face(style, face, true)
+            );
+        }
+        for face in LyricFont::PICKS {
+            assert_eq!(LyricFont::from_id(face.id()), face)
+        }
+    }
+    #[test]
+    fn old_calligraphy_overrides_return_to_auto_without_resetting_other_themes() {
         let mut fonts = StageFonts::default();
-        fonts.read_setting("lyric_font.coast", "kai");
-        fonts.read_setting("lyric_font.mad", "song");
-        assert_eq!(fonts.get(LyricStyle::Coast), LyricFont::Kai);
-        assert_eq!(fonts.get(LyricStyle::Mad), LyricFont::Song);
+        fonts.read_setting("lyric_font.mad", "sans");
+        for old in ["kai", "song", "wenkai", "running", "brush"] {
+            fonts.read_setting("lyric_font.coast", "display");
+            fonts.read_setting("lyric_font.coast", old);
+            assert_eq!(fonts.get(LyricStyle::Coast), LyricFont::Auto);
+            assert_eq!(fonts.get(LyricStyle::Mad), LyricFont::Sans);
+        }
         let mut encoded = String::new();
         fonts.write_settings(&mut encoded);
-        assert!(encoded.contains("lyric_font.coast=kai"));
+        assert_eq!(encoded, "lyric_font.mad=sans\n");
     }
-
     #[test]
     fn font_overrides_are_per_scene_and_round_trip_without_touching_ink() {
         let mut fonts = StageFonts::default();
-        fonts.set(LyricStyle::Roma, LyricFont::Song);
-        fonts.set(LyricStyle::Nebbia, LyricFont::Song);
-        fonts.set(LyricStyle::Album, LyricFont::Kai);
+        fonts.set(LyricStyle::Roma, LyricFont::Light);
+        fonts.set(LyricStyle::Nebbia, LyricFont::Round);
+        fonts.set(LyricStyle::Album, LyricFont::Marker);
         assert_eq!(fonts.get(LyricStyle::Monet), LyricFont::Auto);
         let mut encoded = String::new();
         fonts.write_settings(&mut encoded);
         assert_eq!(
             encoded,
-            "lyric_font.album-color=kai\nlyric_font.roma=song\n"
+            "lyric_font.album-color=marker\nlyric_font.roma=light\n"
         );
         let mut new = StageFonts::default();
         for line in encoded.lines() {
             let (k, v) = line.split_once('=').unwrap();
             new.read_setting(k, v);
         }
-        new.read_setting("lyric_font.other", "song");
-        new.read_setting("lyric_font.mirror", "song");
+        new.read_setting("lyric_font.other", "sans");
         assert_eq!(new.get(LyricStyle::Monet), LyricFont::Auto);
-        assert_eq!(new.get(LyricStyle::Album), LyricFont::Kai);
-        assert_eq!(new.get(LyricStyle::Roma), LyricFont::Song);
+        assert_eq!(new.get(LyricStyle::Album), LyricFont::Marker);
+        assert_eq!(new.get(LyricStyle::Roma), LyricFont::Light);
         new.set(LyricStyle::Album, LyricFont::Auto);
         assert_eq!(new.get(LyricStyle::Album), LyricFont::Auto);
         assert_eq!(LyricFont::from_id("unsupported"), LyricFont::Auto);
     }
-
     #[test]
     fn localized_and_missing_families_follow_the_designed_order() {
-        let mut local = vec!["华文行楷".into(), "楷体".into(), "宋体".into()];
+        let mut local = vec!["霞鹜漫黑".into(), "等线".into(), "站酷庆科黄油体".into()];
         local.sort();
-        assert_eq!(installed_family(&local, RUNNING), Some("华文行楷"));
-        assert_eq!(installed_family(&local, SONG), Some("宋体"));
+        assert_eq!(installed_family(&local, MARKER), Some("霞鹜漫黑"));
+        assert_eq!(installed_family(&local, SLEEVE), Some("站酷庆科黄油体"));
         assert_eq!(installed_family(&local, SANS), None);
-        assert_eq!(installed_family(&["KaiTi".into()], RUNNING), Some("KaiTi"));
-        assert_eq!(
-            installed_family(&["华文仿宋".into()], FANGSONG),
-            Some("华文仿宋")
-        );
-        assert_eq!(installed_family(&["等线".into()], GOTHIC), Some("等线"));
+        assert_eq!(installed_family(&local, GOTHIC), Some("等线"));
     }
 }

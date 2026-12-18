@@ -185,6 +185,9 @@ fn reasons(s: &Snapshot) -> Vec<(&'static str, String)> {
             ),
         ));
     }
+    if let Some(db) = s.comparison_gain_db {
+        out.push(("版本试听", format!("响度匹配使用 {db:+.1} dB 数字增益，暂时代替常规响度均衡。")));
+    }
     if s.dsp_active {
         out.push(("DSP", format!("{} 正在调整音频采样值。", s.dsp_summary)));
     }
@@ -251,7 +254,11 @@ impl AppState {
             } else {
                 ""
             };
-            format!("{mode} · 音量 {:.0}%{suffix}", 100. * s.volume)
+            if let Some(db) = s.comparison_gain_db {
+                format!("版本试听 · 数字增益 {db:+.1} dB · {mode} · 音量 {:.0}%{suffix}", 100. * s.volume)
+            } else {
+                format!("{mode} · 音量 {:.0}%{suffix}", 100. * s.volume)
+            }
         };
         let sink = if !live {
             "等待打开设备".into()

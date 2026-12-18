@@ -174,7 +174,7 @@ impl AudioCache {
             .map_or_else(|| Arc::new(tokio::sync::Mutex::new(Entry::default())), |(_, entry)| entry);
         entries.push_back((key.to_owned(), entry.clone()));
         // Do not evict a download/resolution another caller is using.
-        if entries.len() > MAX_ENTRIES
+        while entries.len() > MAX_ENTRIES
             && let Some(index) = entries.iter().position(|(_, entry)| {
                 Arc::strong_count(entry) == 1
                     && entry.try_lock().is_ok_and(|entry| {
@@ -360,7 +360,7 @@ impl Omni {
             return Err(OmniError::Unavailable);
         }
         let dir = self.cache.path().join("audio");
-        if let Some(path) = cached_file(&dir, &key).or_else(|| cached_file(&dir, &stem)) {
+        if let Some(path) = crate::audio_lookup::cached_or_legacy(&dir, &key, Some(&stem)) {
             return Ok((path.into(), None));
         }
         if let Some(file) = provider.audio_file(song, level) {
@@ -405,6 +405,10 @@ impl Omni {
                 }) {
                 entry.input = None;
             }
+            // A completed preview can be removed by disk cleanup before its URL expires.
+            if entry.input.as_ref().is_some_and(|t| t.input.download.is_none() && !t.input.path.is_file()) {
+                entry.input = None;
+            }
             let Some(transfer) = entry.input.clone() else { break; };
             let lease = transfer.acquire(load);
             // Let a cancelled writer close and remove its partial file before opening another.
@@ -435,7 +439,7 @@ impl Omni {
         if load == Load::Prefetch {
             return Ok((PathBuf::new().into(), None));
         }
-        let (transfer, lease) = match self.download(key, source, started, load).await {
+        let (transfer, lease) = match self.download(key, source, started, load, &shared).await {
             Ok(loaded) => loaded,
             Err(err) => {
                 entry.source = None;
@@ -457,7 +461,14 @@ impl Omni {
         result.map(|input| (input, lease))
     }
 
-    async fn download(&self, key: &str, source: &AudioSource, started: Instant, load: Load) -> Result<(AudioTransfer, Option<PlaybackDownload>), OmniError> {
+    async fn download(
+        &self,
+        key: &str,
+        source: &AudioSource,
+        started: Instant,
+        load: Load,
+        shared: &SharedEntry,
+    ) -> Result<(AudioTransfer, Option<PlaybackDownload>), OmniError> {
         validate_extension(&source.extension)?;
         let name = if source.preview { format!("{key}-preview") } else { key.to_owned() };
         let mut access = self.cache.writer()?;
@@ -507,12 +518,14 @@ impl Omni {
         };
         let lease = transfer.acquire(load);
         let demand = transfer.demand.clone();
+        let owner = Arc::downgrade(shared);
+        let preview = source.preview;
         let key = key.to_owned();
         tokio::spawn(async move {
             let result = tokio::select! {
                 biased;
                 _ = access.changed.changed() => Err(OmniError::CacheMoving),
-                () = wait_until_unused(demand) => Err(OmniError::AudioCancelled),
+                () = wait_until_unused(demand.clone()) => Err(OmniError::AudioCancelled),
                 result = write_download(response, writer, &download, &key, &path, started, deadline, resource.as_ref(), &progress) => result,
             };
             if let Some(ranges) = ranges {
@@ -536,9 +549,28 @@ impl Omni {
                     tracing::warn!(error = &err as &dyn std::error::Error, "cannot remove incomplete audio");
                 }
             }
+            let complete = result.is_ok();
             download.finish(result.map_err(|error| folia_store::error_chain(&error)));
             progress.send_replace(());
             drop(access);
+            drop(download);
+            // The decoder owns its own reader. Keep no open file for a finished
+            // transfer in the URL cache. A retry may already have replaced us.
+            if let Some(shared) = owner.upgrade() {
+                let mut entry = shared.lock().await;
+                if let Some(current) = &mut entry.input
+                    && current.demand.same_channel(&demand)
+                {
+                    if complete && preview {
+                        current.input.download = None;
+                    } else {
+                        entry.input = None;
+                        if !complete && !demand.borrow().stopping {
+                            entry.source = None;
+                        }
+                    }
+                }
+            }
         });
         Ok((transfer, lease))
     }

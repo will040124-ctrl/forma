@@ -103,6 +103,20 @@ impl Recordings {
 }
 
 impl AppState {
+    pub(super) fn relink_station(&mut self, old: &std::path::Path, new: &std::path::Path) {
+        let Some(station) = self.radio.0.as_mut() else { return; };
+        let station = Arc::make_mut(station);
+        for (path, _, _) in &mut station.songs {
+            if maintenance::same_path(path, old) { *path = new.to_owned(); }
+        }
+        station.by_path.take();
+        let saved = Arc::make_mut(&mut station.original);
+        for track in saved.current.iter_mut().chain(&mut saved.additions)
+            .chain(&mut saved.itinerary.previous).chain(saved.manual.iter_mut().map(|q| &mut q.track)) {
+            maintenance::remap(track, old, new);
+        }
+    }
+
     pub(crate) fn radio_active(&self) -> bool {
         self.radio.0.is_some()
     }
@@ -366,6 +380,32 @@ impl AppState {
         }
     }
 
+    pub(crate) fn online_map_route(&mut self, songs:Vec<netease::OnlineSong>, enqueue:bool, cx:&mut Context<Self>){
+        if songs.is_empty(){return;}
+        let count=songs.len();
+        let tracks=songs.into_iter().map(QueueTrack::Online);
+        if enqueue{
+            if let Some(station)=self.radio.0.as_mut(){
+                Arc::make_mut(&mut Arc::make_mut(station).original).additions.extend(tracks);
+            }else{
+                self.saved_queues.invalidate_undo();
+                for track in tracks{
+                    let entry=self.queued(track);
+                    self.manual_queue.push_back(entry);
+                }
+                self.refresh_playback_successor();
+            }
+            self.save_queue(false);
+            self.show_toast(format!("已加入 {count} 首在线歌曲"),self.palette().accent,cx);
+        }else{
+            let snapshot=self.engine.snapshot();
+            self.sync_gapless_track(&snapshot,cx);
+            let original=self.radio.0.as_ref().map_or_else(||Arc::new(self.radio_return_point(&snapshot)),|s|s.original.clone());
+            self.radio=Radio(Some(Arc::new(Station{original,songs:Vec::new(),by_path:OnceLock::new()})));
+            self.play_history_queue(tracks.collect(),cx);
+        }
+    }
+
     pub(crate) fn queue_map_selection(&mut self, selection: &[usize], cx: &mut Context<Self>) {
         let Some(&first) = selection.first() else {
             return;
@@ -487,6 +527,7 @@ impl AppState {
         self.online_status.clear();
         self.song_palette = NEUTRAL_ART_LIGHT;
         self.manual_queue.clone_from(&saved.manual);
+        self.fm.reset();
         self.itinerary.clone_from(&saved.itinerary);
         self.online_queue.clone_from(&saved.online);
         self.online_queue_pos = saved.cursor;
@@ -837,6 +878,38 @@ mod tests {
             assert_eq!(s.history_live().unwrap().0, original_id);
             s.step_playback(-1, cx);
             assert_eq!(s.selected, Some(0));
+        });
+    }
+
+    #[gpui::test]
+    fn online_map_preview_retains_prior_track_and_queue_across_layers(cx:&mut TestAppContext){
+        use std::sync::mpsc;
+        let dir=tempfile::tempdir().unwrap();
+        let state=cx.new(|cx| AppState::new(cx,dir.path().into()));
+        let (tx,_req)=mpsc::channel();
+        let (playback,_play)=mpsc::channel();
+        let (_events,rx)=mpsc::channel();
+        state.update(cx, |s,cx|{
+            catalog(s);
+            let seed=crate::catalog::fixture("netease","71","One","J",126.);
+            let other=crate::catalog::fixture("qq","71","Two","G",188.);
+            s.online_queue=vec![seed.clone()];
+            s.restore_online_session(seed.clone(),59.25,cx);
+            s.netease=Some(netease::Worker::fixture(tx, playback, rx));
+            s.queue_track(QueueTrack::Local(s.tracks[2].path.clone(),None),QueuePlacement::Next,cx);
+            let prior=s.manual_queue[0].id;
+            s.online_map_route(vec![other.clone(),seed.clone()],false,cx);
+            assert!(s.radio_active()&&s.selected.is_none());
+            assert_eq!(s.pending_online.as_ref().unwrap().provider,"qq");
+            s.online_map_route(vec![other.clone()],true,cx);
+            s.online_map_route(vec![seed],false,cx);
+            s.radio=serde_json::from_slice(&serde_json::to_vec(&s.radio).unwrap()).unwrap();
+            s.restore_radio(cx);
+            assert!(s.selected.is_none()&&s.pending_online.is_none());
+            assert_eq!(s.online_resume_position,Some(59.25));
+            assert_eq!(s.manual_queue[0].id,prior);
+            assert!(matches!(&s.manual_queue.back().unwrap().track,QueueTrack::Online(s)if s.provider=="qq"));
+            assert!(!s.radio_active());
         });
     }
 

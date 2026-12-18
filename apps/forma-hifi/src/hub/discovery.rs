@@ -28,7 +28,7 @@ fn matches_rules(any: bool, conditions: &[Option<bool>]) -> bool {
 }
 
 struct Discovery {
-    key: (gpui::EntityId, u64, usize, u64),
+    key: (gpui::EntityId, u64, usize, u64, u64),
     rules: Rules,
     genres: Vec<String>,
     playlists: Vec<Playlist>,
@@ -44,6 +44,7 @@ impl AppState {
             self.listening_revision(),
             self.playlist_store.favorites.len(),
             now / 60,
+            self.album_info_revision(),
         );
         if cx
             .try_global::<Discovery>()
@@ -75,7 +76,7 @@ impl AppState {
                 .collect();
             for (i, t) in self.tracks.iter().enumerate() {
                 let stat = stats.get(i).copied().unwrap_or_default();
-                let genre = t.genre.as_deref().unwrap_or("").trim();
+                let genre = self.effective_genre(i).unwrap_or("").trim();
                 if !genre.is_empty() {
                     genres.insert(genre);
                 }

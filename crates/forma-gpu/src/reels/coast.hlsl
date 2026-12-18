@@ -1,4 +1,4 @@
-// 海风电车 / Sea breeze. No textures. Coordinates are measured in screen
+// 海风电车 / Sea breeze. Standard path is procedural. Units are screen
 // heights. camera.x is whole-track progress, camera.y is the absolute clock.
 // Motion is evaluated from time, including all moving foreground layers.
 #define DAY camera.x
@@ -143,7 +143,7 @@ float3 headland(float3 c,float2 p,float h,float set,float dusk,float mirror){
 
 // A carriage has a fixed wheelbase. Door, window, roof equipment and
 // reflected sky all travel with the vehicle, with no moving image maps.
-float3 train(float3 c,float2 uv,float rail,float night,float amount,float travel){
+float3 train(float3 c,float2 uv,float rail,float night,float amount,float travel,float glintTime=-1.){
     float y=(uv.y-rail)/amount;
     if(y>0. || y<-.395) return c;
     float x=(uv.x*ASPECT-travel)/amount;
@@ -183,7 +183,7 @@ float3 train(float3 c,float2 uv,float rail,float night,float amount,float travel
     coat=lerp(coat,dark,stroke(door*amount,.0015*amount)*step(abs(v),.115));
     coat=lerp(coat,dark,.91*step(.11,v));
     coat=lerp(coat,sunlit,.75*stroke((v+.126)*amount,.002*amount));
-    coat+=.13*smoothstep(.398,.49,frac(x*.5+TIME*.127));
+    coat+=.13*smoothstep(.398,.49,frac(x*.5+(glintTime<0.?TIME:glintTime)*.127));
     c=lerp(c,dark,edgeIn((frame-.005)*amount));
     return lerp(c,coat,edgeIn(frame*amount));
 }
@@ -416,7 +416,399 @@ float3 spring(float3 c,float2 p,float s,float phase,float opacity,float sunset){
     c=lerp(c,hue,edgeIn(d)*step(.55,value)*opacity);
     return c;
 }
+#ifdef FORMA_CINEMA
+// Dawn local. The glass, distant city, viaduct and rail bed have independent
+// projections. Both sides of an edit run on their own reel clock.
+static const float3 midnight=float3(.019,.040,.105);
+static const float3 amber=float3(1.,.613,.24);
+static const float3 duskBlue=float3(.115,.207,.352);
+float2 frame16(float2 uv){
+    float a=ASPECT/1.7777778;
+    return (uv-.5)*float2(min(1.,a),min(1.,1./a))+.5;
+}
+float2 focal(float2 uv,float2 centre,float coverage){
+    return centre+(uv-.5)*coverage;
+}
+float lightDrop(float2 p, float2 at, float2 scale){
+    float2 q=(p-at)*scale;
+    return exp2(-dot(q,q));
+}
+float wisps(float2 p,float t){
+    float f=0.;
+    [unroll] for(int i=0;i<3;i++){
+        float m=7.+5.*i;
+        float2 v=p*m+float2(i*15.+t*(.127+i*.019),t*.21);
+        float2 ij=floor(v);
+        float2 st=frac(v)-.5+.32*sin(ij.yx*6.37+.43*t+float2(i,i+3.));
+        float a=hash(ij);
+        f+=exp(-dot(st,st)*(420.+500.*i))*smoothstep(.66,.99,a)*(.55+.45*sin(t*1.66+43.*a));
+    }
+    return f;
+}
+// Project the leading brush stroke down to the water. Phase is in shore
+// coordinates, so each ellipse keeps travelling when the melody pans.
+float3 sungWake(float2 uv,float depth,float chop,float t) {
+    float x=(uv.x-syllable.x)*ASPECT+.021*chop;
+    float z=max(.0,depth);
+    float perspective=.12+1.29*z;
+    float2 swell=float2(x,.27+z*2.27);
+    float ring=length(swell)/(.79+z);
+    float phase=ring*11.4-t*1.48+.16*chop;
+    float crest=1.-smoothstep(.013,.137,abs(frac(phase)-.5));
+    float shards=smoothstep(.05,.68,chop+.15);
+    float track=exp2(-x*x*8.6/max(.021,perspective));
+    float echo=exp2(-abs(x)*5.4)*smoothstep(0.,.032,depth);
+    return lerp(float3(.41,.82,1.),float3(1.,.77,.43),shards)
+         * sungLight()*(.30*echo*crest*(.17+.83*shards)+.11*track*shards);
+}
+// The first tracking shot is taken from the opposite shore. Only the water
+// below the diagonal quay is animated; the buildings stay rigid.
+float3 town(float2 q, float2 uv, float t){
+    float wave=smoothstep(.632,.694,q.y-.114*q.x);
+    float2 f=float2(q.x*65.,q.y*350.);
+    float swell=noise(f+float2(-.72*t,1.5*t))-.5;
+    float crest=noise(f*float2(.23,.52)+float2(.056*t,-.83*t))-.5;
+    float2 water=q+wave*float2(.0027*swell,.006*crest+.002*swell);
+    float3 c=plate0.SampleLevel(brush,water,0).rgb;
+    float glow=lightDrop(q,float2(.792,.605),float2(13.,23.));
+    c+=amber*glow*(.14+.026*sin(1.5*t)+.032*motion.y);
+    c+=wave*(.11+.35*c.r)*smoothstep(.17,.45,swell+.34*crest)*float3(.58,.79,1.);
+    // The wake breaks the reflected train light into loose horizontal strokes.
+    float echo=sungBand((uv.x-syllable.x)*ASPECT+.093*swell,.076);
+    c+=amber*wave*echo*(.055+.54*smoothstep(.15,.43,crest+.53*swell));
+    c+=wave*sungWake(uv,q.y-.632-.114*q.x,crest+.73*swell,t);
+    return c;
+}
+
+float3 viaduct(float3 c,float2 uv,float t,float phase){
+    float y=.829-.024*phase;
+    float2 p=float2(ASPECT*uv.x+.176*phase,uv.y-y);
+    float deck=abs(p.y-.028);
+    float3 steel=float3(.026,.065,.122);
+    float3 rim=float3(.225,.315,.472);
+    float col=abs(frac((p.x+.06)/.563)-.5)*.563;
+    float thick=.022+.037*exp(-max(0.,p.y-.05)*29.);
+    if(p.y>0.){
+        c=lerp(c,steel,edgeIn(col-thick));
+        c+=.32*rim*stroke(col-thick+.003,.0013);
+    }
+    c=lerp(c,steel,edgeIn(deck-.027));
+    c=lerp(c,rim,.69*(stroke(deck-.021,.0015)+stroke(p.y,.0019)));
+    c=lerp(c,midnight,.8*stroke(p.y-.016,.007));
+    // Four cars at an even speed; earlier light is reflected in the canal.
+    float head=ASPECT+.41-.63*t;
+    float carX=(p.x-head)/.38;
+    if (p.y>0.06 && carX>0. && carX<6.4){
+        float streak=frac(carX*6.25+.15*noise(p*float2(150.,530.)));
+        c+=amber*.12*smoothstep(.28,.48,streak)*exp(-8.*(p.y-.06));
+    }
+    float2 trainUV=float2(p.x/ASPECT,uv.y);
+    c=train(c,trainUV,y,1.,.38,head,t);
+    float lit=sungBand((uv.x-syllable.x)*ASPECT,.109);
+    float panes=step(0.,carX)*step(carX,6.4)*smoothstep(.31,.7,c.r);
+    c+=amber*lit*(.36*panes*exp(-abs(p.y+.09)*43.)+.19*exp(-abs(p.y)*150.));
+    c+=amber*(.39*lightDrop(p,float2(head+.007,-.058),float2(20.,64.))
+            +.79*lightDrop(p,float2(head+.007,-.058),float2(137.,167.)));
+    float span=frac((p.x+.13)/.563);
+    float sag=span*(1.-span)*.057;
+    c=lerp(c,steel,.86*stroke(p.y+.153-sag,.00066));
+    c=lerp(c,steel,.77*stroke(p.y+.201-sag*1.9,.00047));
+    float mast=min(span,1.-span)*.563;
+    if(p.y>-.225&&p.y<.046){
+        c=lerp(c,steel,edgeIn(mast-.005));
+        c=lerp(c,steel,block(float2(mast,p.y+.155),float2(.042,.002)));
+        c=lerp(c,rim,.6*stroke(mast-.005,.0008));
+    }
+    return c;
+}
+float3 river(float2 uv,float phase,float t){
+    float2 q=focal(frame16(uv),float2(.449+.102*phase,.51-.017*phase),.88);
+    float3 c=town(q,uv,t)*float3(.85,.89,1.);
+    c=viaduct(c,uv,t,phase);
+    // Foreground wires and a much nearer telegraph mast slide on separate planes.
+    float2 p=scaled(uv);
+    float x=ASPECT*.79-.42*phase;
+    float d=p.x-x;
+    float wire=p.y-(.093+.084*d-.153*d*d);
+    c=lerp(c,midnight,.81*stroke(wire,.0016));
+    c=lerp(c,midnight,.69*stroke(wire-.021,.0009));
+    float fg=ASPECT*(1.11-.21*phase)-p.x;
+    c=lerp(c,midnight,.94*(1.-smoothstep(.013,.021,abs(fg+.016*p.y))));
+    return c;
+}
+
+float glassWindow(float2 p,float l,float r,float topL,float topR,float bL,float bR){
+    float x=(p.x-l)/(r-l);
+    float dist=min(min(p.x-l,r-p.x), min(p.y-lerp(topL,topR,x),lerp(bL,bR,x)-p.y));
+    return smoothstep(-.0015,.002,dist);
+}
+float3 saloon(float2 uv,float phase,float t, bool quiet){
+    float2 f=frame16(uv);
+    float2 q;
+    float sway=sin(2.39*t)+.33*sin(5.52*t);
+    if(quiet) {
+        q=focal(f,float2(.679+.01*phase,.738),.454+.022*phase);
+    } else {
+        q=focal(f,float2(.49+.044*phase,.497+.016*phase),.899-.051*phase);
+        q.y+=.00185*sway+.00032*sin(21.*t);
+    }
+    float3 c=plate1.SampleLevel(brush,q,0).rgb;
+    float3 honey=float3(1.,.65,.34);
+    float2 p=scaled(uv);
+    float2 note=scaled(uv-syllable.xy);
+    float reflection=sungBand(note.x-.23*note.y+.048*max(0.,q.y-.67),.07);
+    if(!quiet) {
+        float glass=glassWindow(q,.657,.946,.245,.117,.494,.483)
+                  +glassWindow(q,.45,.592,.331,.267,.499,.495)
+                  +glassWindow(q,.337,.405,.375,.349,.505,.503)
+                  +glassWindow(q,.268,.309,.409,.391,.509,.506);
+        // Perspective along a row of windows. The nearer posts pass faster
+        // than the far shore, with warm interior reflections left on top.
+        float inv=.47/max(.132,q.x-.087);
+        float2 ext=float2(.678-.175*inv+.044*(t-11.),
+            .408+(.022+q.y-.338)*inv*.62);
+        ext=clamp(ext,0.,1.);
+        float3 townView=plate0.SampleLevel(brush,ext,0).rgb;
+        float crossing=frac(.85*t-.33*inv);
+        float beam=smoothstep(.69,.73,crossing)-smoothstep(.741,.772,crossing);
+        townView=lerp(townView,midnight,.95*beam);
+        float enter=smoothstep(14.67,15.8,t-.63*(1.-q.x));
+        c=lerp(c,lerp(townView*.94+c*.16,midnight+.08*c,enter),glass);
+        c+=.056*honey*glass*pow(max(0.,sin(26.*q.x+1.58*q.y+.244*t)),8.);
+        float radiator=lightDrop(q,float2(.326,.11),float2(10.,10.));
+        c+=honey*(radiator*.24+.11*lightDrop(q,float2(.202,.247),float2(26.,17.)));
+        // Shadows cast from the trackside onto the upholstery, with a
+        // different falloff either side of the seat crease.
+        float stripe=frac(.53*t+1.9*q.x+q.y*.42+.44*max(q.y-.67,0.));
+        float shadow=smoothstep(.31,.46,stripe)-smoothstep(.62,.73,stripe);
+        c*=1.-.44*shadow*smoothstep(.514,.569,q.y);
+        // A warm strip reflected from each pane folds over the seat crease.
+        float upholstery=smoothstep(.51,.57,q.y)*(1.-smoothstep(.81,.98,q.y));
+        c+=honey*reflection*(glass*(.211+.077*beam)+upholstery*(.172-.124*shadow));
+        // The note catches both glass faces before sliding onto the cloth.
+        // Break the twin lines on the actual mullions and passing poles.
+        float angle=note.x-.23*note.y+.021*sin(t*.87);
+        float streak=exp(-abs(angle)*87.)+.42*exp(-abs(angle-.025)*128.);
+        c+=lerp(float3(.46,.81,1.),honey,q.x)*glass*streak*sungLight()*.42*(1.-.84*beam);
+        c*=1.-.43*enter;
+        float2 ring=rotate(p-float2(.827*ASPECT,-.072),.073*sway);
+        float h=ring.y-.263;
+        float loop=abs(length(float2(ring.x,h*.93))-.046);
+        float strap=sdBox(float2(ring.x,ring.y-.09),float2(.011,.117));
+        float d=min(loop-.006,strap);
+        c=lerp(c,midnight,.86*(1.-smoothstep(-.0025,.003,d)));
+        c=lerp(c,honey,.41*(1.-smoothstep(.0008,.004,abs(d+.002)))*step(0.,ring.x));
+    } else {
+        float ray=smoothstep(.16,-.08, .78-.31*phase-q.x+(q.y-.74)*.38);
+        float2 b=q-float2(.731,.801);
+        float sh=exp(-dot(b,b)*147.);
+        c*=lerp(float3(.40,.46,.64),float3(1.02,.95,.89),ray);
+        c+=honey*(.14*ray*sh+.09*lightDrop(q,float2(.78,.605),float2(7.,6.)));
+        c+=honey*reflection*(.064+.23*sh)*(.49+.51*ray);
+        float fold=note.x-.23*note.y+.28*max(q.y-.797,0.);
+        float weave=smoothstep(.16,.73,noise(q*float2(375.,54.)));
+        c+=honey*exp(-abs(fold)*38.)*weave*(.06+.21*ray)*sungLight();
+    }
+    c+=wisps(p,t)*honey*(.31+.59*reflection);
+    return c;
+}
+
+// Looking forward from the cab. Intersect a cylindrical, ribbed vault and
+// a horizontal rail bed with the same perspective ray. World distance, not
+// normalized screen position, controls the lamp spacing and the sleepers.
+float3 portal(float2 uv,float t,float phase){
+    float2 vp=float2(.635-.07*phase,.494-.017*phase);
+    float2 p=scaled(uv-vp);
+    p.y+=.0019*sin(9.7*t)+.0006*sin(32.*t);
+    float r=max(length(p),.0001);
+    float zwall=3.8/r;
+    float zroad=1.84/max(p.y,.00001);
+    bool floorHit=zroad<zwall;
+    float z=min(zwall,zroad);
+    float travel=(t-14.72)*9.45;
+    float world=z+travel;
+    float angle=atan2(p.y,abs(p.x)+.00001);
+    float3 cyan=float3(.177,.37,.61);
+    float3 bulb=float3(1.,.73,.40);
+    float2 paperUV=float2(p.x*1.07,p.y*.79);
+    float fleck=noise(76.*paperUV+float2(0.,.8*t))*.16;
+    float along=frac(world/9.5);
+    float glow=.5+.5*cos(along*TAU);
+    // Reflect the note across the vault and down the nearer rail. A pulse
+    // picks out the existing ribs, so its perspective follows the tunnel.
+    float2 note=scaled(syllable.xy-vp);
+    float alignment=dot(p,note)/max(.0001,r*length(note));
+    float arc=sungLight()*(.17+.83*smoothstep(.20,.99,alignment));
+    float3 stone=(midnight+.15*cyan)*(.57+.38*glow+fleck);
+    float3 c=stone;
+    float detail=1.-smoothstep(16.,56.,z);
+    if(floorHit){
+        float wx=p.x*z;
+        float d=abs(wx);
+        float sleeper=abs(frac(world/.81)-.5);
+        float wood=1.-smoothstep(.125,.23,sleeper);
+        c=(.65+.35*glow)*lerp(midnight,stone*1.15,detail*wood*step(d,1.04));
+        float lineWidth=PX*z;
+        float rail=1.-smoothstep(.025,.067+lineWidth,abs(d-.718));
+        c=lerp(c,cyan*(.69+glow)+.18*bulb*glow,rail);
+        c+=bulb*rail*(.14+.4*glow)*sungLight()*(.56+.44*sign(p.x*note.x));
+        c+=.12*bulb*exp(-abs(d-1.78)*2.)*glow;
+        c*=.78+.22*noise(float2(wx*21.,world*1.97));
+    } else {
+        float u=3.8*angle;
+        float rib=abs(frac(world/3.167)-.5);
+        float seam=abs(frac(u/.87)-.5);
+        float lines=smoothstep(.428,.5,rib)+smoothstep(.431,.5,seam);
+        c*=(1.-.31*lines*detail)*(.7+.48*noise(float2(world*.74,u*4.)));
+        c+=.052*cyan*smoothstep(.36,.465,rib)*detail;
+        c+=lerp(cyan,bulb,glow)*arc*detail*(.057+.28*smoothstep(.34,.495,rib));
+        float wire=min(abs(u+2.93),abs(u-.38));
+        c=lerp(c,midnight,.79*(1.-smoothstep(.06,.1+PX*z,wire)));
+        float lamp=abs(u+1.58);
+        float light=exp(-lamp*1.59)*pow(glow,6.);
+        c+=bulb*light*(.49+.07*motion.y+.49*arc);
+        c=lerp(c,float3(1.,.89,.68),1.-smoothstep(.08,.125+PX*z,max(lamp,.97*min(along,1.-along))));
+        c+=float3(.13,.18,.27)*exp(-abs(u+5.91)*6.)*glow;
+    }
+    // Haze at depth, with the glowing vanishing point aligning with the
+    // white ticket in the following reverse shot.
+    float distance=max(.5,97.1-travel);
+    float2 d=p*distance;
+    float hole=1.-smoothstep(3.5,3.9,max(length(d),d.y*2.));
+    float3 mist=lerp(cyan,bulb,smoothstep(19.1,23.9,t));
+    c=lerp(c,mist*.94,smoothstep(17.,110.,z)*.78);
+    c=lerp(c,float3(1.,.941,.819),hole);
+    c+=mist*.33*exp(-r*distance*.17);
+    c+=.026*float3(.38,.43,.60)*smoothstep(.61,1.,sin(10.*uv.y+1.4*t));
+    return c;
+}
+
+// Fine whitecaps, a glimmer path and distant shearwaters. The foreground
+// bridge leaves the frame as we cut to the unobstructed headland.
+float3 sunrise(float2 uv,float t,float phase,bool endShot){
+    float2 v=frame16(uv);
+    float2 q;
+    if(endShot) q=focal(v,float2(.508,.49),.934+.043*phase);
+    else q=focal(v,float2(.50+.068*phase,.54),.76+.088*phase);
+    float sea=smoothstep(.68,.704,q.y)*(1.-smoothstep(.71,.93,q.x-.76*(q.y-.688)));
+    float2 w=float2(q.x*43.,q.y*252.);
+    float a=noise(w+float2(1.1*t,.7*t));
+    float b=noise(w*.46-float2(.57*t,1.2*t));
+    float foam=(a+b-1.);
+    float2 ds=float2(foam*.0016,.0028*foam+.0023*sin(q.y*78.-t*1.47))*sea;
+    float3 c=plate2.SampleLevel(brush,q+ds,0).rgb;
+    float light=smoothstep(27.,34.,t);
+    c*=lerp(float3(.68,.727,.93),float3(1.015,1.01,.993),light);
+    float glow=lightDrop(q,float2(.68,.633),float2(5.9,9.71));
+    c+=glow*float3(.39,.21,.055)*(.41+.59*light);
+    float scatter=exp(-abs(q.x-.678)*12.);
+    // Sparkle at the scale of foam, leaving the painted waves legible.
+    float ripple=noise(float2(w.x*3.74+1.66*t,w.y*4.3-.57*t));
+    float pointLight=smoothstep(.46,.73,foam+.47*(ripple-.5))*(.06+.48*scatter);
+    c+=sea*sunlit*(pointLight+.048*smoothstep(.29,.81,foam))*(1.+.24*motion.y);
+    float path=sungBand((uv.x-syllable.x)*ASPECT+.081*foam,.055+.24*max(q.y-.694,0.));
+    float glints=smoothstep(.13,.59,foam+.52*(ripple-.5));
+    c+=sea*path*float3(1.,.793,.417)*(.058+.59*glints);
+    c+=sea*sungWake(uv,q.y-.683,foam+.32*(ripple-.5),t);
+    if(!endShot){
+        // Foreshortened iron railings between the viewer and the sea.
+        float2 p=scaled(uv);
+        float x=p.x+.30*(t-28.);
+        float y=p.y-.794-phase*.235+.038*(p.x-.5);
+        float post=abs(frac(x/.365)-.5)*.365;
+        float upright=abs(frac((x+.103)/2.55)-.5)*2.55;
+        float3 metal=float3(.137,.149,.251);
+        float shine=.33+.67*lightDrop(uv,float2(.68,.72),float2(4.8,1.05));
+        float rod=min(abs(y)-.009,max(-y,post-.008));
+        float circle=abs(length(float2(post-.091,y-.123))-.067)-.003;
+        float rails=min(rod,min(abs(y-.219)-.012,min(circle,abs(y-.031)-.003)));
+        c=lerp(c,metal+.045*noise(98.*p),1.-smoothstep(-.002,.002,rails));
+        c+=sunlit*(.52*shine+.57*path)*exp(-abs(y+.009)*770.);
+        // A short support just above the handrail leaves open sky for the line.
+        float cap=smoothstep(-.104,-.098,y);
+        float near=(1.-smoothstep(.021,.037,upright))*.94*cap;
+        c=lerp(c,metal*.71,near);
+        c+=amber*.35*exp(-abs(upright-.023)*320.)*shine*cap;
+    }
+    // A small, asymmetric V of birds crossing the sky.
+    float2 pos=scaled(uv);
+    [unroll] for(int i=0;i<5;++i){
+        float f=i*1.;
+        float2 d=pos-float2(ASPECT*(.948-(t-27.)*.057+f*.047),
+            .385+.055*sin(f*3.8)+.025*sin(.61*t+f));
+        float span=.016+.005*sin(f*2.4);
+        float side=abs(d.x)/span;
+        float beat=sin(t*4.36+f*2.87);
+        float rise=span*side*(.61*beat-.49+.36*side);
+        float wing=1.-smoothstep(.0,.0022,abs(d.y-rise));
+        c=lerp(c,duskBlue,wing*step(side,1.)*.92);
+    }
+    return c;
+}
+
+float3 coastScene(float2 uv, int id,float phase, float t){
+    float3 color=0.;
+    [branch] if(id==0) color=river(uv,phase,t);
+    else if(id==1||id==3) color=saloon(uv,phase,t,id==3);
+    else if(id==2) color=portal(uv,t,phase);
+    else color=sunrise(uv,t,phase,id==5);
+    return color;
+}
+float4 morningLocal(float4 pos) {
+    float2 uv=(pos.xy-rect.xy)/rect.zw;
+    int shot=(int)cinema.x;
+    int incoming=(int)cinema.z;
+    float x=smoothstep(0.,1.,lens.x);
+    float k=0., rim=0., flare=0.;
+    if (lens.x>0.) {
+        if(shot==0||shot==1){
+            // A moving door jamb at the near plane. Its trailing edge
+            // uncovers the new view while the incoming camera is in motion.
+            float q=uv.x-.013*uv.y-1.245+1.49*x;
+            k=smoothstep(-.035,.035,q);
+            rim=1.-smoothstep(.075,.133,abs(q));
+            flare=.127*exp(-abs(abs(q)-.07)*82.);
+        } else if(shot==2) {
+            float v=length(scaled(uv-float2(.565,.48)))*min(1.,1.79/ASPECT);
+            k=smoothstep(.04,.72,x*1.9-v);
+            flare=.22*sin(PI*x)*exp(-v);
+        } else if(shot==3){
+            k=smoothstep(-.08,.19,1.5*x+uv.x-.19*uv.y-1.104);
+            flare=.39*sin(PI*x)*exp(-abs(k-.42)*4.);
+        } else if(shot==4 && incoming==5) {
+            k=smoothstep(.39,.68,x);
+            flare=.084*sin(x*PI);
+        } else {
+            // Returning inland, the reflection parts along a swell. Both
+            // limits clear the whole viewport, including very wide cards.
+            float swell=.51*uv.y+.13*uv.x+.028*sin(9.*uv.x+3.*lens.y);
+            float edge=lerp(-.26,.93,x)-swell;
+            k=smoothstep(-.23,.23,edge);
+            flare=.082*sin(x*PI)*exp(-abs(edge)*8.);
+        }
+    }
+    float3 c=0.;
+    [loop] for(int j=k>=1. ? 1 : 0; j<=(k>0. ? 1 : 0);++j) {
+        c+=coastScene(uv,j==0?shot:incoming,j==0?cinema.y:cinema.w,
+                      j==0?lens.y:lens.w)*(j==0?1.-k:k);
+    }
+    c=lerp(c,midnight+.032*noise(uv*70.),rim)+sunlit*flare;
+    float2 corners=uv-.5;
+    c*=1.-dot(corners,corners)*.39;
+    float letters=readability(uv);
+    float dark=lerp(step(.5,inks[3].r),step(4.,cinema.z),smoothstep(.36,.64,k));
+    float luma=dot(c,float3(.26,.65,.09));
+    c*=1.-(.18+.36*smoothstep(.24,.8,luma))*letters*(1.-dark);
+    c=lerp(c,float3(.97,.88,.803),dark*letters*(.15+.53*(1.-smoothstep(.18,.71,luma))));
+    c+=grain(uv)*.037;
+    return pigment(pos,c);
+}
+#endif
+
 float4 stage_ps(float4 pos:SV_Position):SV_Target {
+#ifdef FORMA_CINEMA
+    if(cinema.x>=0.) return morningLocal(pos);
+#endif
     float2 uv=local(pos);
     float k=SHOT;
     bool cabin=k==2.;

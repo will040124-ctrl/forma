@@ -5,6 +5,7 @@
 //! unfolds to the right in the same space. On return the expanded card lands in
 //! place immediately; the other three fly back in from outside the viewport.
 
+use crate::music_sources::CollectionLoad;
 use forma_ui::{
     Button, ButtonVariant, Chip, ChipGroup, ChipSelection,
     ControlMetrics, ControlPalette, Dialog, Icon, IconKind, IconSource, Image, ListControl,
@@ -34,10 +35,14 @@ use crate::visual::{clock, db_from_linear, meter_ratio, EqCurve, Goniometer, Pla
 #[cfg(all(windows, test))]
 pub(crate) mod native_preview;
 mod history;
+mod search_catalog;
 mod queue_layout;
 mod discovery;
+mod studio;
 mod sound_shelf;
 mod sleeve;
+mod letterpress;
+pub(crate) use sleeve::Sleeve;
 pub(crate) mod editor;
 mod atlas;
 mod preferences;
@@ -132,6 +137,7 @@ pub(crate) const LIBRARY_SEARCH_FOCUS: &str = "hub:library:search";
 const OVERVIEW_CENTER: [f32; 2] = [0.0, 0.0];
 
 mod album_transition;
+mod liner;
 mod command_palette;
 pub(crate) mod local_search;
 mod collection_layout;
@@ -649,6 +655,7 @@ pub enum QualityFilter {
 }
 
 pub struct AlbumGroup {
+    pub(crate) info_key: std::sync::Arc<str>,
     pub title: String,
     pub artist: String,
     pub published: Option<i64>,
@@ -782,12 +789,12 @@ pub(crate) fn release_year(ms: i64) -> Option<i32> {
 pub fn album_groups(tracks: &[forma_library::Track]) -> Vec<AlbumGroup> {
     let mut out: Vec<AlbumGroup> = Vec::new();
     let mut groups = std::collections::HashMap::new();
-    for (i, t) in tracks.iter().enumerate() {
-        let group_owner = t.online_album_id.as_deref().or(t.album_artist.as_deref());
-        let key = (t.album.as_str(), group_owner);
-        let index = *groups.entry(key).or_insert_with(|| {
+    let keys = crate::state::album_info::album_keys(tracks);
+    for (i, (t, key)) in tracks.iter().zip(keys).enumerate() {
+        let index = *groups.entry(key).or_insert_with_key(|key| {
             let index = out.len();
             out.push(AlbumGroup {
+                info_key: key.clone(),
                 title: t.album.clone(),
                 artist: t.album_artist.clone().unwrap_or_else(|| t.artist.clone()),
                 published: t.published,
@@ -1051,6 +1058,20 @@ impl AppState {
         ))
     }
 
+    pub(crate) fn rebind_playlist(&mut self, slot: Option<usize>) {
+        // A sync can also finish while the user is in the full player.
+        if self.hub_playlist.is_some() {
+            self.hub_playlist = slot;
+        }
+        for handoff in [&mut self.play_return, &mut self.hub_play_handoff].into_iter().flatten() {
+            if let Some(origin) = &mut handoff.resume
+                && origin.page == RECOMMENDATIONS && origin.detail.is_some()
+            {
+                origin.detail = slot;
+            }
+        }
+    }
+
     pub(crate) fn invalidate_collection_return(&mut self) {
         // A rescan may have reordered the collection while the player was open.
         for handoff in [&mut self.play_return, &mut self.hub_play_handoff].into_iter().flatten() {
@@ -1144,7 +1165,7 @@ impl AppState {
         };
         let mut active = camera_moving || viewport_changed || workspace_moving;
         active |= self.atlas.tick(dt, self.reduced);
-        for motion in [&mut self.page_mix, &mut self.pl_mix, &mut self.lyrics_mix, &mut self.recommendation_mix] {
+        for motion in [&mut self.page_mix, &mut self.pl_mix, &mut self.lyrics_mix, &mut self.recommendation_mix, &mut self.studio_mix] {
             if motion.is_reduced() != self.reduced {
                 motion.set_reduced(self.reduced);
                 active = true;
@@ -1198,6 +1219,7 @@ impl AppState {
             active = true;
         }
 
+        active |= self.studio_mix.step(dt);
         if self.recommendation_leave.is_some() {
             active |= self.recommendation_mix.step(dt);
             if self.recommendation_mix.is_settled() {
@@ -1211,6 +1233,7 @@ impl AppState {
                 && (album.song != current || self.lyrics_view)
             {
                 album.artwork = None;
+                album.printed = None;
             }
         }
         if let Some(handoff) = &mut self.hub_play_handoff {
@@ -1472,6 +1495,7 @@ impl AppState {
 
     fn close_collection_detail(&mut self, cx: &mut Context<Self>) {
         self.hub_detail_closing = true;
+        self.album_tools = false;
         cx.notify();
     }
 
@@ -1694,6 +1718,7 @@ impl AppState {
                 && (album.song != self.stage_song_id() || self.lyrics_view)
             {
                 album.artwork = None;
+                album.printed = None;
             }
             self.hub_album = origin.detail.filter(|_| origin.page == 1);
             self.hub_playlist = origin.detail.filter(|_| origin.page == RECOMMENDATIONS);
@@ -1836,7 +1861,11 @@ impl AppState {
             && self.pl_mix.value() > 0.96 && !self.hub_detail_closing)
             .then(|| {
                 let art = if self.lyrics_view || self.reduced { None } else { self.active_play_cover() };
-                AlbumTransition::new(self.stage_song_id(), art)
+                let mut transfer=AlbumTransition::new(self.stage_song_id(), art);
+                if !self.lyrics_view && !self.reduced && transfer.artwork.is_none(){
+                    transfer.printed=self.current_sleeve();
+                }
+                transfer
             });
         let resume = source
             .filter(|_| album.is_some() || (shortcut && self.hub_page_open))
@@ -2605,7 +2634,7 @@ impl AppState {
                 0 => self.render_queue_entity(cx),
                 1 => self.render_collection_entity(cx),
                 2 => self.render_play_entity(window, cx),
-                3 => self.render_settings_entity(cx),
+                3 => self.render_settings_entity(window, cx),
                 RECOMMENDATIONS => self.render_recommendations_entity(cx),
                 SEARCH => self.render_search_card(cx),
                 _ => unreachable!("known canvas card"),
@@ -2625,7 +2654,7 @@ impl AppState {
     }
 
     fn shared_album_art(&self) -> Option<&AlbumTransition> {
-        self.hub_play_handoff.as_ref()?.album.as_ref().filter(|a| a.artwork.is_some())
+        self.hub_play_handoff.as_ref()?.album.as_ref().filter(|a| a.artwork.is_some()||a.printed.is_some())
     }
 
     pub(crate) fn displayed_art_light(&self) -> [u32; 3] {
@@ -2654,7 +2683,7 @@ impl AppState {
         let target = SurfaceTarget::CARDS[index];
         let mut material = SurfaceMaterialConfig::new(self.surfaces.get(target));
         if matches!(target, SurfaceTarget::Settings | SurfaceTarget::Recommendations) {
-            material = material.with_optics_intensity(0.45);
+            material = material.with_optics_intensity(lerp(0.45, if index==RECOMMENDATIONS {0.12}else{0.27}, reveal));
         }
         if index == 2 {
             let mut strength = lerp(0.55, 0.85, reveal);
@@ -2676,6 +2705,8 @@ impl AppState {
                 .material_config(material.without_shadow())
                 .backdrop(backdrop.as_ref())
                 .background(palette))
+            .when(index==RECOMMENDATIONS && reveal>0.001, |d|d.child(div().absolute().inset_0().rounded(px(canvas_card_radius(width,height)))
+                .bg(rgba((palette.card<<8)|((reveal*175.) as u32)))))
             .when(matches!(material.material, SurfaceMaterial::DichroicOpal | SurfaceMaterial::PrismLiquid), |card| {
                 card.on_mouse_move(cx.listener(|_, _: &MouseMoveEvent, _, cx| cx.notify()))
             })
@@ -2817,7 +2848,7 @@ impl AppState {
         size: f32,
         palette: ControlPalette,
     ) -> AnyElement {
-        Self::cover_finish(cover, size, cover_corner_radius(size), rgba(palette.elevation().well_bg).into(), palette)
+        Self::cover_finish(cover, size, cover_corner_radius(size), palette)
             .into_any_element()
     }
 
@@ -2825,24 +2856,17 @@ impl AppState {
         cover: Option<std::sync::Arc<gpui::RenderImage>>,
         side: f32,
         radius: f32,
-        placeholder: gpui::Background,
         palette: ControlPalette,
     ) -> gpui::Div {
-        let missing = cover.as_ref().is_none_or(|image| image.frame_count() == 0);
+        let Some(cover) = cover.filter(|image| image.frame_count() > 0) else {
+            return Self::glass_cover(Sleeve::new("", "", palette.is_dark()), side);
+        };
         div().relative().size(px(side)).flex_none().child(
             gpui::canvas(|_, _, _| (), move |bounds, (), window, _| {
-                if let Some(cover) = cover.filter(|image| image.frame_count() > 0) {
-                    let image_bounds = gpui::ObjectFit::Cover.get_bounds(bounds, cover.size(0));
-                    let _ = paint_squircle_image(window, bounds, image_bounds, radius, CONTINUOUS_RECT_SMOOTHNESS, cover);
-                } else {
-                    forma_ui::paint_squircle_fill(window, bounds, radius, CONTINUOUS_RECT_SMOOTHNESS, placeholder);
-                }
+                let image_bounds = gpui::ObjectFit::Cover.get_bounds(bounds, cover.size(0));
+                let _ = paint_squircle_image(window, bounds, image_bounds, radius, CONTINUOUS_RECT_SMOOTHNESS, cover);
             }).absolute().inset_0(),
-        ).when(missing, |cover| {
-            cover.child(div().absolute().inset_0().flex().items_center().justify_center()
-                .child(Icon::new(IconSource::builtin(IconKind::Disc), (side * 0.44).min(148.0), palette.text_muted)
-                    .alpha(0.52).into_element()))
-        })
+        )
     }
 
     fn reset_collection_filters(&mut self, cx: &mut Context<Self>) {
@@ -2934,9 +2958,7 @@ impl AppState {
                         album.title.clone()
                     };
                     let mut meta_parts = Vec::new();
-                    if let Some(year) = album.published.and_then(release_year) {
-                        meta_parts.push(year.to_string());
-                    }
+                    self.append_album_info(album, &mut meta_parts);
                     if album.disc_count > 1 {
                         meta_parts.push(format!("{} 碟", album.disc_count));
                     }
@@ -3285,6 +3307,8 @@ impl AppState {
             let cover = self.album_cover_of(&item.indices);
             let selected = self.hub_album == Some(i) && !self.hub_detail_closing;
             let title = item.title.as_str();
+            let empty_sleeve = cover.is_none() && item.smart_idx.is_none() && !item.is_folder
+                && !item.is_favorites && item.local_playlist_id.is_none();
             let artwork_el: AnyElement = if item.is_favorites && cover.is_none() {
                 artwork_placeholder(size, linear_gradient(
                     140.0,
@@ -3376,7 +3400,7 @@ impl AppState {
             } else {
                 self.shelf_sleeve(cover,item.indices.first().copied(),size)
             };
-            let badge_el = item.badge.filter(|_| page > 0.55 && !grid.list && size >= 96.0).map(|tag| {
+            let badge_el = item.badge.filter(|_| !empty_sleeve && page > 0.55 && !grid.list && size >= 96.0).map(|tag| {
                 let bg = if tag == "Hi-Res" { palette.accent } else { palette.card };
                 let fg = if tag == "Hi-Res" { palette.on_accent } else { palette.text };
                 div()
@@ -3401,7 +3425,9 @@ impl AppState {
                 .child(div().w_full().overflow_hidden().truncate()
                     .h(px(meta_h * page)).opacity(page)
                     .text_size(px(10.5)).text_color(rgb(palette.text_muted))
-                    .child(item.meta.clone()));
+                    .child(if let Some(tag) = item.badge.filter(|_| empty_sleeve) {
+                        format!("{} · {}", item.meta, tag)
+                    } else { item.meta.clone() }));
             shelf = shelf.child(
                 div().id(ElementId::Name(format!("hub:album:{i}").into()))
                     .absolute().left(px(left)).top(px(top)).w(px(tile_width)).min_w_0().flex_none().flex()
@@ -3423,6 +3449,7 @@ impl AppState {
                         this.album_tracks_scroll = gpui::UniformListScrollHandle::new();
                         this.album_wheel_close = None;
                         this.content_wheel_scroll = None;
+                        this.album_tools = false;
                         this.hub_album = Some(i);
                         this.hub_playlist = None;
                         this.hub_detail_closing = false;
@@ -3573,10 +3600,29 @@ impl AppState {
                 ]
             };
             if active_view == CollectionView::Albums && !item.indices.is_empty() {
+                if self.album_tools { extra_actions.clear(); }
+                extra_actions.push(
+                    action("hub:detail:manage",if self.album_tools{"完成"}else{"管理"},IconKind::Sliders,13.,470.)
+                        .variant(if self.album_tools{ButtonVariant::Tinted}else{ButtonVariant::Ghost}).pill()
+                        .on_click(cx.listener(|s,_,_,cx|{cx.stop_propagation();s.album_tools=!s.album_tools;cx.notify();}))
+                        .into_element(palette,metrics).into_any_element());
                 let tag_idx = item.indices.clone();
                 let rg_idx = item.indices.clone();
                 let del_idx = item.indices.clone();
                 let del_title = item.title.clone();
+                let album_track = item.indices[0];
+                extra_actions.push(
+                    action("hub:detail:album-info", "专辑资料", IconKind::Disc, 13.0, 740.0)
+                        .variant(ButtonVariant::Tinted)
+                        .pill()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.edit_album_info(album_track, cx);
+                        }))
+                        .into_element(palette, metrics)
+                        .into_any_element(),
+                );
+                if self.album_tools {
                 extra_actions.push(
                     action("hub:detail:edit-tags", "编辑专辑标签", IconKind::Tag, 13.0, 650.0)
                         .variant(ButtonVariant::Secondary)
@@ -3615,6 +3661,7 @@ impl AppState {
                         .into_element(palette, metrics)
                         .into_any_element(),
                 );
+                }
             } else if let Some(pl_id) = item.local_playlist_id.clone() {
                 let rename_id = pl_id.clone();
                 let rename_title = item.title.clone();
@@ -3654,7 +3701,8 @@ impl AppState {
                         .into_any_element(),
                 );
             }
-            let subtitle = format!("{} · {}", item.sub, item.meta);
+            let total_seconds = item.indices.iter().filter_map(|i|self.tracks.get(*i)).map(|t|t.duration).sum::<f64>();
+            let subtitle = if total_seconds>0.{format!("{}   /   {}   /   {}",item.sub,item.meta,clock(total_seconds))}else{format!("{} · {}", item.sub, item.meta)};
             let drawer = self.canvas_detail(
                 &item.title, &subtitle, rows, extra_actions,
                 drawer_layout.stacked.then_some(drawer_layout.cover), cx,
@@ -3662,15 +3710,17 @@ impl AppState {
             if let Some(origin) = selected_rect {
                 let [x,y,w,h] = forma_ui::AnchoredRectMorph::new(origin, [0.0,0.0,available,shelf_height]).sample(detail);
                 let cover = self.album_cover_of(&item.indices);
-                let side = lerp(origin[2], drawer_layout.cover, detail);
+                let side = lerp(origin[2], drawer_layout.cover, smooth_progress(detail,0.0,0.96));
                 let inset = drawer_layout.inset * detail;
                 let left = if drawer_layout.stacked { 0.0 } else { side + inset * 2.0 };
+                let lining = self.album_liner(&item.indices, &item.title, drawer_layout, detail);
                 body = body.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
                     .overflow_hidden()
                     .child(continuous_background(
                         lerp(cover_corner_radius(origin[2]), RadiusScale::SHEET, detail),
                         color_alpha(palette.card, (255.0 * detail) as u32),
                     ))
+                    .child(lining)
                     .child(div().absolute().left(px(inset)).top(px(inset))
                         .child(if let Some(transfer) = self.shared_album_art() {
                             transfer.album_slot(side).into_any_element()
@@ -3679,7 +3729,7 @@ impl AppState {
                         }))
                     .child(div().absolute().left(px(left)).top_0()
                         .w(px((available - left).max(1.0))).h(px(shelf_height))
-                        .opacity(smooth_progress(detail, 0.26, 0.9)).child(drawer)));
+                        .opacity(smooth_progress(detail, 0.33, 0.93)).child(drawer)));
             }
         }
         let metrics = self.metrics();
@@ -4026,7 +4076,7 @@ impl AppState {
                 cx.stop_propagation();
                 match &action {
                     QAction::Local(index) => this.play_index(*index, cx),
-                    QAction::Online(song) => this.play_online(song.clone(), cx),
+                    QAction::Online(song) => this.play_browsed_online(song.clone(), cx),
                     QAction::QueuedOnline(song) => this.play_queued_online(song, cx),
                     QAction::Manual { id, .. } => this.play_manual_entry(*id, cx),
                 }
@@ -4237,7 +4287,7 @@ impl AppState {
                 .when(tight, |btn| btn.size(px(30.0)))
                 .flex_none(),
             )
-            .child(
+            .when(show_album || self.album_tools, |entry|entry.child(
                 Button::new(
                     ElementId::Name(format!("hub:album:tag:{row}").into()),
                     "编辑标签与封面",
@@ -4270,6 +4320,7 @@ impl AppState {
                 .into_element(palette, metrics)
                 .when(tight, |btn| btn.size(px(30.0)))
                 .flex_none(),
+            )
             )
             .when_some(playlist_reorder, |el, (pl_id, total_len)| {
                 let up_id = pl_id.clone();
@@ -4351,6 +4402,7 @@ impl AppState {
         let palette = self.palette();
         let focus = self.focus.get("hub:detail:back", cx);
         let stacked = header_cover.is_some();
+        let large = !stacked && self.hub_album.is_some() && self.vh>560.;
         let back_btn = Button::new("hub:detail:back".into(), if stacked { "返回曲库" } else { "收起" })
             .leading_icon(IconSource::builtin(IconKind::ChevronLeft), 13.0)
             .variant(ButtonVariant::Ghost)
@@ -4382,15 +4434,16 @@ impl AppState {
         }
 
         let header = div().w_full().flex_none().flex().flex_col()
-            .gap(px(if stacked { 6.0 } else { 10.0 }))
+            .gap(px(if stacked { 6.0 } else if large{17.}else{10.}))
+            .when(large,|r|r.mt(px(13.)))
             .when_some(header_cover, |head, side| head.h(px(side)).pl(px(side + 12.0)))
             .child(div().flex().items_center().justify_between().gap(px(8.0))
                 .child(div().min_w_0().flex_1().flex().flex_col().gap(px(2.0))
-                    .child(div().text_size(px(if stacked { 17.0 } else { 20.0 }))
-                        .line_height(px(if stacked { 22.0 } else { 26.0 }))
+                    .child(div().text_size(px(if stacked { 17.0 } else if large { 31. } else { 20.0 }))
+                        .line_height(px(if stacked { 22.0 } else if large{42.}else { 26.0 }))
                         .truncate().font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(palette.text)).child(title.to_owned()))
-                    .child(div().text_size(px(11.0)).line_height(px(15.0)).truncate()
+                    .child(div().text_size(px(if large{13.}else{11.})).line_height(px(if large{20.}else{15.})).truncate()
                         .text_color(rgb(palette.text_muted)).child(subtitle.to_owned())))
                 .child(back_btn))
             .when(has_actions, |panel| panel.child(actions_bar));
@@ -4408,6 +4461,9 @@ impl AppState {
         let detail = if self.hub_playlist.is_some() { self.pl_mix.value().clamp(0.0, 1.0) } else { 0.0 };
         let pad = (w * 0.055).min(h * 0.11).clamp(8.0, 22.0);
         let available = (w - 2.0 * pad).max(1.0);
+        if self.studio.section != crate::state::studio::Section::Lists && self.hub_playlist.is_none() {
+            return self.render_studio([x,y,w,h],pad,progress,cx);
+        }
         let side = (available * 0.60).min(730.0);
         let preview_density = smooth_progress(h, 98.0, 152.0);
         let artwork = lerp((w * 0.16).clamp(22.0, lerp(23.0, 52.0, preview_density)), 54.0, progress);
@@ -4424,7 +4480,11 @@ impl AppState {
         if let Some(home) = self.online_home.as_ref().filter(|home| !home.lists.is_empty()) {
             for (i, list) in home.lists.iter().enumerate() {
                 let title = list.name.clone();
-                let artist = list.count.map(|count| format!("{count} 首")).unwrap_or_default();
+                let artist = if list.kind == netease::ListKind::Radar {
+                    "根据听歌喜好自动续播".into()
+                } else {
+                    list.count.map(|count| format!("{count} 首")).unwrap_or_default()
+                };
                 let cover = self.online_covers.get(&list.cover_key).cloned();
                 lists = lists.child(
                     div().id(ElementId::Name(format!("hub:recommendation:{i}").into()))
@@ -4454,9 +4514,9 @@ impl AppState {
             let focus = self.focus.get("hub:recommendation:login", cx);
             lists = lists
                 .child(div().text_size(px(12.0)).text_color(rgb(palette.text_muted))
-                    .child("登录后查看每日推荐与雷达歌单"))
+                    .child(if self.sources.active()=="netease"{"登录后查看每日推荐与私人漫游"}else{"在设置中添加音源，登录后查看歌单"}))
                 .child(div().flex().child(
-                    Button::new("hub:recommendation:login".into(), "连接网易云")
+                    Button::new("hub:recommendation:login".into(), if self.sources.active().is_empty(){"添加音源".to_string()}else{format!("连接{}",self.sources.short())})
                         .variant(ButtonVariant::Secondary).focus(&focus)
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
@@ -4476,9 +4536,22 @@ impl AppState {
                 .when(scroll_ready, |list| list.overflow_y_scroll().track_scroll(&self.hub_recommendations_scroll))
                 .child(lists));
         if detail > 0.005 {
-            let rows = if self.online_songs.is_empty() {
+            let rows = if let CollectionLoad::Failed(error) = &self.sources.collection_load {
+                div().flex().items_center().gap(px(12.)).text_size(px(12.)).text_color(rgb(palette.text_muted))
+                    .child(error.clone())
+                    .child(Button::new("hub:playlist:retry".into(), "重新加载")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.request_collection();
+                            cx.notify();
+                        })).into_element(palette, self.metrics()))
+                    .into_any_element()
+            } else if self.online_songs.is_empty() {
                 div().text_size(px(12.0)).text_color(rgb(palette.text_muted))
-                    .child(self.online_status.clone()).into_any_element()
+                    .child(if matches!(self.sources.collection_load, CollectionLoad::Loading) {
+                        "正在加载歌单…"
+                    } else {
+                        "歌单暂无歌曲"
+                    }).into_any_element()
             } else {
                 uniform_list("hub:playlist:tracks", self.online_songs.len(),
                     cx.processor(|this, visible: Range<usize>, _, cx| {
@@ -4508,7 +4581,7 @@ impl AppState {
                 let songs_play = self.online_songs.clone();
                 let songs_shuf = self.online_songs.clone();
                 vec![
-                    Button::new("hub:playlist:play-all".into(), "播放全部")
+                    Button::new("hub:playlist:play-all".into(), if self.browsing_fm { "开始漫游" } else { "播放全部" })
                         .leading_icon(IconSource::builtin(IconKind::Play), 13.0)
                         .variant(ButtonVariant::Primary)
                         .pill()
@@ -4530,7 +4603,10 @@ impl AppState {
                         .into_any_element(),
                 ]
             };
-            let drawer = self.canvas_detail(&title, &format!("{} 首", self.online_songs.len()), rows, online_actions, None, cx);
+            let subtitle = if self.browsing_fm {
+                if self.personal_fm_active() { self.fm_caption().to_owned() } else { "播放时自动推荐新歌".to_owned() }
+            } else { format!("{} 首", self.online_songs.len()) };
+            let drawer = self.canvas_detail(&title, &subtitle, rows, online_actions, None, cx);
             body = body.child(div().w(px(side * detail)).overflow_hidden().opacity(detail)
                 .child(div().relative().w(px(side)).h_full().overflow_hidden()
                     .child(continuous_background(RadiusScale::SHEET, rgb(palette.card)))
@@ -4543,9 +4619,9 @@ impl AppState {
         }
         self.canvas_frame(RECOMMENDATIONS, [x, y, w, h], cx)
             .p(px(pad)).flex().flex_col().gap(px(pad * 0.6))
-            .child(self.canvas_heading(IconKind::Playlist, "每日推荐", if show_counts {
-                if self.login_confirmed {"本地 · 网易云音乐"} else {"根据本地曲库与聆听记录"}.into()
-            } else { String::new() }, w, progress))
+            .when(progress>0.56 && self.hub_playlist.is_none(),|d|d.child(self.studio_tabs(available,cx)))
+            .when(progress<=0.56 || self.hub_playlist.is_some(),|d|d.child(self.canvas_heading(IconKind::Playlist,"推荐歌单",
+                if show_counts { self.sources.name().to_owned() } else {String::new()},w,progress)))
             .child(body).into_any_element()
     }
 
@@ -4561,16 +4637,16 @@ impl AppState {
             self.recommendation_mix.jump_to(0.0);
             self.recommendation_mix.retarget(1.0);
         }
+        self.browsing_fm = list.kind == netease::ListKind::Radar;
         self.online_title = list.name.clone();
         self.recommendation_tracks_scroll = gpui::UniformListScrollHandle::new();
+        self.sources.collection_key = Some(list.cover_key.clone());
+        self.sources.collection_load = CollectionLoad::Ready;
         self.online_songs = match list.kind {
             netease::ListKind::Daily => home.daily.clone(),
             netease::ListKind::Radar => home.fm.clone(),
             netease::ListKind::Playlist => {
-                if let Some(worker) = &self.netease {
-                    let _ = worker.tx.send(netease::Req::OpenCollection(list.index));
-                }
-                self.online_status = "正在加载歌单…".into();
+                self.request_collection();
                 Vec::new()
             }
         };
@@ -4816,7 +4892,10 @@ impl AppState {
                                 .text_color(rgb(palette.text_muted))
                                 .opacity(mid_t)
                                 .min_w_0().truncate()
-                                .child(if expanded && w > 480. {
+                                .child(if self.personal_fm_active() {
+                                    let station = if self.mixed_fm() { "混合漫游" } else { "私人漫游" };
+                                    if expanded { format!("{station} · {}", self.fm_caption()) } else { station.into() }
+                                } else if expanded && w > 480. {
                                     format!("接下来 {queue_len} 首")
                                 } else if expanded {
                                     String::new()
@@ -4845,7 +4924,7 @@ impl AppState {
                     div().text_size(px(12.0)).text_color(rgb(palette.text_muted))
                         .when(expanded, |d| d.flex_1().flex().flex_col().gap(px(12.)).items_center().justify_center()
                             .child(Icon::builtin(IconKind::Queue, 30., palette.text_muted).into_element()))
-                        .child(if expanded { "在曲目旁选择「下一首」或「队尾」即可排队" } else { "暂无曲目" }),
+                        .child(if self.personal_fm_active() { self.fm_caption() } else if expanded { "在曲目旁选择「下一首」或「队尾」即可排队" } else { "暂无曲目" }),
                 )),
         )
         .into_any_element()
@@ -5247,7 +5326,7 @@ impl AppState {
             ("详情".into(), String::new())
         } else {
             match e.room {
-                Room::Home => ("首页".into(), "网易云在线".into()),
+                Room::Home => ("首页".into(), self.sources.name().into()),
                 Room::Library => ("曲库".into(), String::new()),
                 Room::Play => (
                     "正在播放".into(),
@@ -5424,9 +5503,9 @@ impl AppState {
                                         .text_size(px(12.0))
                                         .text_color(rgb(palette.text))
                                         .child(if self.login_confirmed {
-                                            "网易云音乐 · 已登录"
+                                            format!("{} · 已登录",self.sources.name())
                                         } else {
-                                            "网易云音乐 · 未登录"
+                                            format!("{} · 未登录",self.sources.name())
                                         }),
                                 ),
                         )
@@ -5504,14 +5583,12 @@ impl AppState {
             }
         };
         let size = 96.0;
-        let img: AnyElement = match cover {
-            Some(img) => Self::collection_artwork(Some(img), size, *palette),
-            None => artwork_placeholder(size, rgba(0x1a1d2210))
-                .text_size(px(24.0))
-                .text_color(rgb(palette.text_muted))
-                .child(title.chars().next().unwrap_or('♪').to_string())
-                .into_any_element(),
+        let source = match kind {
+            LibKind::Albums => self.album_shelf.get(idx).and_then(|a| a.indices.first().copied()),
+            LibKind::Artists => self.artist_shelf.get(idx).and_then(|a| a.indices.first().copied()),
+            LibKind::Songs => Some(idx),
         };
+        let img = self.shelf_sleeve(cover, source, size);
         div()
             .flex()
             .flex_col()
@@ -5569,7 +5646,7 @@ impl AppState {
 
         let header: AnyElement = if let Some(home) = &online {
             let nick = if home.nickname.is_empty() {
-                "网易云".to_string()
+                self.sources.short().to_string()
             } else {
                 home.nickname.clone()
             };
@@ -5589,7 +5666,7 @@ impl AppState {
                     div()
                         .text_size(px(11.0))
                         .text_color(rgb(palette.text_muted))
-                        .child("每日推荐 / 私人雷达 / 歌单"),
+                            .child(if self.sources.active()=="netease"{"每日推荐 / 私人漫游 / 歌单"}else{self.sources.name()}),
                 )
                 .into_any_element()
         } else {
@@ -5608,7 +5685,7 @@ impl AppState {
                     div()
                         .text_size(px(11.0))
                         .text_color(rgb(palette.text_muted))
-                        .child("登录网易云后同步每日推荐与歌单"),
+                        .child(if self.sources.active().is_empty(){"请在设置中添加音乐源".to_string()}else{format!("登录{}后同步歌单",self.sources.name())}),
                 )
                 .into_any_element()
         };
@@ -5627,23 +5704,21 @@ impl AppState {
                 for (j, l) in chunk.iter().enumerate() {
                     let i = ci * cols + j;
                     let cover = self.online_covers.get(&l.cover_key).cloned();
-                    let img: AnyElement = match cover {
+                    let img = match cover {
                         Some(img) => Self::collection_artwork(Some(img), tw, palette),
-                        None => artwork_placeholder(tw, rgb(palette.card))
-                            .text_size(px((tw * 0.30).max(14.0)))
-                            .text_color(rgb(palette.text))
-                            .child(l.name.chars().next().unwrap_or('云').to_string())
-                            .into_any_element(),
+                        None => Self::glass_cover(Sleeve::new(&l.name, "", palette.is_dark()), tw).into_any_element(),
                     };
                     let kind = l.kind;
-                    let idx = l.index;
+                    let key = l.cover_key.clone();
                     let daily = home.daily.clone();
                     let fm = home.fm.clone();
+                    let detail_title = l.name.clone();
                     let name = l.name.clone();
-                    let count_label = l
-                        .count
-                        .map(|c| format!("{c} 首"))
-                        .unwrap_or_else(|| "歌单".into());
+                    let count_label = if kind == netease::ListKind::Radar {
+                        "自动续播".to_owned()
+                    } else {
+                        l.count.map(|c| format!("{c} 首")).unwrap_or_else(|| "歌单".into())
+                    };
                     row = row.child(
                         div()
                             .id(ElementId::Name(format!("hub:online:{i}").into()))
@@ -5654,6 +5729,9 @@ impl AppState {
                             .gap(px(4.0))
                             .on_click(cx.listener(move |this, _, _, cx| match kind {
                                 netease::ListKind::Daily => {
+                                    this.sources.collection_key = Some(key.clone());
+                                    this.sources.collection_load = CollectionLoad::Ready;
+                                    this.browsing_fm = false;
                                     this.online_title = "每日推荐".into();
                                     this.online_songs = daily.clone();
                                     this.online_open = true;
@@ -5661,17 +5739,20 @@ impl AppState {
                                     cx.notify();
                                 }
                                 netease::ListKind::Radar => {
-                                    this.online_title = "私人雷达".into();
+                                    this.sources.collection_key = Some(key.clone());
+                                    this.sources.collection_load = CollectionLoad::Ready;
+                                    this.browsing_fm = true;
+                                    this.online_title = netease::FM_TITLE.into();
                                     this.online_songs = fm.clone();
                                     this.online_open = true;
                                     this.online_status = "点击歌曲开始播放".into();
                                     cx.notify();
                                 }
                                 netease::ListKind::Playlist => {
-                                    if let Some(w) = &this.netease {
-                                        let _ = w.tx.send(netease::Req::OpenCollection(idx));
-                                    }
-                                    this.online_status = "正在打开歌单…".into();
+                                    this.sources.collection_key = Some(key.clone());
+                                    this.online_title = detail_title.clone();
+                                    this.online_songs.clear();
+                                    this.request_collection();
                                     cx.notify();
                                 }
                             }))
@@ -5698,7 +5779,7 @@ impl AppState {
         } else {
             let recs: [(&str, &str, usize); 4] = [
                 ("每日推荐", "登录后同步", 0),
-                ("私人雷达", "登录后同步", 1),
+                (if self.sources.active()=="netease"{netease::FM_TITLE}else{"我的歌单"}, "登录后同步", 1),
                 ("深夜 City Pop", "示例歌单", 2),
                 ("黄昏后摇", "示例歌单", 3),
             ];
@@ -5707,14 +5788,7 @@ impl AppState {
             for (ri, (title, sub, track)) in recs.iter().enumerate() {
                 let track = *track;
                 let cover = self.cover_of(track);
-                let img: AnyElement = match cover {
-                    Some(img) => Self::collection_artwork(Some(img), rec_w, palette),
-                    None => artwork_placeholder(rec_w, rgb(palette.card))
-                        .text_size(px((rec_w * 0.30).max(12.0)))
-                        .text_color(rgb(palette.text))
-                        .child(title.chars().next().unwrap_or('云').to_string())
-                        .into_any_element(),
-                };
+                let img = self.shelf_sleeve(cover, Some(track), rec_w);
                 rec_row = rec_row.child(
                     div()
                         .id(ElementId::Name(format!("hub:rec:{ri}").into()))
@@ -5851,16 +5925,16 @@ impl AppState {
 
         let account_label = if let Some(home) = &self.online_home {
             if home.nickname.is_empty() {
-                "网易云音乐 · 已登录".to_string()
+                format!("{} · 已登录",self.sources.name())
             } else {
-                format!("网易云音乐 · {}", home.nickname)
+                format!("{} · {}",self.sources.name(), home.nickname)
             }
         } else if self.login_confirmed {
-            "网易云音乐 · 已登录".to_string()
+            format!("{} · 已登录",self.sources.name())
         } else {
-            "网易云音乐 · 未登录".to_string()
+            format!("{} · 未登录",self.sources.name())
         };
-        let account_action = if self.login_confirmed {
+        let account_action = if self.sources.active().is_empty(){"添加音源"}else if self.login_confirmed {
             "账号"
         } else {
             "扫码登录"
@@ -5989,14 +6063,14 @@ impl AppState {
             if so < 0.02 {
                 continue;
             }
-            let (title, sub, cover, glyph) = match self.hub_lib_kind {
+            let (title, sub, cover, source) = match self.hub_lib_kind {
                 LibKind::Songs => {
                     let t = &self.tracks[i];
                     (
                         t.title.clone(),
                         format!("{} · {}", t.artist, clock(t.duration)),
                         self.cover_of(i),
-                        false,
+                        Some(i),
                     )
                 }
                 LibKind::Albums => {
@@ -6005,7 +6079,7 @@ impl AppState {
                         a.title.clone(),
                         format!("{} · {} 首", a.artist, a.indices.len()),
                         a.indices.first().and_then(|&t| self.cover_of(t)),
-                        false,
+                        a.indices.first().copied(),
                     )
                 }
                 LibKind::Artists => {
@@ -6014,23 +6088,12 @@ impl AppState {
                         a.name.clone(),
                         format!("{} 专辑 · {} 首", a.albums.len(), a.indices.len()),
                         a.indices.first().and_then(|&t| self.cover_of(t)),
-                        true,
+                        a.indices.first().copied(),
                     )
                 }
             };
             let cover_w = (tw - 16.0).min(th - 52.0).clamp(56.0, 130.0);
-            let img: AnyElement = match cover {
-                Some(img) => Self::collection_artwork(Some(img), cover_w, palette),
-                None => artwork_placeholder(cover_w, rgba(0x1a1d2210))
-                    .text_size(px((cover_w * 0.38).max(12.0)))
-                    .text_color(rgb(palette.text_muted))
-                    .child(if glyph {
-                        title.chars().next().unwrap_or('♪').to_string()
-                    } else {
-                        "♪".into()
-                    })
-                    .into_any_element(),
-            };
+            let img = self.shelf_sleeve(cover, source, cover_w);
             let kind = self.hub_lib_kind;
             let mut tile = div()
                 .id(ElementId::Name(format!("hub:tile:{i}").into()))
@@ -6135,14 +6198,14 @@ impl AppState {
             if so < 0.02 {
                 continue;
             }
-            let (title, sub, cover, glyph) = match self.hub_lib_kind {
+            let (title, sub, cover, source) = match self.hub_lib_kind {
                 LibKind::Songs => {
                     let t = &self.tracks[i];
                     (
                         t.title.clone(),
                         format!("{} · {}", t.artist, clock(t.duration)),
                         self.cover_of(i),
-                        false,
+                        Some(i),
                     )
                 }
                 LibKind::Albums => {
@@ -6151,7 +6214,7 @@ impl AppState {
                         a.title.clone(),
                         format!("{} · {} 首", a.artist, a.indices.len()),
                         a.indices.first().and_then(|&t| self.cover_of(t)),
-                        false,
+                        a.indices.first().copied(),
                     )
                 }
                 LibKind::Artists => {
@@ -6160,23 +6223,12 @@ impl AppState {
                         a.name.clone(),
                         format!("{} 专辑 · {} 首", a.albums.len(), a.indices.len()),
                         a.indices.first().and_then(|&t| self.cover_of(t)),
-                        true,
+                        a.indices.first().copied(),
                     )
                 }
             };
             let cover_w = (tw - 16.0).min(th - 52.0).clamp(56.0, 130.0);
-            let img: AnyElement = match cover {
-                Some(img) => Self::collection_artwork(Some(img), cover_w, palette),
-                None => artwork_placeholder(cover_w, rgba(0x1a1d2210))
-                    .text_size(px((cover_w * 0.38).max(12.0)))
-                    .text_color(rgb(palette.text_muted))
-                    .child(if glyph {
-                        title.chars().next().unwrap_or('♪').to_string()
-                    } else {
-                        "♪".into()
-                    })
-                    .into_any_element(),
-            };
+            let img = self.shelf_sleeve(cover, source, cover_w);
             let mut tile = div()
                 .absolute()
                 .left(px(GRID_PAD + sx))
@@ -6266,18 +6318,7 @@ impl AppState {
         let cover_size = cover_base * (0.30 + 0.70 * smooth);
         let content_op = ((prog - 0.30) / 0.70).clamp(0.0, 1.0);
 
-        let cover_el: AnyElement = match cover {
-            Some(img) => Self::collection_artwork(Some(img), cover_size, palette),
-            None => {
-                let pal = self.displayed_art_light();
-                artwork_placeholder(cover_size, linear_gradient(
-                    140.0,
-                    linear_color_stop(color_alpha(pal[0], 0x22), 0.0),
-                    linear_color_stop(color_alpha(pal[2], 0x0c), 1.0),
-                ))
-                    .into_any_element()
-            }
-        };
+        let cover_el = self.shelf_sleeve(cover, indices.first().copied(), cover_size);
 
         let playall_focus = self.focus.get("hub.entity.playall", cx);
         let first_track = indices.first().copied();
@@ -6548,11 +6589,6 @@ impl AppState {
         let cover_size = lerp(hero_cover, lyric_cover, migration).min(cover_width).max(1.0);
 
         let pal = self.displayed_art_light();
-        let placeholder = linear_gradient(
-            140.0,
-            linear_color_stop(color_alpha(pal[0], 0x26), 0.0),
-            linear_color_stop(color_alpha(pal[2], 0x0d), 1.0),
-        );
         let breath = self.play_breath.value().clamp(0.0, 1.0);
         let pulse = if self.reduced { 0.0 } else { self.audio_energy.0 * 0.008 * breath };
         let visual_scale = lerp(0.935, 1.0, breath) * (1.0 + pulse);
@@ -6567,7 +6603,7 @@ impl AppState {
         let img = if let Some(transfer) = self.shared_album_art() {
             transfer.player_slot(cover_size, display_cover)
         } else {
-            self.moving_artwork(cover_size, display_cover, placeholder.into(), glow_shadow)
+            self.moving_artwork(cover_size, display_cover, glow_shadow)
         };
 
         let rain_mode = matches!(
@@ -6902,7 +6938,7 @@ impl AppState {
         };
         let versions = button("hub:lyrics:versions", if sources.menu_open { "收起版本" } else { "歌词版本" }, sources.menu_open, sources.ready);
         let import = button("hub:lyrics:import", "导入歌词…", false, sources.ready);
-        let search = button("hub:lyrics:search", if sources.searching { "正在搜索…" } else { "搜索网易云版本" }, false, sources.ready && !sources.searching);
+        let search = button("hub:lyrics:search", if sources.searching { "正在搜索…" } else { "搜索在线版本" }, false, sources.ready && !sources.searching);
         let offset_buttons = [
             (button("hub:lyrics:earlier", "提前 100 ms", false, sources.ready && offset > -OFFSET_LIMIT_MS), Some(-100)),
             (button("hub:lyrics:later", "延后 100 ms", false, sources.ready && offset < OFFSET_LIMIT_MS), Some(100)),
@@ -6964,7 +7000,7 @@ impl AppState {
             for (index, song) in sources.candidates.iter().enumerate() {
                 let id = format!("hub:lyrics:preview:{index}");
                 let focus = self.focus.get(&id, cx);
-                let mut details = song.artist.clone();
+                let mut details = format!("{} · {}",crate::catalog::short(&song.provider),song.artist);
                 if !song.album.is_empty() {
                     details.push_str(&format!(" · {}", song.album));
                 }
@@ -6987,7 +7023,7 @@ impl AppState {
     fn render_settings_room(&mut self, w: f32, h: f32, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let width = (w - 24.).max(1.);
         let nav = self.settings_nav(width.min(624.), cx);
-        let body = self.render_settings_body(width, self.palette(), self.metrics(), cx);
+        let body = self.render_settings_body(width, self.palette(), self.metrics(), _window, cx);
         div().w(px(w)).h(px(h)).p(px(12.)).flex().flex_col().gap(px(10.))
             .child(nav)
             .child(div().flex_1().min_h_0().w_full().child(body))
@@ -8226,10 +8262,10 @@ impl AppState {
         use crate::state::{SearchScope, SearchSelection};
         let palette = self.palette();
         let metrics = self.metrics();
-        let width = (self.vw - 48.0).clamp(270.0, 640.0);
+        let width = (self.vw - 48.0).clamp(270.0, 756.0);
         let query_empty = self.result_query.trim().is_empty();
         let compact = self.vh < 432.0;
-        let height = (self.vh - if compact { 24.0 } else { 96.0 }).clamp(220.0, 564.0);
+        let height = (self.vh - if compact { 24.0 } else { 96.0 }).clamp(220.0, 648.0);
         let padding = if compact { 14.0 } else { 18.0 };
         let gap = if compact { 7.0 } else { 10.0 };
         let destination = [(self.vw - width) * 0.5, (self.vh - height) * 0.5, width, height];
@@ -8261,7 +8297,7 @@ impl AppState {
         };
         let scopes = [SearchScope::All, SearchScope::Local, SearchScope::Clips, SearchScope::Online];
         let scope = scopes.iter().position(|scope| *scope == self.search_scope).unwrap_or(0);
-        let filters = Tabs::new("hub:search:scope".into(), ["全部", "本地曲库", "片段", "网易云"].map(str::to_owned).to_vec(),
+        let filters = Tabs::new("hub:search:scope".into(), ["全部", "本地曲库", "片段", "在线"].map(str::to_owned).to_vec(),
             scope, &self.focus.get("hub.search.scope", cx), move |this: &mut Self, index, window, cx| {
                 let scope = scopes[index];
                 if this.search_scope != scope {
@@ -8373,33 +8409,17 @@ impl AppState {
                 }
             }
             if !self.search_online.is_empty() {
-                list = list.child(reveal_item(header(format!("网易云 · {}", self.search_online.len()))
+                let total = self.results.groups.iter().map(|g|g.versions.len()).sum::<usize>();
+                let status = if self.search_loading {
+                    format!("    ·    已返回 {}/{} 个平台",self.results.responded,self.results.providers.len())
+                } else {
+                    self.search_error.as_ref().map_or(String::new(),|e|format!("    ·    {e}"))
+                };
+                list = list.child(reveal_item(header(format!("在线 · {} 首歌曲  /  {} 个版本{status}",self.search_online.len(),total))
                     .into_any_element(), RESULT_HEADER_HEIGHT, online_reveal));
-                for (index, song) in self.search_online.iter().enumerate() {
-                    let dl_song = song.clone();
-                    let item = row(false, index, song.title.clone(),
-                        format!("{} · {}", song.artist, song.album), song.duration)
-                        .child(
-                            Button::new(ElementId::Name(format!("search:download-track:{index}").into()), "下载单曲")
-                                .leading_icon(IconSource::builtin(IconKind::Download), 12.5)
-                                .variant(ButtonVariant::Tinted).pill().disabled(self.album_downloading)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    if this.search_generation == generation {
-                                        this.download_online_track(dl_song.clone(), cx);
-                                    }
-                                })).into_element(palette, metrics))
-                        .when_some(song.album_id.clone(), |row, id| row.child(
-                            Button::new(ElementId::Name(format!("search:download-album:{index}").into()), "下载专辑")
-                                .leading_icon(IconSource::builtin(IconKind::Disc), 12.5)
-                                .variant(ButtonVariant::Secondary).pill().disabled(self.album_downloading)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    if this.search_generation == generation {
-                                        this.download_online_album(id.clone(), cx);
-                                    }
-                                })).into_element(palette, metrics)));
-                    list = list.child(reveal_item(item.into_any_element(), RESULT_ROW_HEIGHT, online_reveal));
+                for (index, _) in self.search_online.iter().enumerate() {
+                    let (item, height) = self.search_online_row(index, width - 2.0 * padding, cx);
+                    list = list.child(reveal_item(item, height, online_reveal));
                 }
             }
             if self.local_search_pending() && self.search_scope != SearchScope::Online {
@@ -8408,7 +8428,7 @@ impl AppState {
                 list = list.child(header("正在索引本地歌词，完成后自动更新…".into()));
             }
             if self.search_loading {
-                list = list.child(header("正在搜索网易云…".into()));
+                list = list.child(header(format!("正在搜索  {} / {} 个平台", self.results.responded, self.results.providers.len())));
             } else if let Some(error) = &self.search_error {
                 let retry_focus = self.focus.get("hub.search.retry", cx);
                 list = list.child(div().flex().child(Button::new("hub:search:retry".into(), error.clone())
@@ -8502,6 +8522,7 @@ impl AppState {
                 .child(div().w(px(width)).h(px(height)).flex_none().p(px(padding)).flex().flex_col().gap(px(gap)).opacity(content_opacity)
                 .child(search_header)
                 .child(filters)
+                .when(!command_only && matches!(self.search_scope, SearchScope::All | SearchScope::Online) && self.sources.selection.added.len() > 1, |panel| panel.child(self.catalog_filter(width - 2.0 * padding, cx)))
                 .when(!self.album_download_status.is_empty(), |panel| panel.child(header(self.album_download_status.clone())))
                 .child(list)
                 .when(!query_empty && !compact, |panel| panel.child(
@@ -8564,7 +8585,7 @@ impl AppState {
             |this, row, _window, cx| {
                 if let Some(song) = this.online_songs.get(row).cloned() {
                     this.online_sel = Some(row);
-                    this.play_online(song, cx);
+                    this.play_browsed_online(song, cx);
                 }
             },
             move |this, event, _window, cx| {
@@ -8576,7 +8597,7 @@ impl AppState {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                     if let Some(song) = this.online_songs.get(cur).cloned() {
                         this.online_sel = Some(cur);
-                        this.play_online(song, cx);
+                        this.play_browsed_online(song, cx);
                     }
                     return;
                 }
@@ -8604,7 +8625,8 @@ impl AppState {
         .size(326.0, viewport)
         .row_height(40.0, 2.0)
         .into_element(palette, metrics, cx);
-        let more = format!("共 {} 首 · 滚轮/方向键翻阅", self.online_songs.len());
+        let more = if self.browsing_fm { "私人漫游 · 自动续播".into() }
+            else { format!("共 {} 首 · 滚轮/方向键翻阅", self.online_songs.len()) };
 
         div()
             .absolute()
@@ -8672,7 +8694,17 @@ impl AppState {
         let confirmed = self.login_confirmed;
         let qr = self.login_qr.clone();
 
-        let qr_el: AnyElement = if confirmed {
+        let qr_el: AnyElement = if self.sources.active().is_empty() {
+            let mut options=div().w_full().flex().flex_col().gap(px(7.0));
+            for a in crate::music_sources::CATALOG{
+                options=options.child(Button::new(ElementId::Name(format!("login:add:{}",a.id).into()),format!("添加{}",a.name))
+                 .variant(ButtonVariant::Secondary).on_click(cx.listener(move |s,_,_,cx|{
+                    s.select_source(a.id,cx);
+                    s.open_login(cx);
+                 })).into_element(palette,metrics));
+            }
+            options.into_any_element()
+        }else if confirmed {
             div()
                 .flex()
                 .items_center()
@@ -8705,7 +8737,7 @@ impl AppState {
                     .bg(rgba(0x1a1d220f))
                     .text_size(px(12.0))
                     .text_color(rgb(palette.text_muted))
-                    .child("二维码准备中…")
+                    .child(if self.sources.waiting_for_code{"二维码准备中…"}else{"请刷新二维码"})
                     .into_any_element(),
             }
         };
@@ -8715,9 +8747,10 @@ impl AppState {
             .focus(&close_focus)
             .on_click(cx.listener(|this, _, _, cx| this.close_login(cx)))
             .into_element(palette, metrics);
-        let refresh = Button::new(ElementId::Name("hub:login:refresh".into()), "刷新二维码")
+        let refresh = Button::new(ElementId::Name("hub:login:refresh".into()), if confirmed{"同步歌单"}else{"刷新二维码"})
             .variant(ButtonVariant::Secondary)
             .focus(&refresh_focus)
+            .disabled(self.sources.sync.running())
             .on_click(cx.listener(|this, _, _, cx| this.refresh_login(cx)))
             .into_element(palette, metrics);
 
@@ -8762,19 +8795,28 @@ impl AppState {
                                 div()
                                     .text_size(px(15.0))
                                     .text_color(rgb(palette.text))
-                                    .child("网易云音乐"),
+                                    .child(self.sources.name()),
                             )
                             .child(div().flex_1())
                             .child(close),
                     )
                     .child(qr_el)
+                    .when_some(self.sources.sync.note(), |card, note| {
+                        card.child(div().text_size(px(11.)).text_color(rgb(palette.text_muted)).child(note.to_owned()))
+                    })
                     .child(
                         div()
                             .text_size(px(11.0))
                             .text_color(rgb(palette.text_muted))
                             .child(status),
                     )
-                    .child(div().flex().flex_row().gap(px(8.0)).child(refresh)),
+                    .when(!self.sources.active().is_empty(),|card|card.child(div().flex().flex_row().gap(px(8.0)).child(refresh)
+                        .child(Button::new("hub:login:manage".into(),"管理音源").variant(ButtonVariant::Ghost)
+                          .on_click(cx.listener(|s,_,w,cx|{
+                              cx.stop_propagation();
+                              s.close_login(cx);
+                              s.execute_palette_command(command_palette::CommandId::MusicSources,w,cx);
+                          })).into_element(palette,metrics)))),
             )
             .into_any_element()
     }
@@ -8796,14 +8838,17 @@ impl AppState {
         }
     }
 
-    fn render_settings_entity(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_settings_entity(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette();
         let metrics = self.metrics();
         let rect = self.visual_card_rect(3);
         let (w, h) = (rect[2].max(1.0), rect[3].max(1.0));
         let page = self.card_page_progress(3);
         let [_, _, page_width, page_height] = self.page_rect();
-        let content_width = (page_width - 40.0).clamp(1.0, 1060.0);
+        let rail=page_width>=1058. && page_height>=466.;
+        let content_width = (page_width - 46.0).clamp(1.0, if rail {1320.}else{1060.});
+        let rail_width=if rail{(content_width*0.17).clamp(176.,210.)}else{0.};
+        let body_width=content_width-rail_width;
         let page_inset = (page_width - content_width) * 0.5;
         let inset = lerp((w * 0.06).clamp(8.0, 22.0), page_inset, page);
         let (bar_w, bar_h) = if page > 0.0 {
@@ -8857,14 +8902,23 @@ impl AppState {
             let nav_y = if stacked { header_y + header_h + 5. } else { header_y + 1. };
             let top = nav_y + 48.;
             let details_height = (page_height - top).max(1.0);
-            let nav = self.settings_nav(nav_width, cx);
-            frame = frame.child(div().absolute().top(px(nav_y)).left(px(inset + (content_width - nav_width) * 0.5))
-                .occlude().opacity(reveal).child(nav));
-            let details = self.render_settings_body(content_width, palette, metrics, cx);
+            if rail {
+                let sections=self.preference_rail(rail_width-19.,details_height,cx);
+                frame=frame
+                    .child(div().absolute().top(px(top)).left(px(inset-9.*(1.-reveal))).opacity(reveal).child(sections))
+                    .child(div().absolute().top(px(header_y)).h(px(header_h)).left(px(inset+rail_width))
+                        .w(px((body_width-85.).max(100.))).flex().items_center().opacity(reveal)
+                        .child(self.preference_heading()));
+            }else{
+                let nav=self.settings_nav(nav_width,cx);
+                frame = frame.child(div().absolute().top(px(nav_y)).left(px(inset + (content_width - nav_width) * 0.5))
+                    .occlude().opacity(reveal).child(nav));
+            }
+            let details=self.render_settings_body(body_width,palette,metrics,window,cx);
             let scroll = self.hub_settings_scroll.clone();
-            frame = frame.child(div().absolute().top(px(top)).bottom_0().left(px(inset)).right_0()
+            frame = frame.child(div().absolute().top(px(top)).bottom_0().left(px(inset+rail_width)).right_0()
                 .overflow_hidden().opacity(reveal)
-                .child(div().w(px(content_width)).h(px(details_height)).child(details))
+                .child(div().w(px(body_width)).h(px(details_height)).child(details))
                 .child(canvas(|_, _, _| (), move |b, _, win, _| {
                     let max = f32::from(scroll.max_offset().y);
                     if max < 10. { return; }
@@ -8874,7 +8928,7 @@ impl AppState {
                     let origin = gpui::point(b.origin.x, b.origin.y + px((height - thumb) * t));
                     let bounds = gpui::Bounds::new(origin, gpui::size(b.size.width, px(thumb)));
                     win.paint_quad(gpui::fill(bounds, color_alpha(palette.text_muted, 110)).corner_radii(px(2.)));
-                }).absolute().top_0().bottom(px(16.)).w(px(3.)).left(px(content_width + 7.))));
+                }).absolute().top_0().bottom(px(16.)).w(px(3.)).left(px(body_width + 7.))));
         }
         frame.into_any_element()
     }
@@ -8937,8 +8991,7 @@ impl AppState {
                     .hover(move |s| s.bg(rgba(palette.elevation().well_hover)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.audio_output.device_id != id || !this.snap.output_open {
-                            this.audio_output.device_id = id.clone();
-                            this.apply_audio_output(cx);
+                            this.select_output_device(id.clone(), cx);
                         }
                     }))
                     .flex()

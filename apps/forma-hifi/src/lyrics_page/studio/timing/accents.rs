@@ -118,7 +118,7 @@ impl Direction {
                     } else {
                         0.91
                     };
-                    return (art, Some(LyricFont::Song));
+                    return (art, Some(LyricFont::Marker));
                 }
                 let hit = self.plate == Some(7);
                 let close = self.plate == Some(8);
@@ -136,9 +136,9 @@ impl Direction {
                     art.rise = if still || close { 0. } else { -0.036 };
                     art.turn = if hit { side * 0.083 } else { 0. };
                     face = Some(if still || close {
-                        LyricFont::Song
+                        LyricFont::Marker
                     } else if symbol == Accent::Wake {
-                        LyricFont::Running
+                        LyricFont::Display
                     } else {
                         LyricFont::Auto
                     });
@@ -161,7 +161,7 @@ impl Direction {
                     };
                     art.turn = if hit && !latin { side * 0.075 } else { 0. };
                     if light || hit || (self.hero && !close && !still) {
-                        face = Some(LyricFont::Song);
+                        face = Some(LyricFont::Marker);
                     }
                 }
                 if !cjk(c) {
@@ -181,7 +181,7 @@ impl Direction {
                 if tall && self.hero {
                     face = Some(LyricFont::Sans);
                 } else if light {
-                    face = Some(LyricFont::Song);
+                    face = Some(LyricFont::Marker);
                 }
             }
             LyricStyle::Coast => {
@@ -201,12 +201,6 @@ impl Direction {
                 } else {
                     side * 0.084
                 };
-                if tall && !on_train && symbol == Accent::Wake {
-                    face = Some(LyricFont::Kai);
-                }
-                if light && !on_train {
-                    face = Some(LyricFont::Song);
-                }
             }
             LyricStyle::Monet => {
                 art.scale = if tall {
@@ -219,9 +213,9 @@ impl Direction {
                 art.rise = if self.vertical { 0. } else { side * 0.062 };
                 art.turn = side * 0.039;
                 if light || (!tall && !self.hero) {
-                    face = Some(LyricFont::Kai);
+                    face = Some(LyricFont::Marker);
                 } else if tall && symbol == Accent::Halo {
-                    face = Some(LyricFont::Running);
+                    face = Some(LyricFont::Display);
                 }
             }
             _ => {}
@@ -332,5 +326,16 @@ mod tests {
         .style_for("海", true, 1, 4);
         assert_eq!(car.rise, 0.);
         assert!(car.scale <= 1.12);
+
+        let shore = Direction {
+            style: LyricStyle::Coast,
+            plate: None,
+            ..dir
+        };
+        let (wake, wake_face) = shore.style_for("海", true, 1, 4);
+        let (particle, particle_face) = shore.style_for("的", false, 0, 4);
+        assert_eq!(wake.accent, Accent::Wake);
+        assert!(wake.scale > particle.scale && wake.rise < 0.);
+        assert!(wake_face.is_none() && particle_face.is_none());
     }
 }

@@ -125,7 +125,9 @@ impl GpuContext {
 }
 
 pub mod atlas;
+pub mod night;
 pub mod oil_stage;
+mod rain;
 pub mod reels;
 
 mod precompiled {
@@ -364,7 +366,7 @@ fn update_tex2d_r8(ctx: &ID3D11DeviceContext, tex: &ID3D11Texture2D, width: u32,
 }
 
 fn unbind_cs(ctx: &ID3D11DeviceContext) {
-    let empty_srvs: [Option<ID3D11ShaderResourceView>; 4] = [None, None, None, None];
+    let empty_srvs: [Option<ID3D11ShaderResourceView>; 5] = [None, None, None, None, None];
     let empty_uav: [Option<ID3D11UnorderedAccessView>; 1] = [None];
     unsafe {
         ctx.CSSetShaderResources(0, Some(&empty_srvs));
@@ -413,12 +415,11 @@ impl D3D11Target {
             ctx.Map(&self.staging, 0, D3D11_MAP_READ, flags, Some(&mut mapped))?;
             let row_bytes = self.width as usize * 4;
             let src_pitch = mapped.RowPitch as usize;
-            let mut pixels = vec![0u8; row_bytes * self.height as usize];
+            let mut pixels = Vec::with_capacity(row_bytes * self.height as usize);
             let base = mapped.pData.cast::<u8>();
             for y in 0..self.height as usize {
                 let src = std::slice::from_raw_parts(base.add(y * src_pitch), row_bytes);
-                let dst = &mut pixels[y * row_bytes..(y + 1) * row_bytes];
-                dst.copy_from_slice(src);
+                pixels.extend_from_slice(src);
             }
             ctx.Unmap(&self.staging, 0);
             Ok(pixels)
@@ -611,7 +612,7 @@ struct PyramidStep {
 }
 
 struct Pyramid {
-    input: ID3D11Texture2D,
+    input: Option<ID3D11Texture2D>,
     width: u32,
     height: u32,
     _levels: [ID3D11Texture2D; 3],
@@ -620,41 +621,20 @@ struct Pyramid {
     frame: Option<Arc<BlurredBackdrop>>,
 }
 
-struct KawaseBlur {
-    ctx_ref: &'static GpuContext,
-    down: ID3D11ComputeShader,
-    up: ID3D11ComputeShader,
-    sampler: ID3D11SamplerState,
-    cache: Mutex<Option<Pyramid>>,
-}
-
-impl KawaseBlur {
-    fn new(ctx_ref: &'static GpuContext) -> Option<Self> {
-        let src = include_str!("dual_kawase.hlsl");
-        let down = load_cs(&ctx_ref.device, precompiled::KAWASE_DOWN_CS, src, "down")?;
-        let up = load_cs(&ctx_ref.device, precompiled::KAWASE_UP_CS, src, "up")?;
-        let sampler = create_linear_sampler(&ctx_ref.device)?;
-        Some(Self {
-            ctx_ref,
-            down,
-            up,
-            sampler,
-            cache: Mutex::new(None),
-        })
-    }
-
-    fn pyramid(&self, width: u32, height: u32) -> Option<Pyramid> {
-        let device = &self.ctx_ref.device;
-        let input = create_tex2d(
-            device,
-            width,
-            height,
-            DXGI_FORMAT_R8G8B8A8_UNORM,
-            D3D11_BIND_SHADER_RESOURCE.0 as u32,
-            D3D11_USAGE_DEFAULT,
-            None,
-        )?;
-        let input_srv = create_srv(device, &input)?;
+impl Pyramid {
+    // A native stage already has a shader-readable output texture. The first
+    // downsample can consume it directly, skipping the CPU upload surface.
+    fn new(device: &ID3D11Device, width: u32, height: u32, source: Option<&ID3D11ShaderResourceView>) -> Option<Self> {
+        let (input, input_srv) = if let Some(srv) = source {
+            (None, srv.clone())
+        } else {
+            let texture = create_tex2d(
+                device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM,
+                D3D11_BIND_SHADER_RESOURCE.0 as u32, D3D11_USAGE_DEFAULT, None,
+            )?;
+            let srv = create_srv(device, &texture)?;
+            (Some(texture), srv)
+        };
         let dims = [2u32, 4, 8].map(|s| (width.div_ceil(s), height.div_ceil(s)));
         let half = create_tex2d(
             device,
@@ -723,7 +703,7 @@ impl KawaseBlur {
             },
         ];
 
-        Some(Pyramid {
+        Some(Self {
             input,
             width,
             height,
@@ -732,6 +712,49 @@ impl KawaseBlur {
             target,
             frame: None,
         })
+    }
+
+    fn dispatch(&self, ctx: &ID3D11DeviceContext, down: &ID3D11ComputeShader, up: &ID3D11ComputeShader) {
+        for step in &self.steps {
+            let shader = if step.is_up { up } else { down };
+            let srvs = [Some(step.srv.clone())];
+            let uavs = [Some(step.uav.clone())];
+            unsafe {
+                ctx.CSSetShader(shader, None);
+                ctx.CSSetShaderResources(0, Some(&srvs));
+                ctx.CSSetUnorderedAccessViews(0, 1, Some(uavs.as_ptr()), None);
+                ctx.Dispatch(step.width.div_ceil(8), step.height.div_ceil(8), 1);
+            }
+            unbind_cs(ctx);
+        }
+    }
+}
+
+struct KawaseBlur {
+    ctx_ref: &'static GpuContext,
+    down: ID3D11ComputeShader,
+    up: ID3D11ComputeShader,
+    sampler: ID3D11SamplerState,
+    cache: Mutex<Option<Pyramid>>,
+}
+
+impl KawaseBlur {
+    fn new(ctx_ref: &'static GpuContext) -> Option<Self> {
+        let src = include_str!("dual_kawase.hlsl");
+        let down = load_cs(&ctx_ref.device, precompiled::KAWASE_DOWN_CS, src, "down")?;
+        let up = load_cs(&ctx_ref.device, precompiled::KAWASE_UP_CS, src, "up")?;
+        let sampler = create_linear_sampler(&ctx_ref.device)?;
+        Some(Self {
+            ctx_ref,
+            down,
+            up,
+            sampler,
+            cache: Mutex::new(None),
+        })
+    }
+
+    fn pyramid(&self, width: u32, height: u32) -> Option<Pyramid> {
+        Pyramid::new(&self.ctx_ref.device, width, height, None)
     }
 
     fn render(&self, rgba: &[u8], width: u32, height: u32, stamp: u64) -> Option<Arc<BlurredBackdrop>> {
@@ -754,22 +777,12 @@ impl KawaseBlur {
 
         let guard = self.ctx_ref.ctx.lock().ok()?;
         let ctx = &*guard;
-        update_tex2d(ctx, &pyramid.input, width, rgba);
+        let input = pyramid.input.as_ref()?;
+        update_tex2d(ctx, input, width, rgba);
         let samplers = [Some(self.sampler.clone())];
         unsafe { ctx.CSSetSamplers(0, Some(&samplers)) };
 
-        for step in &pyramid.steps {
-            let shader = if step.is_up { &self.up } else { &self.down };
-            let srvs = [Some(step.srv.clone())];
-            let uavs = [Some(step.uav.clone())];
-            unsafe {
-                ctx.CSSetShader(shader, None);
-                ctx.CSSetShaderResources(0, Some(&srvs));
-                ctx.CSSetUnorderedAccessViews(0, 1, Some(uavs.as_ptr()), None);
-                ctx.Dispatch(step.width.div_ceil(8), step.height.div_ceil(8), 1);
-            }
-            unbind_cs(ctx);
-        }
+        pyramid.dispatch(ctx, &self.down, &self.up);
 
         let pixels = pyramid.target.readback(ctx)?;
         let frame = Arc::new(BlurredBackdrop {
@@ -817,27 +830,43 @@ impl KawaseBlur {
         let Some(pyramid) = cache.as_mut() else {
             return false;
         };
-        update_tex2d(ctx, &pyramid.input, width, rgba);
+        let Some(input) = &pyramid.input else { return false; };
+        update_tex2d(ctx, input, width, rgba);
         let samplers = [Some(self.sampler.clone())];
         unsafe { ctx.CSSetSamplers(0, Some(&samplers)) };
-        for step in &pyramid.steps {
-            let shader = if step.is_up { &self.up } else { &self.down };
-            let srvs = [Some(step.srv.clone())];
-            let uavs = [Some(step.uav.clone())];
-            unsafe {
-                ctx.CSSetShader(shader, None);
-                ctx.CSSetShaderResources(0, Some(&srvs));
-                ctx.CSSetUnorderedAccessViews(0, 1, Some(uavs.as_ptr()), None);
-                ctx.Dispatch(step.width.div_ceil(8), step.height.div_ceil(8), 1);
-            }
-            unbind_cs(ctx);
-        }
+        pyramid.dispatch(ctx, &self.down, &self.up);
         unsafe { ctx.CopyResource(dst, &pyramid.target.tex) };
         true
     }
 }
 
+struct RainFilm {
+    pane: rain::Pane,
+    texture: ID3D11Texture2D,
+    view: ID3D11ShaderResourceView,
+    width: u32,
+}
+
+impl RainFilm {
+    fn new(device: &ID3D11Device, width: u32, height: u32) -> Option<Self> {
+        let scale = (1440.0 / width.max(height) as f32).min(1.0);
+        let w = ((width as f32 * scale).round() as u32).max(1);
+        let h = ((height as f32 * scale).round() as u32).max(1);
+        let texture = create_tex2d(
+            device, w, h, DXGI_FORMAT_R8G8B8A8_UNORM,
+            D3D11_BIND_SHADER_RESOURCE.0 as u32, D3D11_USAGE_DEFAULT, None,
+        )?;
+        Some(Self {
+            pane: rain::Pane::new(w, h),
+            view: create_srv(device, &texture)?,
+            texture,
+            width: w,
+        })
+    }
+}
+
 struct FrameCache {
+    rain: Option<RainFilm>,
     target: D3D11Target,
     sharp: ID3D11Texture2D,
     sharp_srv: ID3D11ShaderResourceView,
@@ -861,7 +890,7 @@ struct NebbiaWeatherCb {
     ambient_drops: u32,
     total_drops: u32,
     has_wipe: f32,
-    _pad: f32,
+    side_window: f32,
 }
 
 struct NebbiaRenderer {
@@ -941,6 +970,7 @@ impl NebbiaRenderer {
         )?;
         let wipe_srv = create_srv(device, &wipe)?;
         Some(FrameCache {
+            rain: None,
             target,
             sharp,
             sharp_srv,
@@ -1003,30 +1033,49 @@ impl NebbiaRenderer {
         let energy =
             (finite(settings.bass, 0.0) + 0.45 * finite(settings.onset, 0.0)).clamp(0.0, 1.0);
         let mut drop_data = [Drop::default(); MAX_TOTAL_DROPS];
-        let ambient = droplets(time, energy);
-        drop_data[..DROP_COUNT].copy_from_slice(&ambient);
+        let night = settings.mode == NebbiaMode::RainyNight;
+        let ambient = if night {
+            0
+        } else {
+            drop_data[..DROP_COUNT].copy_from_slice(&droplets(time, energy));
+            DROP_COUNT
+        };
         let extra_count = if let Some(w) = wipe {
-            let n = w.extra_drops.len().min(MAX_TOTAL_DROPS - DROP_COUNT);
-            drop_data[DROP_COUNT..DROP_COUNT + n].copy_from_slice(&w.extra_drops[..n]);
+            let n = w.extra_drops.len().min(MAX_TOTAL_DROPS - ambient);
+            drop_data[ambient..ambient + n].copy_from_slice(&w.extra_drops[..n]);
             n
         } else {
             0
         };
-        let total_drops = (DROP_COUNT + extra_count) as u32;
+        let total_drops = (ambient + extra_count) as u32;
         let weather = NebbiaWeatherCb {
             seconds: time,
             cover_mix: f32::from(cover.is_some()),
             aspect: width as f32 / height as f32,
             fog_recovery: fog,
             spotlight: wipe.map_or([0.5, 0.42, 0.22, 0.0], |w| w.spotlight),
-            ambient_drops: DROP_COUNT as u32,
+            ambient_drops: ambient as u32,
             total_drops,
             has_wipe: f32::from(wipe.is_some()),
-            _pad: 0.0,
+            side_window: f32::from(night),
         };
 
+        // Run contacts outside the shared D3D context lock.
+        let upload = if night {
+            if frame.rain.is_none() {
+                frame.rain = Some(RainFilm::new(&self.ctx_ref.device, width, height)?);
+            }
+            let rain = frame.rain.as_mut()?;
+            Some((&rain.texture, rain.width, rain.pane.frame(time), rain.view.clone()))
+        } else {
+            None
+        };
         let guard = self.ctx_ref.ctx.lock().ok()?;
         let ctx = &*guard;
+        let film_view = upload.map(|(texture, width, pixels, view)| {
+            update_tex2d(ctx, texture, width, pixels);
+            view
+        });
         if let Some(c) = pending_cover {
             update_tex2d(ctx, &frame.sharp, c.width, c.rgba);
             if let Some(blur) = kawase
@@ -1048,6 +1097,7 @@ impl NebbiaRenderer {
             Some(frame.sharp_srv.clone()),
             Some(frame.glow_srv.clone()),
             Some(frame.wipe_srv.clone()),
+            film_view,
         ];
         let samplers = [Some(self.sampler.clone())];
         unsafe {

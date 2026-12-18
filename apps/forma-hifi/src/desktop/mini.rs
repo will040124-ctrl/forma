@@ -271,8 +271,8 @@ impl Render for Mini {
         }
         let (title, artist) = state.stage_metadata();
         let image = state.active_play_cover();
-        let sleeve = if image.is_none() && state.pending_online.is_none() && state.now_online.is_none() {
-            state.current_track().map(|t| AppState::record_sleeve(t, 51.))
+        let sleeve = if image.is_none() {
+            state.current_sleeve().map(|glass| AppState::glass_cover(glass, 51.))
         } else { None };
         // The single-window root has already refreshed this snapshot for the frame.
         let (playing, volume_level) = (state.snap.playing, state.snap.volume);
@@ -286,7 +286,7 @@ impl Render for Mini {
                 && state.manual_queue.is_empty()
                 && state.online_queue.is_empty());
         let liked = if let Some(id) = state.now_online.as_ref().and_then(|song| song.id.as_ref()) {
-            state.liked_online_ids.contains(id)
+            state.saved_song(state.now_online.as_ref().and_then(|song|song.provider.as_deref()),id)
         } else {
             state
                 .selected
@@ -390,9 +390,7 @@ impl Render for Mini {
                 } else if let Some(sleeve) = sleeve {
                     art.child(sleeve)
                 } else {
-                    art.child(
-                        forma_ui::Icon::new(icon(IconKind::Disc), 26., p.text_muted).into_element(),
-                    )
+                    art.child(AppState::collection_artwork(None, 51., p))
                 }
             });
         let top = div()

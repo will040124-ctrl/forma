@@ -24,8 +24,15 @@ impl AppState {
         if let Some(old) = self.atlas.retired.take() {
             cx.drop_image(old, None);
         }
-        let rev = self.sonic.revision();
-        let size = self.sonic.indices().len();
+        let cloud = self.atlas.cloud.clone();
+        let rev = if cloud.is_some() {
+            0
+        } else {
+            self.sonic.revision()
+        };
+        let size = cloud
+            .as_ref()
+            .map_or_else(|| self.sonic.indices().len(), |c| c.songs.len());
         if size == 0
             || self.atlas.working
             || self.atlas.drag.is_some()
@@ -38,7 +45,7 @@ impl AppState {
         let raster = self.atlas.gpu.failed.get() || self.atlas.software;
         #[cfg(not(windows))]
         let raster = true;
-        let busy = self.sonic.pending() > 0 && !self.sonic.paused();
+        let busy = cloud.is_none() && self.sonic.pending() > 0 && !self.sonic.paused();
         if let Some(sheet) = &self.atlas.sheet {
             let redraw = raster && sheet.print.as_ref().is_none_or(|(_, d)| *d != day);
             if !redraw
@@ -52,23 +59,30 @@ impl AppState {
         } else if busy && size < 12 && !self.atlas.rebuild {
             return;
         }
-        let tracks: Vec<_> = self
-            .sonic
-            .indices()
-            .iter()
-            .copied()
-            .filter_map(|song| {
-                Some(world::Entry {
-                    song,
-                    p: self.sonic.profile(song)?,
-                    genre: self.tracks.get(song)?.genre.clone(),
+        let tracks: Vec<_> = if cloud.is_some() {
+            Vec::new()
+        } else {
+            self.sonic
+                .indices()
+                .iter()
+                .copied()
+                .filter_map(|song| {
+                    Some(world::Entry {
+                        song,
+                        p: self.sonic.profile(song)?,
+                        genre: self.effective_genre(song).map(str::to_owned),
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        };
         self.atlas.working = true;
         let ticket = self.atlas.ticket.clone();
         let worker = cx.background_executor().spawn(async move {
-            let world = World::build(tracks);
+            let world = if let Some(c) = cloud {
+                c.world()
+            } else {
+                World::build(tracks)
+            };
             let coast = terrain::Shore::new(&world);
             let print = if raster {
                 rgba_vec_to_render_image(coast.raster(day), terrain::W as u32, terrain::H as u32)

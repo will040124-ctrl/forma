@@ -2,9 +2,12 @@
 use std::sync::Arc;
 
 use forma_ui::{CONTINUOUS_RECT_SMOOTHNESS, MotionPreset, MotionValue};
-use gpui::{Background, BoxShadow, Div, RenderImage, canvas, div, prelude::*, px};
+use gpui::{BoxShadow, Div, RenderImage, canvas, div, prelude::*, px};
 
-use crate::{hub::cover_corner_radius, state::AppState};
+use crate::{
+    hub::{Sleeve, cover_corner_radius},
+    state::AppState,
+};
 
 type Art = Arc<RenderImage>;
 
@@ -19,6 +22,8 @@ pub(crate) struct PlaybackMotion {
     artwork_direction: f32,
     current: Option<Art>,
     outgoing: Option<Art>,
+    print: Option<Sleeve>,
+    previous_print: Option<Sleeve>,
 }
 
 impl Default for PlaybackMotion {
@@ -35,6 +40,8 @@ impl Default for PlaybackMotion {
             artwork_direction: 0.0,
             current: None,
             outgoing: None,
+            print: None,
+            previous_print: None,
         }
     }
 }
@@ -48,6 +55,7 @@ impl PlaybackMotion {
         &mut self,
         song: u64,
         cover: Option<Art>,
+        print: Option<Sleeve>,
         playing: bool,
         acoustic: bool,
         reduced: bool,
@@ -64,37 +72,44 @@ impl PlaybackMotion {
         }
         let new_art = match (&self.current, &cover) {
             (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
-            (None, None) => false,
+            (None, None) => print != self.print,
             _ => true,
         };
         if new_art {
             let reversing = changed
                 && !self.artwork.is_settled()
-                && self
+                && (self
                     .outgoing
                     .as_ref()
                     .zip(cover.as_ref())
-                    .is_some_and(|(a, b)| Arc::ptr_eq(a, b));
+                    .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+                    || (print.is_some() && print == self.previous_print));
             if reversing {
                 // Same two sleeves, opposite direction. Complementing the progress
                 // preserves both positions even if the user reverses mid-frame.
                 self.outgoing = self.current.take();
+                self.previous_print = self.print.take();
                 self.artwork.jump_to(1.0 - self.artwork.value());
                 self.artwork_direction = -self.artwork_direction;
             } else if changed || self.artwork.is_settled() || self.current.is_some() {
                 // If a third song arrives early, keep the dominant sleeve moving.
                 // Late image decodes replace the incoming placeholder in place.
-                if self.artwork.value() >= 0.5 || self.outgoing.is_none() {
+                if self.artwork.value() >= 0.5
+                    || (self.outgoing.is_none() && self.previous_print.is_none())
+                {
                     self.outgoing = self.current.take();
+                    self.previous_print = self.print.take();
                     self.artwork.jump_to(0.0);
-                    self.artwork_direction = if changed && self.outgoing.is_some() {
-                        self.direction
-                    } else {
-                        0.0
-                    };
+                    self.artwork_direction =
+                        if changed && (self.outgoing.is_some() || self.previous_print.is_some()) {
+                            self.direction
+                        } else {
+                            0.0
+                        };
                 }
             }
             self.current = cover;
+            self.print = print;
         }
 
         let mut moving = false;
@@ -110,6 +125,7 @@ impl PlaybackMotion {
         }
         if self.artwork.is_settled() {
             self.outgoing = None;
+            self.previous_print = None;
         }
         moving
     }
@@ -124,13 +140,7 @@ impl PlaybackMotion {
 }
 
 impl AppState {
-    pub(crate) fn moving_artwork(
-        &self,
-        slot: f32,
-        side: f32,
-        placeholder: Background,
-        shadow: Vec<BoxShadow>,
-    ) -> Div {
+    pub(crate) fn moving_artwork(&self, slot: f32, side: f32, shadow: Vec<BoxShadow>) -> Div {
         let m = &self.play_motion;
         let t = m.artwork.value().clamp(0.0, 1.0);
         // Adjacent sleeves stay separated by a narrow gutter. Only the
@@ -144,7 +154,12 @@ impl AppState {
             u * u * (3.0 - 2.0 * u)
         };
         let palette = self.palette();
-        let layer = |art: Option<Art>, size: f32, dx: f32, opacity: f32, shadows: Vec<BoxShadow>| {
+        let layer = |art: Option<Art>,
+                     print: Option<Sleeve>,
+                     size: f32,
+                     dx: f32,
+                     opacity: f32,
+                     shadows: Vec<BoxShadow>| {
             let radius = cover_corner_radius(size);
             let inset = (slot - size) * 0.5;
             div()
@@ -171,20 +186,20 @@ impl AppState {
                         .inset_0(),
                     )
                 })
-                .child(if art.is_none() && self.now_online.is_none() && self.pending_online.is_none()
-                    && let Some(track) = self.current_track() {
-                    Self::record_sleeve(track, size)
+                .child(if let Some(glass) = print {
+                    Self::glass_cover(glass, size)
                 } else {
-                    Self::cover_finish(art, size, radius, placeholder.clone(), palette)
+                    Self::cover_finish(art, size, radius, palette)
                 })
         };
         div()
             .relative()
             .size(px(slot))
             .flex_none()
-            .when_some(m.outgoing.clone(), |d, old| {
+            .when(m.outgoing.is_some() || m.previous_print.is_some(), |d| {
                 d.child(layer(
-                    Some(old),
+                    m.outgoing.clone(),
+                    m.previous_print,
                     side * (1.0 - 0.07 * t),
                     -travel * t,
                     alpha(1.0 - t),
@@ -193,6 +208,7 @@ impl AppState {
             })
             .child(layer(
                 m.current.clone(),
+                m.print,
                 side * (0.93 + 0.07 * t),
                 travel * (1.0 - t),
                 alpha(t),
@@ -210,40 +226,77 @@ mod tests {
         let a = crate::visual::rgba_to_render_image(&[10, 20, 30, 255], 1, 1).unwrap();
         let b = crate::visual::rgba_to_render_image(&[40, 50, 60, 255], 1, 1).unwrap();
         let mut m = PlaybackMotion::default();
-        m.update(1, Some(a.clone()), false, false, true, 0.01);
+        m.update(1, Some(a.clone()), None, false, false, true, 0.01);
         for _ in 0..8 {
-            m.update(2, Some(b.clone()), true, false, false, 0.01);
+            m.update(2, Some(b.clone()), None, true, false, false, 0.01);
         }
         let t = m.artwork.value();
         assert!(t > 0.0 && t < 1.0);
         m.stepped(1, -1);
-        m.update(1, Some(a.clone()), true, false, false, 0.0);
+        m.update(1, Some(a.clone()), None, true, false, false, 0.0);
         assert!(Arc::ptr_eq(m.outgoing.as_ref().unwrap(), &b));
         assert!(Arc::ptr_eq(m.current.as_ref().unwrap(), &a));
         assert_eq!(m.artwork_direction, -1.0);
         assert!((m.artwork.value() - (1.0 - t)).abs() < 0.001);
-        m.update(1, Some(a), false, false, true, 0.01);
+        m.update(1, Some(a), None, false, false, true, 0.01);
         assert!(m.outgoing.is_none());
     }
 
+    #[test]
+    fn printed_sleeves_reverse_without_resetting_the_slide() {
+        let mut m = PlaybackMotion::default();
+        m.update(
+            1,
+            None,
+            Some(Sleeve::new("风铃", "", false)),
+            true,
+            false,
+            true,
+            0.01,
+        );
+        m.update(
+            2,
+            None,
+            Some(Sleeve::new("Garden", "", false)),
+            true,
+            false,
+            false,
+            0.05,
+        );
+        let t = m.artwork.value();
+        assert_eq!(m.previous_print, Some(Sleeve::new("风铃", "", false)));
+        m.stepped(1, -1);
+        m.update(
+            1,
+            None,
+            Some(Sleeve::new("风铃", "", false)),
+            true,
+            false,
+            false,
+            0.,
+        );
+        assert_eq!(m.previous_print, Some(Sleeve::new("Garden", "", false)));
+        assert_eq!(m.print, Some(Sleeve::new("风铃", "", false)));
+        assert!((m.artwork.value() - (1. - t)).abs() < 0.001);
+    }
     #[test]
     fn reverse_and_interrupt_without_queuing_or_leaking_direction() {
         let mut m = PlaybackMotion::default();
         let dt = 1.0 / 120.0;
         for _ in 0..8 {
-            m.update(2, None, true, true, false, dt);
+            m.update(2, None, None, true, true, false, dt);
         }
         let before = m.acoustic.value();
         assert!(before > 0.0 && before < 1.0);
         m.stepped(1, -1);
-        m.update(1, None, false, false, false, dt);
+        m.update(1, None, None, false, false, false, dt);
         assert!(m.acoustic.value() < before);
         assert_eq!(m.direction, -1.0);
-        m.update(3, None, true, false, true, dt);
+        m.update(3, None, None, true, false, true, dt);
         assert_eq!(m.direction, 1.0);
         assert_eq!(m.button.value(), 1.0);
         assert_eq!(m.metadata.value(), 1.0);
         assert_eq!(m.acoustic.value(), 0.0);
-        assert!(!m.update(3, None, true, false, false, dt));
+        assert!(!m.update(3, None, None, true, false, false, dt));
     }
 }

@@ -186,7 +186,7 @@ fn split(line: &LoadedLine, style: LyricStyle) -> Vec<Phrase> {
     let max_groups = match style {
         LyricStyle::Monet if chars.len() <= 3 => 1,
         LyricStyle::Monet if chars.len() <= 7 => 2,
-        LyricStyle::Roma | LyricStyle::Album | LyricStyle::Mad | LyricStyle::Coast if chars.len() <= 9 => 2,
+        LyricStyle::Roma | LyricStyle::Album | LyricStyle::Mad | LyricStyle::Coast | LyricStyle::Orbit | LyricStyle::Journal if chars.len() <= 9 => 2,
         LyricStyle::Scatter => 8,
         LyricStyle::Inversion => 4,
         _ => {
@@ -631,6 +631,10 @@ impl Piece {
 }
 
 struct Page {
+    #[cfg(all(windows, feature = "cinema-preview"))]
+    inscription: OnceCell<paint::typespace::Verse>,
+    #[cfg(feature = "cinema-preview")]
+    cue: Option<reels::staging::Cue>,
     cuts: Vec<director::Cut>,
     lines: Range<usize>,
     pieces: Vec<Piece>,
@@ -680,7 +684,10 @@ fn frame_line(frame: &mut director::Frame, page: &Page, shot: crate::lyric_works
 
 #[derive(Default)]
 pub(super) struct Cache {
+    #[cfg(all(windows, feature = "cinema-preview"))]
+    orbit: OnceCell<paint::typespace::score::Arrangement>,
     music: Option<crate::music_map::SyncMap>,
+    transport: reels::Transport,
     shots: OnceCell<Vec<Shot>>,
     direction: RefCell<Option<Rc<director::Score>>>,
     wrap: RefCell<super::ClassicWrap>,
@@ -829,7 +836,16 @@ fn on_line(
 }
 
 impl Cache {
+    #[cfg(all(windows, feature = "cinema-preview"))]
+    fn arrangement(&self, lines: &[LoadedLine]) -> &paint::typespace::score::Arrangement {
+        self.orbit.get_or_init(|| paint::typespace::score::Arrangement::compile(lines, self.music.as_ref()))
+    }
+
     fn shot(&self, lines: &[LoadedLine], index: usize, style: LyricStyle, song: u64) -> Shot {
+        #[cfg(all(windows, feature = "cinema-preview"))]
+        if paint::typespace::enabled(style) {
+            return Shot { lines: index..index+1, motif: 0 };
+        }
         let shots = self.shots.get_or_init(|| score(lines));
         let pattern = |i: usize| ((song.rotate_right((i % 64) as u32) ^ (song >> 32)) & 7) as usize;
         if style.directed() || style == LyricStyle::Strings {
@@ -868,7 +884,17 @@ impl Cache {
         let mut rows = minimum;
         let mut harmony = false;
         let mut wrap = self.wrap.borrow_mut();
-        for i in shot.lines.clone() {
+        let mut measure = shot.lines.clone();
+        #[cfg(all(windows, feature = "cinema-preview"))]
+        if display.style == LyricStyle::Journal {
+            // A moving view can cross several sheets. Keep the page pitch
+            // constant even when the next line drops a translation. Each
+            // subtitle field below is clamped to two lines.
+            rows = minimum * 2;
+            harmony = self.arrangement(lines).journal_harmony(lines);
+            measure = 0..0;
+        }
+        for i in measure {
             let line = &lines[i];
             harmony |= !line.background.is_empty();
             let fields = [
@@ -917,11 +943,16 @@ impl Cache {
         score: Option<&director::Score>,
     ) -> Rc<Page> {
         let shot = self.shot(lines, index, style, song);
-        let plate = if style.uses_rhythm() || (style == LyricStyle::Roma && !reduced) {
+        let film = if reels::enabled(style) {
             let slot = reels::cache_slot(style);
-            score.and_then(|s| s.films[slot]
-                .get_or_init(|| reels::Sequence::with_music(lines, style, s.seed, self.music.as_ref()))
-                .plate(lines[index].start))
+            score.map(|s| s.films[slot].get_or_init(|| {
+                reels::Sequence::with_transport(lines, style, s.seed, self.music.as_ref(), self.transport)
+            }))
+        } else {
+            None
+        };
+        let plate = if style.uses_rhythm() || (style == LyricStyle::Roma && !reduced) {
+            film.and_then(|film| film.plate(lines[index].start))
         } else {
             None
         };
@@ -931,12 +962,10 @@ impl Cache {
             plate
         };
         let requested_font = font;
-        let font = if style == LyricStyle::Roma {
-            reels::Sequence::roma_face(plate, font)
-        } else if style == LyricStyle::Mad && font == LyricFont::Auto
-            && reels::Sequence::auto_song_face(plate)
+        let font = if style == LyricStyle::Mad && font == LyricFont::Auto
+            && reels::Sequence::handwritten_plate(plate)
         {
-            LyricFont::Song
+            LyricFont::Marker
         } else {
             font
         };
@@ -956,6 +985,21 @@ impl Cache {
         if let Some((_, page)) = cache.iter().find(|(k, _)| *k == key) {
             return page.clone();
         }
+        // Typography scenes share measurement and shaping with the other
+        // stages, but have their own score and never need painted plates.
+        #[cfg(all(windows, feature = "cinema-preview"))]
+        let font = if paint::typespace::enabled(style) && font == LyricFont::Auto
+            && self.arrangement(lines).cues[index].day
+        {
+            LyricFont::Display
+        } else {
+            font
+        };
+        #[cfg(feature = "cinema-preview")]
+        let cue = film.and_then(|film| film.blocking(shot.lines.start))
+            .or_else(|| reels::staging::Cue::for_line(style, &lines[shot.lines.start]))
+            .map(|c| c.fit(&lines[shot.lines.start], w / h.max(1.), reduced,
+                || timing::advances(window, &lines[shot.lines.start].text, style, font)));
         let mut pieces = Vec::new();
         for line_ix in shot.lines.clone() {
             let line = &lines[line_ix];
@@ -964,6 +1008,9 @@ impl Cache {
             if style.has_performance() && line.text == folia_core::INTERLUDE_TEXT {
                 continue;
             }
+            #[cfg(feature = "cinema-preview")]
+            let phrases = cue.map_or_else(|| split(line, style), |c| c.phrases(line));
+            #[cfg(not(feature = "cinema-preview"))]
             let phrases = split(line, style);
             let focus = if reels::Sequence::final_phrase(style, plate) && phrases.len() == 2 {
                 1
@@ -984,9 +1031,9 @@ impl Cache {
             let standing = cfg!(feature="mad-studies") && style == LyricStyle::Mad && plate==Some(9)
                 && line.text.chars().count()<=12 && line.text.chars().all(timing::cjk);
             let vertical = standing || (!on_wind && stacked(style, &shot, &line.text) && zone.h * 3.85 >= zone.w);
-            let probe:SharedString=line.text.chars()
-                .filter(|c|matches!(c,'々'|'ぁ'..='ヿ'|'\u{3400}'..='\u{9fff}'|'\u{20000}'..='\u{2fa1f}'))
-                .take(160).collect::<String>().into();
+            #[cfg(feature = "cinema-preview")]
+            let vertical = cue.map_or(vertical, |c| c.vertical());
+            let probe = fonts::probe(&line.text);
             let palette: [OnceCell<gpui::TextStyle>; 4] = std::array::from_fn(|_| OnceCell::new());
             let texts: Vec<SharedString> = phrases
                 .iter()
@@ -1009,10 +1056,19 @@ impl Cache {
                 .map(|(i, text)| timing::tracked(text, style, i == focus))
                 .collect();
             for (i, plan) in plans.iter_mut().enumerate() {
+                // The line itself carries the gesture in these two films.
+                // Keep the shaped text on a stable baseline throughout.
+                #[cfg(feature = "cinema-preview")]
+                if cue.is_some_and(|c| !c.solo()) {
+                    continue;
+                }
+                #[cfg(all(windows, feature = "cinema-preview"))]
+                if paint::typespace::enabled(style) {
+                    continue;
+                }
                 let automatic = requested_font == LyricFont::Auto;
                 if style == LyricStyle::Roma {
-                    timing::carve(window, &texts[i], plan, &phrases[i].glyphs,
-                        &probe, automatic, i == focus);
+                    timing::carve(&texts[i], plan, &phrases[i].glyphs, i == focus);
                 } else if style.has_performance() {
                     let direction = timing::Direction {
                         style, plate, automatic, vertical, reduced, hero: i == focus,
@@ -1035,7 +1091,12 @@ impl Cache {
             let layout = if vertical {
                 columns(zone, &widths, focus, shot.motif)
             } else if reels::enabled(style) {
-                reels::layout(style, zone, &widths, focus, shot.motif, plate)
+                let normal = || reels::layout(style, zone, &widths, focus, shot.motif, plate);
+                #[cfg(feature = "cinema-preview")]
+                let placed = cue.and_then(|c| c.pair(zone, &widths)).unwrap_or_else(normal);
+                #[cfg(not(feature = "cinema-preview"))]
+                let placed = normal();
+                placed
             } else if on_wind {
                 monet::on_wind(zone, &widths)
             } else if shared_line {
@@ -1096,6 +1157,10 @@ impl Cache {
             }
         }
         let page = Rc::new(Page {
+            #[cfg(all(windows, feature = "cinema-preview"))]
+            inscription: OnceCell::new(),
+            #[cfg(feature = "cinema-preview")]
+            cue,
             cuts: score.map_or_else(Vec::new, |s| s.edit(index, &pieces, style)),
             lines: shot.lines.clone(),
             pieces,
@@ -1106,7 +1171,11 @@ impl Cache {
                 .map_or(lines[shot.lines.end - 1].end, |l| l.start),
         });
         // The outgoing frame stays resident during a cut, never the entire song.
-        cache.truncate(2);
+        #[cfg(all(windows, feature = "cinema-preview"))]
+        let keep = if paint::typespace::enabled(style) { 6 } else { 2 };
+        #[cfg(not(all(windows, feature = "cinema-preview")))]
+        let keep = 2;
+        cache.truncate(keep);
         cache.push_front((key, page.clone()));
         page
     }
@@ -1174,6 +1243,10 @@ impl LyricDisplay {
 
     fn render_instrumental(self, w: f32, h: f32, now: f64, duration: f64, music: Option<&crate::music_map::MusicMap>) -> AnyElement {
         debug_assert!(self.style.has_performance());
+        #[cfg(all(windows, feature = "cinema-preview"))]
+        if paint::typespace::enabled(self.style) {
+            return paint::typespace::instrumental(self, w, h, now, music);
+        }
         let mut frame = director::Frame::instrumental(self.song_id, now, h, self.reduced);
         if reels::enabled(self.style) {
             frame.shot.bridge = None;
@@ -1202,6 +1275,27 @@ impl LyricDisplay {
 }
 
 impl LyricStage {
+    pub(crate) fn attach_transport(&mut self, duration: f64, offset_ms: i32) {
+        // A pending decoder/seek may temporarily report zero. Keep the
+        // known length of this stage until an actual replacement arrives.
+        let transport = reels::Transport {
+            duration: if duration.is_finite() && duration > 0. {
+                duration
+            } else {
+                self.studio.transport.duration
+            },
+            offset: f64::from(offset_ms) / 1000.,
+        };
+        if self.studio.transport == transport {
+            return;
+        }
+        self.studio.transport = transport;
+        self.studio.direction.get_mut().take();
+        self.studio.pages.get_mut().retain(|(key, _)| {
+            !matches!(key.style, LyricStyle::Coast | LyricStyle::Roma)
+        });
+    }
+
     pub(crate) fn attach_music(&mut self, map: &std::sync::Arc<crate::music_map::MusicMap>, offset_ms: i32) {
         let offset = f64::from(offset_ms) / 1000.;
         if self.studio.music.as_ref().is_some_and(|m|
@@ -1209,6 +1303,8 @@ impl LyricStage {
             return;
         }
         self.studio.music = Some(crate::music_map::SyncMap { map: map.clone(), offset });
+        #[cfg(all(windows, feature = "cinema-preview"))]
+        self.studio.orbit.take();
         self.studio.direction.get_mut().take();
         self.studio.pages.get_mut().retain(|(key, _)| !key.style.uses_rhythm() && key.style != LyricStyle::Roma);
     }
@@ -1237,7 +1333,7 @@ impl LyricStage {
                 .filter(|_| display.romanization),
         ];
         let mut display = display;
-        if display.style.has_performance() {
+        if display.style.has_performance() && display.style != LyricStyle::Journal {
             display.translation &= captions[0].is_some_and(|s| !s.trim().is_empty());
             display.romanization &= captions[1].is_some_and(|s| !s.trim().is_empty());
         }
@@ -1245,7 +1341,11 @@ impl LyricStage {
             + usize::from(display.romanization && self.has_romanization);
         let style = display.style;
         let directed = style.directed();
-        let direction = directed.then(|| {
+        #[cfg(all(windows, feature = "cinema-preview"))]
+        let use_film_score = directed && !paint::typespace::enabled(style);
+        #[cfg(not(all(windows, feature = "cinema-preview")))]
+        let use_film_score = directed;
+        let direction = use_film_score.then(|| {
             let mut cached = self.studio.direction.borrow_mut();
             if let Some(score) = cached.as_ref().filter(|s| s.id == display.song_id) {
                 return score.clone();
@@ -1287,15 +1387,47 @@ impl LyricStage {
                 direction.as_deref(),
             )
         };
+        #[cfg(all(windows, feature = "cinema-preview"))]
+        if paint::typespace::enabled(style) {
+            let start = active.saturating_sub(2);
+            let pages = (start..(active + 3).min(lines.len())).map(page_at).collect();
+            let view = paint::typespace::View::new(
+                pages, start, active, lines, [w, h, top, body], time, display,
+                self.studio.arrangement(lines), self.studio.music.as_ref(),
+            );
+            let visibility = view.caption_alpha();
+            let mut screen = view.render(display, seek);
+            if !display.reduced
+                && let Some(harmony) = super::active_harmony(lines, Some(active), time)
+            {
+                let palette = style.paired_backdrop().lyric_palette(forma_ui::ControlPalette::DARK);
+                screen = screen.child(
+                    div().absolute().top(px(north)).left_0().right_0()
+                        .child(super::render_harmony_pill(harmony, time, palette)),
+                );
+            }
+            if caption_rows > 0 && visibility > 0. {
+                screen = screen.child(
+                    div().absolute().left_0().right_0().bottom(px(south + h * 0.017))
+                        .opacity(visibility).text_center().text_color(rgb(if style == LyricStyle::Journal { 0x36495c } else { 0xe1f1fc })).text_size(px(sub))
+                        .line_height(px(sub * 1.29))
+                        .children(captions.into_iter().flatten().map(|text| div().line_clamp(2).child(text.to_owned()))),
+                );
+            }
+            return screen.into_any_element();
+        }
         let page = page_at(active);
         let mut camera = direction.as_ref().map(|score| {
             let mut shot = score.sample(active, &page, time, display.reduced, display.word_reveal);
             if reels::enabled(style) {
                 let i = reels::cache_slot(style);
-                let sequence = score.films[i]
-                    .get_or_init(|| reels::Sequence::with_music(lines, style, shot.seed, self.studio.music.as_ref()));
+                let sequence = score.films[i].get_or_init(|| {
+                    reels::Sequence::with_transport(
+                        lines, style, shot.seed, self.studio.music.as_ref(), self.studio.transport,
+                    )
+                });
                 let mut frame =
-                    sequence.frame(style, shot, &page, time, display.reduced, w, h, top, body);
+                    sequence.frame(style, shot, &page, time, display.visual.amplitude(display.reduced), w, h, top, body);
                 if caption_rows > 0
                     && let Some(take) = frame.take.as_mut()
                 {
@@ -1422,6 +1554,12 @@ impl LyricStage {
                 for (i,g) in item.letters().iter().enumerate().skip(first) {
                     let pose = letter_motion::Pose::at(item, g, frame, display, time);
                     let Some(r) = pose.target(item, g, frame, w) else { continue; };
+                    #[cfg(feature = "cinema-preview")]
+                    let r = if let Some(take) = frame.take.filter(|s| s.scene.is_some()) {
+                        if frame.shot.vocal <= 0.10 { continue; }
+                        let Some(active) = reels::veil::target(style, take, w, h, r) else { continue; };
+                        active
+                    } else { r };
                     let target = g.start;
                     let seek = seek.clone();
                     stage = stage.child(
@@ -1552,6 +1690,29 @@ mod tests {
             ..Default::default()
         }
     }
+
+    #[test]
+    fn transport_reuses_the_edit_across_ticks_and_transient_unknown_lengths() {
+        let mut stage = LyricStage::new(crate::lyrics_page::LoadedLyrics {
+            lines: vec![line(1., 3., "歌声结束以后")],
+            word_timed: false,
+        });
+        stage.attach_transport(174.2, -240);
+        let score = Rc::new(director::Score::compile(&stage.lyrics.lines, 4));
+        *stage.studio.direction.get_mut() = Some(score.clone());
+        for duration in [174.2, 0., f64::NAN, f64::INFINITY] {
+            stage.attach_transport(duration, -240);
+            assert_eq!(stage.studio.transport.duration, 174.2);
+            assert!(Rc::ptr_eq(stage.studio.direction.get_mut().as_ref().unwrap(), &score));
+        }
+        stage.attach_transport(178., -240);
+        assert!(stage.studio.direction.get_mut().is_none());
+        *stage.studio.direction.get_mut() = Some(score);
+        stage.attach_transport(178., 150);
+        assert!(stage.studio.direction.get_mut().is_none());
+        assert_eq!(stage.studio.transport.offset, 0.15);
+    }
+
     #[test]
     fn consecutive_short_lyrics_share_a_frame_but_not_a_position() {
         let lines = [

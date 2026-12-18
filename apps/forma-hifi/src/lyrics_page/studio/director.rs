@@ -862,6 +862,10 @@ mod tests {
                 .all(|c| pieces[0].letters.iter().any(|g| g.start == c.at))
         );
         let p = Page {
+            #[cfg(all(windows, feature = "cinema-preview"))]
+            inscription: Default::default(),
+            #[cfg(feature = "cinema-preview")]
+            cue: None,
             pieces,
             lines: 1..2,
             motif: 0,

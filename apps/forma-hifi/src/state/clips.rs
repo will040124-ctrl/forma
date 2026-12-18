@@ -133,6 +133,30 @@ impl Default for Clips {
 }
 
 impl Clips {
+    pub(super) fn relink_file(&mut self, old: &std::path::Path, candidates: &[&Track]) -> Result<(), String> {
+        if self.db.read_failed { return Err("无法读取片段收藏，请先检查收藏文件".into()); }
+        if !self.db.items.iter().any(|clip| maintenance::same_path(&clip.source.path, old)) {
+            return Ok(());
+        }
+        let mut items = self.db.items.clone();
+        for clip in &mut items {
+            if !maintenance::same_path(&clip.source.path, old) { continue; }
+            let Some(track) = candidates.iter().copied().find(|track|
+                cue_matches(track.cue_start, clip.source.cue_start)
+                    && cue_matches(track.cue_end, clip.source.cue_end)
+                    && clip.b <= track.duration) else {
+                return Err(format!("片段「{}」与新文件的分段或时长不符", clip.name));
+            };
+            clip.source = Source::read(track).map_err(|e| e.to_string())?;
+        }
+        self.db.commit(items).map_err(|e| e.to_string())?;
+        if self.draft.as_ref().is_some_and(|d| maintenance::same_path(&d.source.path, old)) {
+            self.draft = None;
+        }
+        self.pending = None;
+        Ok(())
+    }
+
     fn reveal_marker(&mut self, index: usize) {
         self.select(index);
         self.library = true;

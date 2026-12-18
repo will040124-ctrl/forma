@@ -97,9 +97,21 @@ pub(crate) fn cached(
 
 impl AppState {
     pub(crate) fn update_music_map(&mut self, song: u64, cx: &mut Context<Self>) {
+        use crate::lyrics_page::LyricStyle;
+        // Online playback and tracks outside the analysis window still
+        // have a decoder clock. Give the edit its bounds before any return.
+        if cfg!(all(windows, feature = "cinema-preview"))
+            && matches!(self.lyric_style,
+                LyricStyle::Coast | LyricStyle::Roma | LyricStyle::Orbit | LyricStyle::Journal)
+        {
+            let duration = self.transport_duration();
+            if let Some(stage) = &mut self.lyric {
+                stage.attach_transport(duration, self.lyric_sources.preferences.offset_ms);
+            }
+        }
         let key = (song, self.playback_generation);
         let enabled = (self.lyric_style.uses_rhythm()
-            || self.lyric_style == crate::lyrics_page::LyricStyle::Roma)
+            || self.lyric_style == LyricStyle::Roma)
             && !self.reduced
             && self.now_online.is_none()
             && self.pending_online.is_none()

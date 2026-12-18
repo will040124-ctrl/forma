@@ -52,6 +52,7 @@ impl AppState {
         if matches!(stop, Some(StopAt::Track | StopAt::Album)) && self.listening.b.is_some() {
             self.exit_section(cx);
         }
+        if matches!(stop, Some(StopAt::Track | StopAt::Album)) { self.fm.cancel_wait(); }
         self.listening.stop = stop;
         self.listening.last_second = None;
         self.refresh_playback_successor();
@@ -79,6 +80,7 @@ impl AppState {
             if left == 0 {
                 self.listening.stop = None;
                 self.advance_guard = true;
+                self.fm.cancel_wait();
                 if self.pending_online.is_some() {
                     self.cancel_online_request();
                 }

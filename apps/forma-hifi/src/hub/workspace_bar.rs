@@ -558,7 +558,10 @@ impl AppState {
                     .flex()
                     .items_center()
                     .gap(px(12.0))
-                    .child(Self::collection_artwork(cover, if short { 34.0 } else { 44.0 }, palette))
+                    .child(match (cover, self.current_sleeve()) {
+                        (None, Some(glass)) => Self::glass_cover(glass, if short {34.} else {44.}).into_any_element(),
+                        (art, _) => Self::collection_artwork(art, if short {34.} else {44.}, palette),
+                    })
                     .child(
                         div()
                             .flex_1()

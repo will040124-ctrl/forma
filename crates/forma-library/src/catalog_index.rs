@@ -11,6 +11,26 @@ use crate::scan::{read_track_metadata, scan_inner};
 
 const VERSION: u32 = 5;
 
+/// A previous source that left the catalogue. The UI retains unresolved
+/// entries until the file comes back or its replacement is confirmed.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MissingSource {
+    pub path: PathBuf,
+    pub title: String,
+    pub artist: String,
+    pub duration: f64,
+    pub bytes: u64,
+    #[serde(default)]
+    pub cues_ms: Vec<u64>,
+}
+
+#[derive(Default, Debug)]
+pub struct ScanReport {
+    pub reused: usize,
+    pub read: usize,
+    pub missing: Vec<MissingSource>,
+}
+
 /// Reusable audio metadata. Track data is captured before applying album manifests.
 #[derive(Deserialize, Serialize)]
 pub struct CatalogIndex {
@@ -45,6 +65,8 @@ impl FileStamp {
 #[derive(Clone, Deserialize, Serialize)]
 struct IndexedTrack {
     stamp: FileStamp,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cues_ms: Vec<u64>,
     title: String,
     artist: String,
     album: String,
@@ -69,6 +91,7 @@ impl IndexedTrack {
     fn new(stamp: FileStamp, track: &Track) -> Self {
         Self {
             stamp,
+            cues_ms: Vec::new(),
             title: track.title.clone(),
             artist: track.artist.clone(),
             album: track.album.clone(),
@@ -139,10 +162,18 @@ impl CatalogIndex {
         previous: Option<Self>,
         cancelled: impl Fn() -> bool,
     ) -> Option<(Vec<Track>, Option<Self>)> {
-        let mut previous =
-            previous.filter(|index| index.version == VERSION && index.roots == roots);
-        let mut dirty = previous.is_none();
-        let mut files = HashMap::new();
+        Self::scan_with_report(roots, previous, cancelled).map(|(tracks, index, _)| (tracks, index))
+    }
+
+    pub fn scan_with_report(
+        roots: &[PathBuf],
+        previous: Option<Self>,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<(Vec<Track>, Option<Self>, ScanReport)> {
+        let mut previous = previous.filter(|index| index.version == VERSION);
+        let mut dirty = previous.as_ref().is_none_or(|index| index.roots != roots);
+        let mut files = HashMap::<PathBuf, IndexedTrack>::new();
+        let mut report = ScanReport::default();
         let mut tracks = Vec::new();
         let mut seen = std::collections::HashSet::<(String, Option<u64>)>::new();
         for root in roots {
@@ -150,17 +181,27 @@ impl CatalogIndex {
                 return None;
             }
             let dir_tracks = scan_inner(root, false, &cancelled, |entry, path| {
-                let stamp = entry.metadata().ok().and_then(FileStamp::read);
+                // A source may be shared by CUE siblings or overlapping roots.
+                if let Some(cached) = files.get(path) {
+                    return Ok(cached.track(path));
+                }
+                let stamp = entry
+                    .map_or_else(|| std::fs::metadata(path), |e| e.metadata())
+                    .ok()
+                    .and_then(FileStamp::read);
                 let cached = previous.as_mut().and_then(|index| index.files.remove(path));
                 if let Some(cached) = cached {
                     if Some(cached.stamp) == stamp {
+                        report.reused += 1;
                         let track = cached.track(path);
                         files.insert(path.to_path_buf(), cached);
                         return Ok(track);
                     }
                     dirty = true;
                 }
+                dirty = true;
                 let track = read_track_metadata(path, true)?;
+                report.read += 1;
                 if let Some(stamp) = stamp
                     && std::fs::metadata(path).ok().and_then(FileStamp::read) == Some(stamp)
                 {
@@ -181,12 +222,48 @@ impl CatalogIndex {
             return None;
         }
         tracks.sort_by(|a, b| (&a.album, a.track_no).cmp(&(&b.album, b.track_no)));
-        dirty |= previous.is_some_and(|index| !index.files.is_empty());
+        // Always re-read cue sheets even when the underlying audio has not
+        // changed. Retain the offsets so a repair cannot merge CUE siblings.
+        let mut cues = HashMap::<&Path, Vec<u64>>::new();
+        for track in &tracks {
+            if let Some(start) = track.cue_start {
+                cues.entry(&track.path)
+                    .or_default()
+                    .push((start * 1000.).round() as u64);
+            }
+        }
+        for (path, entry) in &mut files {
+            let mut offsets = cues.remove(path.as_path()).unwrap_or_default();
+            offsets.sort_unstable();
+            dirty |= entry.cues_ms != offsets;
+            entry.cues_ms = offsets;
+        }
+        if let Some(index) = previous {
+            dirty |= !index.files.is_empty();
+            for (path, old) in index.files {
+                if cancelled() {
+                    return None;
+                }
+                // Unmounting a folder, overlapping roots, or an I/O error
+                // must not mark an existing file as a moved recording.
+                if !matches!(path.try_exists(), Ok(false)) {
+                    continue;
+                }
+                report.missing.push(MissingSource {
+                    path,
+                    title: old.title,
+                    artist: old.artist,
+                    duration: old.duration,
+                    bytes: old.stamp.len,
+                    cues_ms: old.cues_ms,
+                });
+            }
+        }
         let replacement = dirty.then(|| Self {
             version: VERSION,
             roots: roots.to_vec(),
             files,
         });
-        Some((tracks, replacement))
+        Some((tracks, replacement, report))
     }
 }

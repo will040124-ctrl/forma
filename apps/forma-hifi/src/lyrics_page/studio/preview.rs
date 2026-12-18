@@ -1,6 +1,8 @@
 //! Opt-in GPU regression fixture. Uses the native renderer without a library,
 //! audio device, user preferences or a visible window. Set FORMA_PV_FRAMES to
 //! an empty directory to retain stills, and FORMA_PV_FPS to sample a timeline.
+//! FORMA_PV_NO_MAP keeps the decoder duration but skips rhythm analysis.
+//! FORMA_PV_LANGUAGES shows complete lines and logs the primary and shaped faces.
 //! FORMA_PV_PROGRESS=1 captures each Chinese character's arrival, then seeks
 //! back through the same instants to check the layout and the rendered pixels.
 use super::*;
@@ -58,13 +60,14 @@ fn check_reveal(page: &Page, style: LyricStyle, time: f64) {
 struct Fixture {
     logical: (f32, f32),
     stage: LyricStage,
-    textures: Vec<Arc<RenderImage>>,
+    textures: Vec<(LyricStyle, Arc<RenderImage>)>,
     index: usize,
     time: f64,
     reduced: bool,
     font: LyricFont,
     element: crate::music_map::MadElement,
     instrumental: bool,
+    languages: bool,
     dual: bool,
     song: u64,
     album: [u32; 6],
@@ -158,6 +161,58 @@ fn sample(with_gap: bool) -> LyricStage {
     })
 }
 
+// Give every writing system a full shot. Sample away from the transitions,
+// so a partially occluded word cannot be mistaken for missing glyphs.
+const LANGUAGE_LINES: [(&str, &str); 7] = [
+    ("zh", "晨风吹过空荡的站台"),
+    ("ja", "窓に朝焼けが映る"),
+    ("ko", "파도 소리에 잠이 깨"),
+    ("en", "Dawn at the last stop"),
+    ("ru", "Город ещё спит"),
+    ("mixed", "等一班 Blue Hour 列车"),
+    ("latin", "Été à São Paulo"),
+];
+
+fn language_verses() -> LyricStage {
+    let lines = LANGUAGE_LINES.iter().enumerate().map(|(i, &(_, text))| {
+        let start = i as f64 * 6.;
+        LoadedLine { start, end: start + 6., text: text.into(), ..Default::default() }
+    }).collect();
+    LyricStage::new(super::super::LoadedLyrics { word_timed: false, lines })
+}
+
+fn report_language(
+    win: &Window,
+    page: &Page,
+    style: LyricStyle,
+    font: LyricFont,
+    active: usize,
+    frame: usize,
+) {
+    let (language, text) = LANGUAGE_LINES[active];
+    let probe: SharedString = text.into();
+    let face = fonts::typeface(win, style, font, true, &probe, text.is_ascii());
+    let mut families = std::collections::BTreeSet::new();
+    let mut missing = 0;
+    let mut painted = String::new();
+    for letter in page.pieces.iter().flat_map(|piece| piece.letters()) {
+        painted.push_str(&letter.shape.text);
+        for run in &letter.shape.unwrapped_layout.runs {
+            let name = win.text_system().get_font_for_id(run.font_id)
+                .map_or_else(|| format!("#{}", run.font_id.0), |f| f.family.to_string());
+            families.insert(name);
+            missing += run.glyphs.iter().filter(|g| g.id.0 == 0).count();
+        }
+    }
+    println!(
+        "language {} {language} frame={frame:04} primary={} runs={families:?} missing={missing} text={text}",
+        style.id(), face.font_family
+    );
+    // Word gaps are tracked advances, not necessarily glyphs.
+    let letters = |s: &str| s.split_whitespace().collect::<String>();
+    assert_eq!(letters(&painted), letters(text), "{style:?} incomplete {language} line");
+}
+
 fn difficult_verses() -> LyricStage {
     let data = [
         (
@@ -247,7 +302,7 @@ impl Render for Fixture {
             self.logical.0.min(view.width.into()),
             self.logical.1.min(view.height.into()),
         );
-        let style = STYLES[self.index];
+        let &(style, ref texture) = &self.textures[self.index];
         let mut palette = style
             .paired_backdrop()
             .lyric_palette(forma_ui::ControlPalette::DARK);
@@ -265,20 +320,21 @@ impl Render for Fixture {
                 .element
                 .resolve(self.stage.studio.music.as_ref().map(|m| m.map.as_ref())),
             ink_ready: false,
-            translation: true,
+            translation: !self.languages,
             romanization: self.dual,
             reduced: self.reduced,
-            word_reveal: true,
+            word_reveal: !self.languages,
             browse_line: None,
             scroll_pos: None,
             audio_energy: (0.2, (self.time as f32 * 5.).sin().abs() * 0.6),
         };
         let lyrics = if self.instrumental {
+            let seconds = self.stage.studio.transport.duration;
             display.instrumental(
                 w,
                 h,
                 self.time,
-                self.stage.studio.music.as_ref().map_or(12., |m| m.map.duration()),
+                if seconds > 0. { seconds } else { 12. },
                 self.stage.studio.music.as_ref().map(|m| m.map.as_ref()),
             )
         } else {
@@ -297,7 +353,7 @@ impl Render for Fixture {
             .w(px(w))
             .h(px(h))
             .overflow_hidden()
-            .child(gpui::img(self.textures[self.index].clone()).size_full())
+            .child(gpui::img(texture.clone()).size_full())
             .child(
                 crate::lyric_backdrop::atmosphere::Light::at(
                     (!self.instrumental).then_some(&self.stage.lyrics),
@@ -353,8 +409,19 @@ fn render_lyric_frames() {
         .unwrap_or(0);
     let reel = std::env::var_os("FORMA_PV_REEL").map(|p| std::fs::read_to_string(p).unwrap());
     let selected = std::env::var("FORMA_PV_STYLE").ok();
+    // The two type scenes are opt-in. Avoid allocating unrelated textures
+    // and leave the default set of captures unchanged.
+    let styles: &[LyricStyle] = match selected.as_deref() {
+        #[cfg(feature = "cinema-preview")]
+        Some("orbit") => &[LyricStyle::Orbit],
+        #[cfg(feature = "cinema-preview")]
+        Some("journal") => &[LyricStyle::Journal],
+        #[cfg(not(feature = "cinema-preview"))]
+        Some("orbit" | "journal") => panic!("Type scenes require the cinema-preview feature"),
+        _ => &STYLES,
+    };
     if let Some(id) = &selected {
-        assert!(STYLES.iter().any(|s| s.id() == id));
+        assert!(styles.iter().any(|s| s.id() == id), "Unknown fixture style {id}");
     }
     let summer = std::env::var_os("FORMA_PV_MONET").is_some();
     let instrumental = std::env::var_os("FORMA_PV_INSTRUMENTAL").is_some();
@@ -364,6 +431,7 @@ fn render_lyric_frames() {
     let progress = std::env::var("FORMA_PV_PROGRESS").as_deref() == Ok("1");
     let reduced = !progress && std::env::var_os("FORMA_PV_REDUCED").is_some();
     let edge = !progress && std::env::var_os("FORMA_PV_EDGE").is_some();
+    let languages = std::env::var_os("FORMA_PV_LANGUAGES").is_some();
     gpui_platform::application().run(move |cx| {
         let song = std::env::var("FORMA_PV_SONG")
             .ok()
@@ -382,12 +450,16 @@ fn render_lyric_frames() {
                 .unwrap()
         } else if std::env::var_os("FORMA_PV_COOL").is_some() {
             [0x008c98, 0x254780, 0xffdc8b, 0x69e5d4, 0x647fa8, 0x303441]
+        } else if selected.as_deref()==Some("journal") {
+            crate::lyric_backdrop::StageBackdropCache::JOURNAL_COLORS
+        } else if selected.as_deref()==Some("orbit") {
+            crate::lyric_backdrop::StageBackdropCache::ORBIT_COLORS
         } else {
             [0xb33929, 0x451b61, 0xfa894f, 0xb6579a, 0xe1c5b2, 0x503a85]
         };
-        let textures = STYLES
-            .into_iter()
-            .map(|s| {
+        let textures = styles
+            .iter()
+            .map(|&s| {
                 let tex = crate::lyric_backdrop::pigment::plate(
                     s.paired_backdrop(),
                     TINT,
@@ -396,7 +468,7 @@ fn render_lyric_frames() {
                     1024,
                     576,
                 );
-                crate::visual::rgba_vec_to_render_image(tex, 1024, 576).unwrap()
+                (s, crate::visual::rgba_vec_to_render_image(tex, 1024, 576).unwrap())
             })
             .collect();
         let hd = !compact && std::env::var_os("FORMA_PV_HD").is_some();
@@ -421,52 +493,62 @@ fn render_lyric_frames() {
             .open_window(options, |_, cx| {
                 cx.new(|_| Fixture {
                     logical: (w, h),
-                    stage: if let Some(raw) = &reel {
-                        let lyrics = crate::lyrics_page::from_parsed(folia_lyrics::parse_file(
-                            "ttml", raw, "",
-                        ));
-                        assert!(lyrics.word_timed);
-                        let mut stage = LyricStage::new(lyrics);
+                    stage: {
+                        let mut stage = if let Some(raw) = &reel {
+                            let lyrics = crate::lyrics_page::from_parsed(folia_lyrics::parse_file(
+                                "ttml", raw, "",
+                            ));
+                            assert!(lyrics.word_timed);
+                            LyricStage::new(lyrics)
+                        } else if summer {
+                            let raw = include_str!("../../../resources/monet/summer.ttml");
+                            let lyrics = crate::lyrics_page::from_parsed(folia_lyrics::parse_file(
+                                "ttml", raw, "",
+                            ));
+                            assert!(lyrics.word_timed);
+                            assert_eq!(
+                                lyrics
+                                    .lines
+                                    .iter()
+                                    .filter(|l| l.text != folia_core::INTERLUDE_TEXT)
+                                    .count(),
+                                4
+                            );
+                            LyricStage::new(lyrics)
+                        } else if languages {
+                            language_verses()
+                        } else if edge {
+                            difficult_verses()
+                        } else {
+                            sample(with_gap)
+                        };
                         if let Some(file) = std::env::var_os("FORMA_PV_AUDIO") {
                             let path = std::path::Path::new(&file);
                             let seconds = forma_audio::Decoder::open(path).unwrap().duration();
+                            stage.attach_transport(seconds, 0);
                             let started = std::time::Instant::now();
-                            let map = crate::music_map::MusicMap::decode(
-                                path,
-                                0.,
-                                seconds,
-                                &std::sync::atomic::AtomicBool::new(false),
-                            )
-                            .expect("audio timeline");
-                            println!(
-                                "Rhythm map {:.1}ms {:?}",
-                                started.elapsed().as_secs_f64() * 1000.,
-                                map.element
-                            );
-                            stage.attach_music(&Arc::new(map), 0);
+                            if std::env::var_os("FORMA_PV_NO_MAP").is_none()
+                                && let Some(map) = crate::music_map::MusicMap::decode(
+                                    path,
+                                    0.,
+                                    seconds,
+                                    &std::sync::atomic::AtomicBool::new(false),
+                                )
+                            {
+                                println!(
+                                    "Rhythm map {:.1}ms {:?}",
+                                    started.elapsed().as_secs_f64() * 1000.,
+                                    map.element
+                                );
+                                stage.attach_music(&Arc::new(map), 0);
+                            } else {
+                                println!("Transport {seconds:.3}s without a rhythm map");
+                            }
                         }
                         stage
-                    } else if summer {
-                        let raw = include_str!("../../../resources/monet/summer.ttml");
-                        let lyrics = crate::lyrics_page::from_parsed(folia_lyrics::parse_file(
-                            "ttml", raw, "",
-                        ));
-                        assert!(lyrics.word_timed);
-                        assert_eq!(
-                            lyrics
-                                .lines
-                                .iter()
-                                .filter(|l| l.text != folia_core::INTERLUDE_TEXT)
-                                .count(),
-                            4
-                        );
-                        LyricStage::new(lyrics)
-                    } else if edge {
-                        difficult_verses()
-                    } else {
-                        sample(with_gap)
                     },
-                    dual: edge,
+                    languages,
+                    dual: edge && !languages,
                     instrumental,
                     song,
                     album,
@@ -550,6 +632,8 @@ fn render_lyric_frames() {
                 .into_iter()
                 .chain(REVEAL_TIMES.into_iter().rev().skip(1))
                 .collect()
+        } else if languages {
+            (0..LANGUAGE_LINES.len()).map(|i| i as f64 * 6. + 2.5).collect()
         } else if edge {
             vec![
                 1.65, 5.93, 10.65, 12.75, 15.96, 18.44, 22.54, 25.42, 10.65, 1.65,
@@ -583,7 +667,7 @@ fn render_lyric_frames() {
                 .map(|n| n as f64 / fps as f64)
                 .collect()
         };
-        for (index, style) in STYLES.into_iter().enumerate() {
+        for (index, &style) in styles.iter().enumerate() {
             if selected.as_ref().is_some_and(|id| id != style.id())
                 || (summer && style != LyricStyle::Monet)
             {
@@ -592,7 +676,7 @@ fn render_lyric_frames() {
             if gallery && !style.has_performance() {
                 continue;
             }
-            if style.has_performance() {
+            if style.has_performance() && !languages {
                 handle
                     .update(cx, |_, win, _| {
                         let family = fonts::display_family(win.text_system(), style)
@@ -712,9 +796,9 @@ fn render_lyric_frames() {
                     let path = directory.join(format!("{}-{frame:04}.png", style.id()));
                     rendered.save(path).unwrap();
                 }
-                if !instrumental && (edge || progress || ((summer || reel.is_some()) && fps == 0)) {
+                if !instrumental && (languages || edge || progress || ((summer || reel.is_some()) && fps == 0)) {
                     let placement = handle
-                        .update(cx, |view, _, _| {
+                        .update(cx, |view, win, _| {
                             let active = view.stage.lyrics.active(time).unwrap_or(0);
                             let pages = view.stage.studio.pages.borrow();
                             let page = &pages
@@ -722,8 +806,24 @@ fn render_lyric_frames() {
                                 .find(|(key, page)| {
                                     key.style == style && page.lines.contains(&active)
                                 })
-                                .unwrap()
+                                .unwrap_or_else(|| panic!("Missing {style:?} page for line {active} at {time}s"))
                                 .1;
+                            #[cfg(feature = "cinema-preview")]
+                            if matches!(style, LyricStyle::Orbit | LyricStyle::Journal) {
+                                // A successful GPU draw alone can also indicate the
+                                // older coastal renderer. Require the type layout.
+                                assert!(
+                                    page.inscription.get().is_some(),
+                                    "Missing {style:?} inscription for line {active} at {time}s"
+                                );
+                                if !previous.contains_key(&time.to_bits()) {
+                                    let letters = page.pieces.iter().map(|p| p.letters().len()).sum::<usize>();
+                                    println!("{style:?} {time}s line={active} shaped={letters} dual={edge} reduced={reduced}");
+                                }
+                            }
+                            if languages && !previous.contains_key(&time.to_bits()) {
+                                report_language(win, page, style, view.font, active, frame);
+                            }
                             if progress {
                                 assert_eq!(active, 2);
                                 check_reveal(page, style, time);

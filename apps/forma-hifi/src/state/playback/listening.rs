@@ -1,6 +1,7 @@
 use super::*;
 
 const IMPORTS: &str = "listening-imports.json";
+static IMPORT_WRITER: OrderedStateWriter = OrderedStateWriter::new();
 
 fn now() -> u64 {
     SystemTime::now()
@@ -264,6 +265,32 @@ impl AppState {
         self.history.recorded_generation = Some(generation);
     }
 
+    pub(in crate::state) fn relink_listening(&mut self, old: &std::path::Path, new: &std::path::Path) {
+        for entry in &mut self.history.entries {
+            if matches!(&entry.track, QueueTrack::Local(path, _) if maintenance::same_path(path, old)) {
+                maintenance::remap(&mut Arc::make_mut(entry).track, old, new);
+            }
+        }
+        if let Some(imports) = &mut self.history.imports {
+            let from = local_key(old, None);
+            let to = local_key(new, None);
+            let keys: Vec<_> = imports.keys()
+                .filter(|key| key.split('\0').next() == Some(from.as_str())).cloned().collect();
+            for key in keys {
+                if let Some(date) = imports.remove(&key) {
+                    imports.entry(format!("{}{}", to, &key[from.len()..]))
+                        .and_modify(|v| *v = (*v).min(date)).or_insert(date);
+                }
+            }
+            if let Some(dir) = app_profile_dir() {
+                let dates = imports.clone();
+                IMPORT_WRITER.write_with(dir.join(IMPORTS), move || serde_json::to_string(&dates).ok(), true);
+            }
+        }
+        self.history.revision += 1;
+        self.history.save(true);
+    }
+
     pub(in crate::state) fn index_listening_catalog(&mut self) {
         self.history.revision += 1;
         self.history.catalog = self
@@ -288,9 +315,8 @@ impl AppState {
         if (date == 0 || imports.len() != before)
             && let Some(dir) = app_profile_dir()
         {
-            static WRITER: OrderedStateWriter = OrderedStateWriter::new();
             let dates = imports.clone();
-            WRITER.write_with(
+            IMPORT_WRITER.write_with(
                 dir.join(IMPORTS),
                 move || serde_json::to_string(&dates).ok(),
                 false,
@@ -343,6 +369,17 @@ impl AppState {
     #[cfg(test)]
     pub(crate) fn history_head(&self) -> Option<u64> {
         self.history.entries.front().map(|entry| entry.row.id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn demo_history_row(&mut self,track: QueueTrack,when:u64,heard:Option<f64>,complete:bool) {
+        let item=self.pick(&track).expect("valid preview track");
+        self.history.record(track,item.title,item.artist,when);
+        let row=&mut Arc::make_mut(self.history.entries.front_mut().unwrap()).row;
+        row.heard=heard;row.complete=complete;
+    }
+    pub(crate) fn listening_log(&self) -> impl Iterator<Item=(&HistoryRow,&QueueTrack)> {
+        self.history.entries.iter().map(|e|(&e.row,&e.track))
     }
 
     pub(crate) fn history_rows(&self) -> Vec<HistoryRow> {

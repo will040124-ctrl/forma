@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,12 +12,17 @@ use crate::state::{AppState, NEUTRAL_ART_LIGHT};
 use crate::visual::{cover_image, palette_from_rgba};
 
 const COVER_EDGE: u32 = 256;
-const IMAGE_LIMIT: usize = 256;
-const IMAGE_BYTE_LIMIT: usize = 32 * 1024 * 1024;
+// Keep the two most recent viewports pinned. Older images can be reloaded
+// from the on-disk thumbnail cache without decoding the source a second time.
+const IMAGE_LIMIT: usize = 96;
+const IMAGE_BYTE_LIMIT: usize = 10 * 1024 * 1024;
 const MISSING_LIMIT: usize = 2048;
 const SOURCE_LIMIT: usize = 4096;
-const CONCURRENT_LOADS: usize = 4;
+const CONCURRENT_LOADS: usize = 2;
 const THUMB_MAGIC: [u8; 4] = *b"FMTH";
+
+#[cfg(test)]
+mod tests;
 
 fn thumb_cache_path(kind: u8, path: &std::path::Path) -> Option<PathBuf> {
     let meta = std::fs::metadata(path).ok()?;
@@ -36,16 +42,21 @@ fn thumb_cache_path(kind: u8, path: &std::path::Path) -> Option<PathBuf> {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    let dir = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)?
-        .join("forma-hifi")
-        .join("thumb-cache");
+    let dir = std::env::var_os("FORMA_COVER_CACHE")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| (!cfg!(test)).then(|| std::env::var_os("LOCALAPPDATA")).flatten()
+            .map(|p| PathBuf::from(p).join("forma-hifi").join("thumb-cache")))?;
     Some(dir.join(format!("{h:016x}.raw")))
 }
 
 fn load_thumb_cache(cache_path: &std::path::Path) -> Option<Artwork> {
-    let data = std::fs::read(cache_path).ok()?;
-    if data.len() < 32 || data[0..4] != THUMB_MAGIC {
+    // Check the fixed header *before* allocating, and read the pixels
+    // straight into the image buffer. A corrupt cache is always a miss.
+    let mut file = std::fs::File::open(cache_path).ok()?;
+    let mut data = [0_u8; 32];
+    file.read_exact(&mut data).ok()?;
+    if data[0..4] != THUMB_MAGIC {
         return None;
     }
     let w = u32::from_le_bytes(data[4..8].try_into().ok()?);
@@ -56,11 +67,15 @@ fn load_thumb_cache(cache_path: &std::path::Path) -> Option<Artwork> {
         u32::from_le_bytes(data[20..24].try_into().ok()?),
     ];
     let fingerprint = u64::from_le_bytes(data[24..32].try_into().ok()?);
-    let expected = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
-    if w == 0 || h == 0 || data.len() != 32 + expected {
+    if !(1..=COVER_EDGE).contains(&w) || !(1..=COVER_EDGE).contains(&h) {
         return None;
     }
-    let bgra = data[32..].to_vec();
+    let expected = (w * h * 4) as usize;
+    if file.metadata().ok()?.len() != 32 + expected as u64 {
+        return None;
+    }
+    let mut bgra = vec![0; expected];
+    file.read_exact(&mut bgra).ok()?;
     let buf = image::RgbaImage::from_raw(w, h, bgra)?;
     let frame = image::Frame::new(buf);
     Some(Artwork {
@@ -158,8 +173,12 @@ struct CachedCover {
 pub(crate) struct LocalArtwork {
     cache: HashMap<CoverSource, CachedCover>,
     shared: HashMap<u64, Vec<SharedArtwork>>,
-    index_sources: HashMap<usize, (Option<CoverSource>, CoverSource)>,
-    wanted: Vec<CoverSource>,
+    index_sources: HashMap<usize, (Option<CoverSource>, Option<CoverSource>, CoverSource)>,
+    // One byte per visited track up to the largest index. Missing flags
+    // for album overrides and original covers are deliberately distinct.
+    known_missing: Vec<u8>,
+    // A queued source remains in insertion order while it is in view.
+    requested: HashMap<CoverSource, bool>,
     waiting: VecDeque<CoverSource>,
     priority: Option<CoverSource>,
     loading: usize,
@@ -188,7 +207,7 @@ impl LocalArtwork {
         artwork
     }
 
-    fn release(&mut self, artwork: Artwork, window: &mut Window) {
+    fn release(&mut self, artwork: Artwork, drop_image: &mut impl FnMut(Arc<RenderImage>)) {
         let Some(matches) = self.shared.get_mut(&artwork.fingerprint) else { return; };
         let Some(index) = matches.iter().position(|entry| Arc::ptr_eq(&entry.artwork.image, &artwork.image)) else {
             return;
@@ -201,7 +220,7 @@ impl LocalArtwork {
             }
             self.images -= 1;
             self.image_bytes -= artwork.pixel_bytes();
-            let _ = window.drop_image(artwork.image);
+            drop_image(artwork.image);
         }
     }
 
@@ -213,8 +232,11 @@ impl LocalArtwork {
         if priority {
             self.priority = Some(source.clone());
         }
-        if !self.wanted.contains(source) {
-            self.wanted.push(source.clone());
+        if let Some(visible) = self.requested.get_mut(source) {
+            *visible = true;
+        } else {
+            self.requested.insert(source.clone(), true);
+            self.waiting.push_back(source.clone());
         }
         CoverStatus::Pending
     }
@@ -222,12 +244,13 @@ impl LocalArtwork {
     fn take_jobs(&mut self) -> Vec<CoverSource> {
         // Keep pending work in view order across frames, discard scrolled-out requests,
         // and move a newly selected track ahead of the gallery.
-        self.waiting.retain(|source| self.wanted.contains(source));
-        for source in self.wanted.drain(..) {
-            if !self.waiting.contains(&source) {
-                self.waiting.push_back(source);
+        self.waiting.retain(|source| {
+            if let Some(visible) = self.requested.get_mut(source) && std::mem::take(visible) {
+                return true;
             }
-        }
+            self.requested.remove(source);
+            false
+        });
         if let Some(source) = self.priority.take()
             && let Some(position) = self.waiting.iter().position(|item| *item == source) {
             self.waiting.remove(position);
@@ -236,13 +259,23 @@ impl LocalArtwork {
         let count = self.waiting.len().min(CONCURRENT_LOADS.saturating_sub(self.loading));
         let jobs: Vec<_> = self.waiting.drain(..count).collect();
         for source in &jobs {
+            self.requested.remove(source);
             self.cache.insert(source.clone(), CachedCover { status: CoverStatus::Pending, last_used: self.generation });
         }
+        // A hidden window may keep loading covers solely for Windows media
+        // controls. Age those batches too, even without another render pass.
+        self.generation += 1;
         self.loading += jobs.len();
         jobs
     }
 
-    fn finish(&mut self, epoch: u64, source: &CoverSource, artwork: Option<Artwork>) {
+    fn finish(
+        &mut self,
+        epoch: u64,
+        source: &CoverSource,
+        artwork: Option<Artwork>,
+        drop_image: impl FnMut(Arc<RenderImage>),
+    ) {
         self.loading -= 1;
         if epoch != self.library_epoch {
             return;
@@ -257,9 +290,10 @@ impl LocalArtwork {
             CoverStatus::Missing
         };
         self.cache.get_mut(source).unwrap().status = status;
+        self.evict(drop_image);
     }
 
-    fn evict(&mut self, window: &mut Window) {
+    fn evict(&mut self, mut drop_image: impl FnMut(Arc<RenderImage>)) {
         let over_image_budget = |images, bytes| images > IMAGE_LIMIT || bytes > IMAGE_BYTE_LIMIT;
         let trim_images = over_image_budget(self.images, self.image_bytes);
         let trim_misses = self.misses > MISSING_LIMIT;
@@ -285,7 +319,7 @@ impl LocalArtwork {
             }
             if over_sources || (image && over_images) || (!image && over_misses) {
                 match self.cache.remove(&source).map(|entry| entry.status) {
-                    Some(CoverStatus::Ready(artwork)) => self.release(artwork, window),
+                    Some(CoverStatus::Ready(artwork)) => self.release(artwork, &mut drop_image),
                     Some(CoverStatus::Missing) => self.misses -= 1,
                     _ => {}
                 }
@@ -296,8 +330,16 @@ impl LocalArtwork {
 
 impl AppState {
     fn local_cover_status(&self, index: usize, priority: bool) -> CoverStatus {
+        self.resolve_cover_status(index, priority, true)
+    }
+
+    fn resolve_cover_status(&self, index: usize, priority: bool, use_override: bool) -> CoverStatus {
         let Some(track) = self.tracks.get(index) else { return CoverStatus::Missing; };
         let mut artwork = self.local_artwork.borrow_mut();
+        let bit = if use_override { 1 } else { 2 };
+        if artwork.known_missing.get(index).is_some_and(|bits| bits & bit != 0) {
+            return CoverStatus::Missing;
+        }
         if !artwork.index_sources.contains_key(&index) {
             if artwork.index_sources.len() >= SOURCE_LIMIT {
                 artwork.index_sources.clear();
@@ -306,16 +348,30 @@ impl AppState {
                 .then(|| track.path.parent().map(|dir| CoverSource::AlbumFile(Arc::new(dir.join("cover.png")))))
                 .flatten();
             let embedded = CoverSource::Embedded(Arc::new(track.path.clone()));
-            artwork.index_sources.insert(index, (album_file, embedded));
+            let chosen = self.album_art_override(index).map(|p| CoverSource::AlbumFile(Arc::new(p)));
+            artwork.index_sources.insert(index, (chosen, album_file, embedded));
         }
-        let (album_file, embedded) = artwork.index_sources.get(&index).unwrap().clone();
+        let (chosen, album_file, embedded) = artwork.index_sources.get(&index).unwrap().clone();
+        if use_override && let Some(ref source) = chosen {
+            let status = artwork.get(source, priority);
+            if !matches!(status, CoverStatus::Missing) {
+                return status;
+            }
+        }
         if let Some(ref album_source) = album_file {
             let status = artwork.get(album_source, priority);
             if !matches!(status, CoverStatus::Missing) {
                 return status;
             }
         }
-        artwork.get(&embedded, priority)
+        let status = artwork.get(&embedded, priority);
+        if matches!(status, CoverStatus::Missing) {
+            if index >= artwork.known_missing.len() {
+                artwork.known_missing.resize(index + 1, 0);
+            }
+            artwork.known_missing[index] |= bit;
+        }
+        status
     }
 
     // At a track boundary the displayed palette can still belong to the outgoing song.
@@ -334,8 +390,16 @@ impl AppState {
     }
 
     pub(crate) fn album_cover_of(&self, indices: &[usize]) -> Option<Arc<RenderImage>> {
+        self.resolve_album_cover(indices, true)
+    }
+
+    pub(crate) fn original_album_cover(&self, indices: &[usize]) -> Option<Arc<RenderImage>> {
+        self.resolve_album_cover(indices, false)
+    }
+
+    fn resolve_album_cover(&self, indices: &[usize], use_override: bool) -> Option<Arc<RenderImage>> {
         for &index in indices {
-            match self.local_cover_status(index, false) {
+            match self.resolve_cover_status(index, false, use_override) {
                 CoverStatus::Ready(artwork) => return Some(artwork.image),
                 CoverStatus::Pending => return None,
                 CoverStatus::Missing => {}
@@ -346,8 +410,7 @@ impl AppState {
 
     pub(crate) fn begin_artwork_frame(&mut self, window: &mut Window) {
         let cache = self.local_artwork.get_mut();
-        cache.generation += 1;
-        cache.evict(window);
+        cache.evict(|image| { let _ = window.drop_image(image); });
         if let Some(index) = self.selected {
             self.song_palette = match self.local_cover_status(index, true) {
                 CoverStatus::Ready(artwork) => artwork.palette,
@@ -365,7 +428,9 @@ impl AppState {
             cx.spawn(async move |weak, cx| {
                 let artwork = load.await;
                 let _ = weak.update(cx, |state, cx| {
-                    state.local_artwork.get_mut().finish(epoch, &source, artwork);
+                    state.local_artwork.get_mut().finish(epoch, &source, artwork, |image| {
+                        cx.drop_image(image, None);
+                    });
                     cx.notify();
                 });
             }).detach();

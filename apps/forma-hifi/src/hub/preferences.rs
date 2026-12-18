@@ -5,12 +5,17 @@ use super::*;
 use gpui::{Animation, AnimationExt, ease_out_quint};
 use std::time::Duration;
 
-const SECTIONS: [(&str, &str, IconKind); 5] = [
+mod profiles;
+mod rail;
+mod sources;
+
+const SECTIONS: [(&str, &str, IconKind); 6] = [
     ("输出", "音频输出", IconKind::VolumeHigh),
     ("调音", "声音调校", IconKind::Sliders),
     ("外观", "外观材质", IconKind::Image),
     ("演出", "演出歌词", IconKind::Lyrics),
-    ("曲库", "曲库账号", IconKind::Folder),
+    ("曲库", "曲库管理", IconKind::Folder),
+    ("音源", "音乐源", IconKind::Disc),
 ];
 
 fn column() -> gpui::Div {
@@ -45,7 +50,7 @@ fn group(p: ControlPalette, icon: IconKind, title: &'static str) -> gpui::Div {
         .gap(px(12.))
         .child(continuous_background(
             RadiusScale::TILE,
-            rgba(p.glass().plate_sub_tint),
+            color_alpha(p.card, if p.is_dark() { 167 } else { 193 }),
         ))
         .border_1()
         .border_color(rgba(p.elevation().cap_border))
@@ -54,7 +59,17 @@ fn group(p: ControlPalette, icon: IconKind, title: &'static str) -> gpui::Div {
                 .flex()
                 .gap(px(8.))
                 .items_center()
-                .child(Icon::builtin(icon, 16., p.accent).into_element())
+                .child(
+                    div()
+                        .size(px(27.))
+                        .rounded(px(9.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgba((p.accent << 8) | 24))
+                        .child(Icon::builtin(icon, 15., p.accent).into_element()),
+                )
                 .child(
                     div()
                         .text_size(px(15.))
@@ -99,7 +114,7 @@ impl AppState {
         let labels = SECTIONS
             .iter()
             .map(|&(compact, full, _)| {
-                if width >= 510. {
+                if width >= 575. {
                     full.into()
                 } else {
                     compact.into()
@@ -112,16 +127,12 @@ impl AppState {
             self.settings_section,
             &self.focus.get("prefs.nav", cx),
             |s: &mut Self, i, _, cx| {
-                if i != s.settings_section {
-                    s.settings_section = i;
-                    s.hub_settings_scroll.set_offset(Default::default());
-                    cx.notify();
-                }
+                s.pick_preference(i, cx);
             },
         )
         .variant(TabsVariant::Segmented)
         .reduced_motion(self.reduced);
-        let nav = if width >= 600. {
+        let nav = if width >= 690. {
             nav.leading(
                 SECTIONS
                     .iter()
@@ -143,14 +154,20 @@ impl AppState {
         width: f32,
         p: ControlPalette,
         metrics: ControlMetrics,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let index = self.settings_section;
         let page = match index {
-            1 => self.render_dsp_controls("hub", width, cx),
+            1 => column()
+                .w_full()
+                .child(self.device_tuning_header(p, metrics, cx))
+                .child(self.render_dsp_controls("hub", width, cx))
+                .into_any_element(),
             2 => self.appearance_preferences(width, p, metrics, cx),
-            3 => self.scene_preferences(width, p, metrics, cx),
+            3 => self.scene_preferences(width, p, metrics, window, cx),
             4 => self.library_preferences(width, p, metrics, cx),
+            5 => self.source_preferences(width, p, metrics, cx),
             _ => {
                 let out = Button::new("prefs:details".into(), "输出详情")
                     .leading_icon(IconSource::builtin(IconKind::WaveScan), 14.)
@@ -169,11 +186,31 @@ impl AppState {
                     .child(note(
                         p,
                         if self.audio_output.mode == forma_audio::OutputMode::Exclusive {
-                            "优先请求独占访问。若设备不接受该格式，将尝试共享输出。"
+                            "播放时优先使用独占。若设备不支持当前格式，将尝试共享输出。"
                         } else {
-                            "共享模式允许其他应用同时播放。Windows 按系统混音格式输出。"
+                            "允许其他应用同时播放。Windows 按系统混音格式输出。"
                         },
                     ));
+                let left = column()
+                    .child(left)
+                    .child(self.device_profile_controls(width, p, metrics, cx))
+                    .when(std::mem::take(&mut self.reveal_device_profiles), |col| {
+                        // Measure the two output cards in the same layout. This
+                        // also works when no display-link callback is scheduled.
+                        let scroll = self.hub_settings_scroll.clone();
+                        col.on_children_prepainted(move |cards, w, cx| {
+                            let [output, profiles] = cards.as_slice() else {
+                                return;
+                            };
+                            let delta = profiles.origin.y - output.origin.y;
+                            let scroll = scroll.clone();
+                            w.defer(cx, move |w, _| {
+                                let y = delta.min(scroll.max_offset().y).max(px(0.));
+                                scroll.set_offset(gpui::point(px(0.), -y));
+                                w.refresh();
+                            });
+                        })
+                    });
                 let selected = self
                     .selected
                     .filter(|_| self.now_online.is_none() && self.pending_online.is_none())
@@ -188,7 +225,7 @@ impl AppState {
                                     .flex()
                                     .items_center()
                                     .gap(px(12.))
-                                    .child(Self::collection_artwork(self.cover_of(i), 54., p))
+                                    .child(self.shelf_sleeve(self.cover_of(i), Some(i), 54.))
                                     .child(
                                         div()
                                             .flex_1()
@@ -233,7 +270,7 @@ impl AppState {
                 .with_animation(
                     ElementId::named_usize("prefs:reveal", index),
                     Animation::new(Duration::from_millis(225)).with_easing(ease_out_quint()),
-                    |d, t| d.top(px((1. - t) * 8.)).opacity(0.28 + 0.72 * t),
+                    |d, t| d.top(px((1. - t) * 12.)).opacity(0.13 + 0.87 * t),
                 )
                 .into_any_element()
         };
@@ -566,6 +603,7 @@ impl AppState {
         width: f32,
         p: ControlPalette,
         m: ControlMetrics,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut scenes = group(p, IconKind::Sparkles, "演出场景");
@@ -722,10 +760,70 @@ impl AppState {
                 .into_element(p, m, cx);
             display = display.child(item(p, title, control));
         }
+        let mut right = column();
+        let style = self.lyric_style;
+        if style.is_kinetic() {
+            use crate::lyrics_page::{LyricFont, specimen};
+            let chosen = self.lyric_fonts.get(style);
+            let mut face = group(p, IconKind::Lyrics, "主题字体").child(note(
+                p,
+                format!("{}  ·  {}，仅用于这个主题", style.name_zh(), chosen.label()),
+            ));
+            let mut sample = div()
+                .w_full()
+                .rounded(px(14.))
+                .py(px(11.))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .items_center()
+                .overflow_hidden()
+                .bg(color_alpha(p.accent, if p.is_dark() { 28 } else { 17 }));
+            for (line, size, color) in [
+                ("沿着海风，写一封信", 25., p.text),
+                ("風のゆくえ", 17., p.accent),
+                ("A letter on the tide", 20., p.text),
+                ("바람의 편지", 16., p.text_muted),
+            ] {
+                sample = sample.child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .font(specimen(window, style, chosen, line))
+                        .text_size(px(size))
+                        .line_height(px(size + 6.))
+                        .text_color(rgb(color))
+                        .child(line),
+                );
+            }
+            face = face.child(sample);
+            let choices = LyricFont::PICKS.map(|choice| {
+                Chip::new(
+                    choice.label(),
+                    choice == chosen,
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.lyric_fonts.set(style, choice);
+                        this.save_settings();
+                        cx.notify();
+                    }),
+                )
+            });
+            face = face.child(
+                ChipGroup::new(
+                    "prefs:theme-font".into(),
+                    "当前主题的歌词字体",
+                    Vec::from(choices),
+                )
+                .selection(ChipSelection::Single)
+                .compact(true)
+                .into_element(p, m),
+            );
+            right = right.child(face);
+        }
         pair(
             width,
             scenes,
-            column().child(matching).child(display).child(desktop),
+            right.child(matching).child(display).child(desktop),
         )
     }
 
@@ -889,22 +987,19 @@ impl AppState {
                         )
                     }),
             );
-        let account = group(p, IconKind::Artist, "在线账号").child(item(
+        let account = group(p, IconKind::Disc, "在线音乐").child(item(
             p,
-            "网易云音乐",
-            Button::new(
-                "prefs:login".into(),
-                if self.login_confirmed {
-                    "已登录"
-                } else {
-                    "扫码登录"
-                },
-            )
-            .variant(ButtonVariant::Secondary)
-            .pill()
-            .focus(&self.focus.get("hub.tool.login", cx))
-            .on_click(cx.listener(|s, _, _, cx| s.open_login(cx)))
-            .into_element(p, m),
+            self.sources.name(),
+            Button::new("prefs:login".into(), "管理音乐源")
+                .variant(ButtonVariant::Secondary)
+                .pill()
+                .focus(&self.focus.get("hub.tool.login", cx))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.settings_section = 5;
+                    s.hub_settings_scroll.set_offset(Default::default());
+                    cx.notify();
+                }))
+                .into_element(p, m),
         ));
         let choices = ONLINE_QUALITIES.map(|(quality, label)| {
             Chip::new(
@@ -941,7 +1036,10 @@ impl AppState {
                 })
                 .into_element(p, m, cx),
             ))
-            .child(note(p, "本地和在线歌曲的播放记录保存在本机。暂停后保留已有历史。"));
+            .child(note(
+                p,
+                "本地和在线歌曲的播放记录保存在本机。暂停后保留已有历史。",
+            ));
         pair(
             width,
             column().child(library).child(history),

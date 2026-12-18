@@ -286,10 +286,13 @@ fn decode_preview_image(bytes: &[u8]) -> Option<Arc<RenderImage>> {
 
 impl AppState {
     pub(crate) fn has_library_modal_open(&self) -> bool {
-        self.library_mgr.has_open_modal()
+        self.library_mgr.has_open_modal() || self.versions_open() || self.album_info_open() || self.maintenance_open()
     }
 
     pub(crate) fn close_library_modals(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.versions_open() { self.close_versions(cx); return true; }
+        if self.album_info_open() { self.close_album_info(cx); return true; }
+        if self.maintenance_open() { self.close_maintenance(cx); return true; }
         let mut closed = false;
         if self.library_mgr.delete_confirm.take().is_some() {
             closed = true;
@@ -1226,6 +1229,9 @@ impl AppState {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.versions_open() { return self.render_versions(cx); }
+        if self.album_info_open() { return self.render_album_info(cx); }
+        if self.maintenance_open() { return self.render_maintenance(cx); }
         let mut layer = div().absolute().inset_0();
         if self.library_mgr.tools_open {
             layer = layer.child(self.render_library_tools_dialog(cx));
@@ -1269,17 +1275,24 @@ impl AppState {
         let disc_no_input = editor.disc_no_input.clone();
         let year_input = editor.year_input.clone();
 
-        for input in [
-            &title_input,
-            &artist_input,
-            &album_input,
-            &album_artist_input,
-            &genre_input,
-            &track_no_input,
-            &disc_no_input,
-            &year_input,
+        let dialog_width = (self.vw - 32.).clamp(304., 536.);
+        let inner = (dialog_width - 2. * metrics.card_padding - 4.).max(240.);
+        let half = (inner - 12.) / 2.;
+        let number_width = if batch { half } else { (inner - 24.) / 3. };
+        for (input, width) in [
+            (&title_input, inner),
+            (&artist_input, half),
+            (&album_input, half),
+            (&album_artist_input, half),
+            (&genre_input, half),
+            (&track_no_input, number_width),
+            (&disc_no_input, number_width),
+            (&year_input, number_width),
         ] {
-            input.update(cx, |ti, cx| ti.set_palette(palette, cx));
+            input.update(cx, |ti, cx| {
+                ti.set_width(width, cx);
+                ti.set_palette(palette, cx);
+            });
         }
 
         let labeled = |label: &str, field: Entity<TextInput>| {
@@ -1335,6 +1348,7 @@ impl AppState {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(px(6.0))
                             .pt(px(2.0))
@@ -1449,11 +1463,19 @@ impl AppState {
             .into_element(palette, metrics);
 
         Dialog::<Self>::new(ElementId::Name("hub:tag:dlg".into()), header_title, &focus)
-            .width(536.0)
-            .content(form)
+            .width(dialog_width)
+            .content(
+                div()
+                    .id("hub:tag:scroll")
+                    .w_full()
+                    .max_h(px((self.vh + crate::immersive::DOCK_RESERVE - 156.).max(132.)))
+                    .overflow_y_scroll()
+                    .child(form),
+            )
             .action(cancel_btn)
             .action(save_btn)
-            .glass(
+            .reduced_motion(self.reduced)
+            .backed_glass(
                 GlassSheet::new("hub.tag.glass".into(), GlassTier::Popover)
                     .material(SurfaceMaterial::DewFrost)
                     .backdrop(self.surface_backdrop(false)),
@@ -1514,6 +1536,7 @@ impl AppState {
             .flex_col()
             .gap(px(12.0))
             .child(tabs)
+            .child(self.maintenance_shortcuts(cx))
             .child(panel);
 
         let focus = self.focus.get("hub.tools.dialog", cx);
@@ -1528,10 +1551,11 @@ impl AppState {
             .into_element(palette, metrics);
 
         Dialog::<Self>::new(ElementId::Name("hub:tools:dlg".into()), "曲库管理与音频体检", &focus)
-            .width(610.0)
+            .width((self.vw - 32.).clamp(310., 610.))
             .content(body)
             .action(close_btn)
-            .glass(
+            .reduced_motion(self.reduced)
+            .backed_glass(
                 GlassSheet::new("hub.tools.glass".into(), GlassTier::Popover)
                     .material(SurfaceMaterial::DewFrost)
                     .backdrop(self.surface_backdrop(false)),
@@ -1554,7 +1578,7 @@ impl AppState {
         let mut list = div()
             .id("tools:folders:list")
             .w_full()
-            .max_h(px(280.0))
+            .max_h(px((self.vh + crate::immersive::DOCK_RESERVE - 320.).clamp(90., 280.)))
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -1671,7 +1695,7 @@ impl AppState {
                             .text_size(px(11.5))
                             .text_color(rgb(palette.text_muted))
                             .child(format!(
-                                "共挂载 {dir_count} 个本地目录 · 合计 {} 首曲目（在线下载默认保存到主目录）",
+                                "{dir_count} 个目录 · {} 首曲目",
                                 self.tracks.len()
                             )),
                     )
@@ -1692,7 +1716,8 @@ impl AppState {
                                     .into_element(palette, metrics),
                             )
                             .child(
-                                Button::new("tools:dir:rescan".into(), "全部重扫")
+                                Button::new("tools:dir:rescan".into(), if self.scan_rx.is_some() { "扫描中…" } else { "增量扫描" })
+                                    .disabled(self.scan_rx.is_some())
                                     .leading_icon(IconSource::builtin(IconKind::Refresh), 13.0)
                                     .variant(ButtonVariant::Secondary)
                                     .pill()
@@ -1717,15 +1742,11 @@ impl AppState {
         let total = self.tracks.len();
         let with_rg = self.tracks.iter().filter(|t| t.rg_track_gain.is_some()).count();
         let with_dr = self.tracks.iter().filter(|t| t.dr.is_some()).count();
-        let missing_indices: Vec<usize> = self
+        let missing_count = self
             .tracks
             .iter()
-            .enumerate()
-            .filter(|(_, t)| t.rg_track_gain.is_none() || t.dr.is_none())
-            .map(|(i, _)| i)
-            .collect();
-        let missing_count = missing_indices.len();
-        let all_indices: Vec<usize> = (0..total).collect();
+            .filter(|t| t.rg_track_gain.is_none() || t.dr.is_none())
+            .count();
         let running = self.library_mgr.loudness_job.is_some();
 
         let stat_card = |label: &str, value: String| {
@@ -1836,29 +1857,34 @@ impl AppState {
         col = col.child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(8.0))
                 .child(
-                    Button::new("tools:rg:missing".into(), format!("扫描缺失曲目（{missing_count}）"))
+                    Button::new("tools:rg:missing".into(), format!("补写缺失标签（{missing_count}）"))
                         .leading_icon(IconSource::builtin(IconKind::WaveScan), 14.0)
                         .variant(ButtonVariant::Primary)
                         .pill()
                         .disabled(running || missing_count == 0)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.start_loudness_scan(missing_indices.clone(), cx);
+                            let indices = this.tracks.iter().enumerate()
+                                .filter(|(_, t)| t.rg_track_gain.is_none() || t.dr.is_none())
+                                .map(|(i, _)| i)
+                                .collect();
+                            this.start_loudness_scan(indices, cx);
                         }))
                         .into_element(palette, metrics),
                 )
                 .child(
-                    Button::new("tools:rg:all".into(), "全库重新分析")
+                    Button::new("tools:rg:all".into(), "全库分析并写入")
                         .leading_icon(IconSource::builtin(IconKind::Refresh), 13.0)
                         .variant(ButtonVariant::Secondary)
                         .pill()
                         .disabled(running || total == 0)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.start_loudness_scan(all_indices.clone(), cx);
+                            this.start_loudness_scan((0..this.tracks.len()).collect(), cx);
                         }))
                         .into_element(palette, metrics),
                 )
@@ -1901,7 +1927,7 @@ impl AppState {
                         "未检测到重复曲目，曲库整洁度极佳".to_string()
                     } else {
                         format!(
-                            "发现 {} 组重复曲目，共 {extra_copies} 个可清理低规格副本（按 DSD > Hi-Res > 无损 > 有损 推荐保留）",
+                            "发现 {} 组相似曲目，共 {extra_copies} 个候选版本 · 可对比试听后判断",
                             groups.len()
                         )
                     }),
@@ -1921,7 +1947,7 @@ impl AppState {
         let mut list = div()
             .id("tools:dedupe:list")
             .w_full()
-            .max_h(px(300.0))
+            .max_h(px((self.vh + crate::immersive::DOCK_RESERVE - 312.).clamp(112., 300.)))
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -1974,10 +2000,15 @@ impl AppState {
                                     .child(format!("{} — {}", group.title, group.artist)),
                             )
                             .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(rgb(palette.text_muted))
-                                    .child(format!("{} 个版本", group.items.len())),
+                                Button::new(ElementId::Name(format!("tools:compare:{gi}").into()),
+                                    format!("对比试听 · {} 版", group.items.len()))
+                                    .variant(ButtonVariant::Tinted)
+                                    .pill()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_version_group(gi, cx);
+                                    }))
+                                    .into_element(palette, metrics),
                             ),
                     );
 
@@ -2316,7 +2347,8 @@ impl AppState {
             .width(420.0)
             .content(body)
             .action(done_btn)
-            .glass(
+            .reduced_motion(self.reduced)
+            .backed_glass(
                 GlassSheet::new("hub.pl.picker.glass".into(), GlassTier::Popover)
                     .material(SurfaceMaterial::DewFrost)
                     .backdrop(self.surface_backdrop(false)),
@@ -2405,7 +2437,8 @@ impl AppState {
         .content(body)
         .action(cancel)
         .action(confirm)
-        .glass(
+        .reduced_motion(self.reduced)
+        .backed_glass(
             GlassSheet::new("hub.pl.prompt.glass".into(), GlassTier::Popover)
                 .material(SurfaceMaterial::DewFrost)
                 .backdrop(self.surface_backdrop(false)),
@@ -2528,7 +2561,8 @@ impl AppState {
             .content(body)
             .action(cancel)
             .action(action_btn)
-            .glass(
+            .reduced_motion(self.reduced)
+            .backed_glass(
             GlassSheet::new("hub.del.confirm.glass".into(), GlassTier::Popover)
                 .material(SurfaceMaterial::DewFrost)
                     .backdrop(self.surface_backdrop(false)),

@@ -267,7 +267,7 @@ impl AppState {
                             cx.text_system(),
                             crate::lyrics_page::LyricStyle::Monet,
                         )
-                        .unwrap_or("KaiTi"),
+                        .unwrap_or("Microsoft YaHei UI"),
                     )
                     .text_size(px(if narrow { 18. } else { 22. }))
                     .text_color(rgb(p.text))

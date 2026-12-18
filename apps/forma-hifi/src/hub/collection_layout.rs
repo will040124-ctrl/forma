@@ -29,8 +29,8 @@ impl CollectionLayout {
         // Give the track list priority in short windows. The drawer has its
         // own Back button and can restore the same filters and scroll position.
         let focus = smooth_progress(detail, 0., 0.87);
-        let header = if page_height < 340. { 1. - focus } else { 1. };
-        let toolbar = if page_height < 470. { 1. - focus } else { 1. };
+        let header = 1. - focus;
+        let toolbar = 1. - focus;
         let reveal = smooth_progress(page, 0.42, 0.90) * toolbar;
         let compact_heading = page_height < 410. && page > 0.5;
         let title_h = if page_height < 410. { 36. } else { 54. };
@@ -107,11 +107,11 @@ pub(super) struct DetailLayout {
 impl DetailLayout {
     pub fn new(width: f32, height: f32) -> Self {
         let stacked = width < 825. || height < 280.;
-        let inset = if stacked { 10. } else { 12. };
+        let inset = if stacked { 10. } else { (width * 0.024).clamp(16., 34.) };
         let cover = if stacked {
             82.
         } else {
-            (width * 0.28).min(height * 0.55).min(280.)
+            (width * 0.315).min((height - inset * 2.).max(1.) * 0.79).min(410.).min(width - inset * 2. - 540.)
         };
         let tracks_width = if stacked {
             width - inset * 2.

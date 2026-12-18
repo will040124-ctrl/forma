@@ -91,6 +91,31 @@ fn reverse_line_range_respects_offsets_reopens_and_keeps_queue(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn file_move_preserves_clip_timing_and_cue_identity(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let app = cx.new(|cx| AppState::new(cx, dir.path().into()));
+    app.update(cx, |s, cx| {
+        library(s, dir.path());
+        s.begin_clips(cx);
+        s.save_clip(cx);
+        let old = s.tracks[0].path.clone();
+        let new = dir.path().join("moved.wav");
+        let before = s.clips.db.items[0].clone();
+        std::fs::rename(&old, &new).unwrap();
+        for t in &mut s.tracks { t.path.clone_from(&new); }
+        assert!(s.clips.relink_file(&old, &[&s.tracks[1]]).is_err());
+        assert_eq!(s.clips.db.items[0].source.path, old);
+        s.clips.relink_file(&old, &[&s.tracks[0], &s.tracks[1]]).unwrap();
+        let clips = Collection::open(Some(dir.path().join("test.json")));
+        let after = &clips.items[0];
+        assert!(after.source.current(&s.tracks[0]));
+        assert_eq!((after.a, after.b), (before.a, before.b));
+        assert_eq!(after.name, before.name);
+        assert_eq!(after.note, before.note);
+    });
+}
+
+#[gpui::test]
 fn relink_and_deletion_require_confirmation(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let app = cx.new(|cx| AppState::new(cx, dir.path().into()));

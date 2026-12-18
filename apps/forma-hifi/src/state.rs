@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use crate::music_sources::{CollectionLoad, SyncStatus};
 use folia_core::OnlineId;
 use forma_audio::{Command, Engine, Snapshot};
 use forma_library::CatalogIndex;
@@ -26,9 +27,19 @@ use crate::local_artwork::LocalArtwork;
 use crate::netease;
 use crate::lyrics_page::LyricStage;
 
+pub(crate) mod album_info;
 mod stage_clock;
+mod device_profiles;
 mod playback;
+mod personal_fm;
+pub(crate) mod studio;
+mod sources;
+mod relay;
+mod maintenance;
+mod versions;
 mod saved_queues;
+mod collection;
+mod thumbnails;
 pub(crate) mod radio;
 pub(crate) mod track_visual;
 pub(crate) mod listening_tools;
@@ -148,7 +159,7 @@ pub(crate) struct LibraryCatalog {
 
 pub(crate) enum LibraryScan {
     Resume(forma_library::Track, f64),
-    Complete(LibraryCatalog, Option<(usize, f64)>),
+    Complete(LibraryCatalog, Option<(usize, f64)>, forma_library::ScanReport),
 }
 
 impl LibraryCatalog {
@@ -227,8 +238,8 @@ impl LibraryScanner {
                     continue;
                 }
                 let previous = index_path.as_deref().and_then(load_library_index);
-                let Some((tracks, replacement)) =
-                    CatalogIndex::scan_multi(&dirs, previous, cancelled)
+                let Some((tracks, replacement, report)) =
+                    CatalogIndex::scan_with_report(&dirs, previous, cancelled)
                 else {
                     continue;
                 };
@@ -239,7 +250,7 @@ impl LibraryScanner {
                     continue;
                 }
                 let catalog = LibraryCatalog::new(tracks);
-                if !cancelled() && results.send(LibraryScan::Complete(catalog, restore)).is_ok()
+                if !cancelled() && results.send(LibraryScan::Complete(catalog, restore, report)).is_ok()
                     && let (Some(path), Some(index)) = (&index_path, replacement) {
                     // Publish the UI result before serializing the cache.
                     save_library_index(path, &index, cancelled);
@@ -307,6 +318,7 @@ pub struct AppState {
     pub(crate) media_controls: Option<crate::media_controls::MediaControls>,
     pub tracks: Vec<forma_library::Track>,
     pub album_shelf: Arc<Vec<hub::AlbumGroup>>,
+    album_info: album_info::Library,
     pub(crate) shelf_cache: hub::ShelfCache,
     pub(crate) artist_shelf: Arc<Vec<hub::ArtistGroup>>,
     pub(crate) folder_shelf: Arc<Vec<hub::FolderGroup>>,
@@ -375,6 +387,7 @@ pub struct AppState {
     pub(crate) atlas: crate::hub::Atlas,
     pub(crate) settings_section: usize,
     pub(crate) clips: clips::Clips,
+    versions: versions::Versions,
     pub(crate) workshop: crate::lyric_workshop::Workshop,
     pub(crate) editor: hub::editor::Editor,
     pub(crate) radio: radio::Radio,
@@ -391,6 +404,7 @@ pub struct AppState {
     pub library_dirs: Vec<PathBuf>,
     pub playlist_store: forma_library::PlaylistStore,
     pub(crate) library_mgr: crate::library_mgr::LibraryManagerUi,
+    maintenance: maintenance::Maintenance,
     pub vw: f32,
     pub vh: f32,
     pub(crate) content_top: f32,
@@ -414,9 +428,11 @@ pub struct AppState {
     /// collection card.
     pub hub_playlist: Option<usize>,
     pub hub_album: Option<usize>,
+    pub album_tools: bool,
     pub hub_detail_closing: bool,
     pub recommendation_leave: Option<(String, Vec<netease::OnlineSong>)>,
     pub recommendation_mix: MotionValue,
+    pub studio_mix: MotionValue,
     pub hub_card_path: Option<hub::CardPath>,
     pub album_tracks_scroll: gpui::UniformListScrollHandle,
     pub recommendation_tracks_scroll: gpui::UniformListScrollHandle,
@@ -427,6 +443,7 @@ pub struct AppState {
     pub hub_shelf_scroll: gpui::ScrollHandle,
     pub hub_compact_shelf_scroll: gpui::ScrollHandle,
     pub hub_settings_scroll: gpui::ScrollHandle,
+    pub(crate) reveal_device_profiles: bool,
     pub hub_stack: Vec<Expansion>,
     pub hub_in: [MotionValue; hub::ENTITY_COUNT],
     pub hub_in_off: [[f32; 2]; hub::ENTITY_COUNT],
@@ -454,8 +471,12 @@ pub struct AppState {
     // NetEase online wall + playback (worker thread + folia-omni).
     pub online_home: Option<OnlineHome>,
     pub online_songs: Vec<netease::OnlineSong>,
+    pub(crate) browsing_fm: bool,
+    fm: personal_fm::Session,
+    pub(crate) studio: studio::Studio,
     pub online_title: String,
     pub online_open: bool,
+    thumbnails: thumbnails::Thumbnails,
     pub online_covers: HashMap<String, Arc<RenderImage>>,
     pub online_status: String,
     pub online_scroll: ScrollModel,
@@ -467,6 +488,7 @@ pub struct AppState {
     pub(crate) listening: listening_tools::ListeningTools,
     pub(crate) itinerary: itinerary::Itinerary,
     saved_queues: saved_queues::SavedQueues,
+    collection: collection::Collection,
     next_queue_id: u64,
     pub advance_guard: bool,
     pub pending_online: Option<netease::OnlineSong>,
@@ -506,6 +528,7 @@ pub struct AppState {
     pub(crate) lyric_fonts: crate::lyrics_page::StageFonts,
     pub(crate) stage_backdrop_mode: crate::lyric_backdrop::StageBackdropMode,
     pub(crate) stage_backdrop: crate::lyric_backdrop::StageBackdropCache,
+    backdrop_suspended: bool,
     pub(crate) wallpaper_backdrop: crate::lyric_backdrop::WallpaperBackdrop,
     pub(crate) immersive: crate::immersive::ImmersiveState,
     pub song_palette: [u32; 3],
@@ -523,6 +546,7 @@ pub struct AppState {
     pub result_mix: MotionValue,
     pub local_result_mix: MotionValue,
     pub online_result_mix: MotionValue,
+    pub version_mix: MotionValue,
     pub result_query: String,
     search_update_pending: bool,
     pub search_focus_pending: bool,
@@ -531,6 +555,9 @@ pub struct AppState {
     pub album_downloading: bool,
     pub album_download_status: String,
     pub search_online: Vec<netease::OnlineSong>,
+    pub(crate) results: crate::catalog::Results,
+    pub(crate) known: crate::catalog::KnownSongs,
+    relay: relay::Relay,
     pub search_local: Vec<usize>,
     pub(crate) search_clips: Vec<(usize, String, String)>,
     pub(crate) search_lyrics: Vec<Option<LyricHit>>,
@@ -557,6 +584,7 @@ pub struct AppState {
     pub last_settings: Instant,
 
     // NetEase QR sign-in (worker thread + folia-omni).
+    pub(crate) sources: crate::music_sources::Sources,
     pub netease: Option<netease::Worker>,
     pub login_open: bool,
     pub login_qr: Option<Arc<RenderImage>>,
@@ -565,6 +593,8 @@ pub struct AppState {
     pub login_poll: f32,
 
     pub audio_output: forma_audio::OutputPreferences,
+    device_profiles: device_profiles::DeviceProfiles,
+    pub(crate) profile_name_input: Option<Entity<forma_ui::TextInput>>,
     pub output_devices: Vec<forma_audio::OutputDevice>,
     pub output_list_loading: bool,
     pub output_list_error: Option<String>,
@@ -602,7 +632,8 @@ impl AppState {
         #[cfg(not(windows))]
         let engine = Engine::spawn(|| Box::new(forma_audio::NullSink::new()));
 
-        let netease = Some(netease::spawn(library_dir.join(".forma-online")));
+        let sources = crate::music_sources::Sources::load(app_profile_dir().as_deref());
+        let netease = (!cfg!(test)).then(|| Self::source_worker(&library_dir, &sources));
         let cfg = load_settings();
         let workspace_layout = hub::WorkspaceLayoutConfig::load();
         if cfg.lyric_style == crate::lyrics_page::LyricStyle::Nebbia {
@@ -658,7 +689,7 @@ impl AppState {
                     if playback.playing && state.last_save.elapsed() >= Duration::from_secs(5) {
                         state.checkpoint_playback(&playback);
                     }
-                    if !state.listening_tick(&playback, now, cx) {
+                    if !state.listening_tick(&playback, now, cx) && !state.fm_tick(now, cx) {
                         state.advance_playback(&playback, cx);
                     }
                     #[cfg(target_os = "windows")]
@@ -693,11 +724,14 @@ impl AppState {
             #[cfg(target_os = "windows")]
             media_controls: None,
             audio_output: cfg.audio_output.clone(),
+            device_profiles: cfg.device_profiles,
+            profile_name_input: None,
             output_devices: Vec::new(),
             output_list_loading: false,
             output_list_error: None,
             tracks: Vec::new(),
             album_shelf: Arc::default(),
+            album_info: album_info::Library::load(),
             shelf_cache: Default::default(),
             artist_shelf: Arc::default(),
             folder_shelf: Arc::default(),
@@ -771,6 +805,7 @@ impl AppState {
             atlas: Default::default(),
             settings_section: 0,
             clips: Default::default(),
+            versions: versions::Versions::load(),
             workshop: Default::default(),
             editor: hub::editor::Editor::new(cx),
             radio: Default::default(),
@@ -787,6 +822,7 @@ impl AppState {
             library_dirs,
             playlist_store,
             library_mgr: crate::library_mgr::LibraryManagerUi::default(),
+            maintenance: maintenance::Maintenance::load(app_profile_dir()),
             vw: 1200.0,
             vh: 700.0,
             content_top: 0.0,
@@ -810,9 +846,11 @@ impl AppState {
             play_return: None,
             hub_playlist: None,
             hub_album: None,
+            album_tools: false,
             hub_detail_closing: false,
             recommendation_leave: None,
             recommendation_mix: hub::navigation::transition(1.0),
+            studio_mix: hub::navigation::transition(1.0),
             hub_card_path: None,
             album_tracks_scroll: gpui::UniformListScrollHandle::new(),
             recommendation_tracks_scroll: gpui::UniformListScrollHandle::new(),
@@ -823,6 +861,7 @@ impl AppState {
             hub_shelf_scroll: gpui::ScrollHandle::new(),
             hub_compact_shelf_scroll: gpui::ScrollHandle::new(),
             hub_settings_scroll: gpui::ScrollHandle::new(),
+            reveal_device_profiles: false,
             hub_stack: Vec::new(),
             hub_in: [hub::navigation::transition(1.0); hub::ENTITY_COUNT],
             hub_in_off: [[0.0, 0.0]; hub::ENTITY_COUNT],
@@ -858,10 +897,14 @@ impl AppState {
             hub_edit_drag: None,
             online_home: None,
             online_songs: Vec::new(),
+            browsing_fm: false,
+            fm: Default::default(),
+            studio: Default::default(),
             online_title: String::new(),
             online_open: false,
+            thumbnails: Default::default(),
             online_covers: HashMap::new(),
-            online_status: "登录网易云后显示每日推荐与歌单".into(),
+            online_status: "登录音乐源后查看在线歌单".into(),
             online_scroll: ScrollModel::new(320.0, 0.0),
             online_sel: None,
             online_queue: Vec::new(),
@@ -871,6 +914,7 @@ impl AppState {
             listening: listening_tools::ListeningTools::new(),
             itinerary: itinerary::Itinerary::load(),
             saved_queues: saved_queues::SavedQueues::load(),
+            collection: collection::Collection::load(),
             next_queue_id: 0,
             advance_guard: false,
             pending_online: None,
@@ -910,6 +954,7 @@ impl AppState {
             lyric_fonts: cfg.lyric_fonts,
             stage_backdrop_mode: cfg.stage_backdrop_mode,
             stage_backdrop: crate::lyric_backdrop::StageBackdropCache::default(),
+            backdrop_suspended: false,
             wallpaper_backdrop: Default::default(),
             immersive: crate::immersive::ImmersiveState::new(cx),
             song_palette: NEUTRAL_ART_LIGHT,
@@ -934,6 +979,7 @@ impl AppState {
             result_mix: hub::navigation::transition(0.0),
             local_result_mix: hub::navigation::transition(0.0),
             online_result_mix: hub::navigation::transition(0.0),
+            version_mix: hub::navigation::transition(0.0),
             result_query: String::new(),
             search_update_pending: false,
             search_focus_pending: false,
@@ -942,6 +988,9 @@ impl AppState {
             album_downloading: false,
             album_download_status: String::new(),
             search_online: Vec::new(),
+            results: Default::default(),
+            known: Default::default(),
+            relay: Default::default(),
             search_local: Vec::new(),
             search_clips: Vec::new(),
             search_lyrics: Vec::new(),
@@ -965,10 +1014,11 @@ impl AppState {
             shuffle_played: HashSet::new(),
             repeat: cfg.repeat,
             last_settings: Instant::now(),
+            sources,
             netease,
             login_open: false,
             login_qr: None,
-            login_status: "未登录网易云".into(),
+            login_status: "未登录".into(),
             login_confirmed: false,
             login_poll: 0.0,
             overlay: cx.new(|_| OverlayState::new()),
@@ -1185,10 +1235,16 @@ impl AppState {
     fn login_send(&mut self, req: netease::Req) {
         self.transport_wake.notify_one();
         if self.netease.is_none() {
-            self.netease = Some(netease::spawn(self.library_dir.join(".forma-online")));
+            self.netease = Some(Self::source_worker(&self.library_dir, &self.sources));
         }
-        if let Some(w) = &self.netease {
-            let _ = w.tx.send(req);
+        if !self.netease.as_ref().is_some_and(|w|w.tx.send(req).is_ok()) {
+            self.sources.pending=None;
+            self.sources.plugin_busy=false;
+            self.sources.waiting_for_code=false;
+            self.sources.sync = SyncStatus::Idle;
+            self.login_status="音乐源服务未启动，请重试".into();
+            self.sources.message=Some(self.login_status.clone());
+            self.netease=None;
         }
     }
 
@@ -1202,19 +1258,15 @@ impl AppState {
 
     pub fn play_online(&mut self, song: netease::OnlineSong, cx: &mut Context<Self>) {
         self.leave_scope();
-        // Keep the list the song came from as the play queue (daily, radio or
-        // an opened playlist), so next/previous and auto-advance work.
+        // A song ID may occur in multiple sources. Only an explicit FM action starts a feed.
         let mut queue: Vec<netease::OnlineSong> = Vec::new();
         let mut pos = 0usize;
-        if let Some(index) = Self::queue_from_list(&song, &self.online_songs) {
+        if let Some(index) = Self::queue_from_list(&song, &self.online_songs).filter(|_| !self.browsing_fm) {
             queue = self.online_songs.clone();
             pos = index;
         } else if let Some(home) = &self.online_home {
             if let Some(index) = Self::queue_from_list(&song, &home.daily) {
                 queue = home.daily.clone();
-                pos = index;
-            } else if let Some(index) = Self::queue_from_list(&song, &home.fm) {
-                queue = home.fm.clone();
                 pos = index;
             }
         }
@@ -1229,7 +1281,12 @@ impl AppState {
     }
 
     fn online_prefetch_target(&self, current: &netease::OnlineSong) -> Option<OnlineId> {
-        if self.listening.blocks_next() || (self.itinerary.scoped && self.manual_queue.is_empty()) { return None; }
+        if self.listening.blocks_next()
+            || (self.personal_fm_active() && self.repeat == RepeatMode::One)
+            || (self.itinerary.scoped && self.manual_queue.is_empty())
+        {
+            return None;
+        }
         let next = match self.manual_queue.front().map(|entry| &entry.track) {
             Some(QueueTrack::Online(song)) => Some(song),
             Some(QueueTrack::Local(_, _)) => None,
@@ -1251,12 +1308,15 @@ impl AppState {
                 request,
                 song: song.clone(),
                 quality: self.online_quality,
+                lyric_providers: if self.sources.selection.richer_lyrics { self.sources.selection.providers() } else { Vec::new() },
                 next_source,
             }),
         ).is_ok());
         self.online_play_error = (!sent).then(|| "在线播放服务不可用".into());
         if sent {
             self.playback_generation = request;
+            self.relay = relay::Relay::new(&song);
+            self.fm.cancel_wait();
             self.listening.reset_marks();
             self.online_prefetch = Some(prefetch);
             if let (Some(timing), Some(at)) = (&mut self.timing, requested) {
@@ -1281,6 +1341,7 @@ impl AppState {
             self.song_palette = NEUTRAL_ART_LIGHT;
             self.full_seek_preview.set(None);
             self.seek_intent = None;
+            self.ensure_fm_tail(cx);
         }
         if open_player {
             self.goto_play_room(cx);
@@ -1300,12 +1361,10 @@ impl AppState {
 
     fn update_online_stream(&mut self, playback: &Snapshot, cx: &mut Context<Self>) {
         if self.engine.take_stream_failure().is_some_and(|request| self.active_online_request == Some(request)) {
-            self.cancel_online_request();
-            let message = "在线播放中断，点击播放重试";
-            self.online_play_error = Some(message.into());
-            self.online_status = message.into();
-            cx.notify();
-        } else if playback.stream_ready.is_some() && playback.stream_ready == self.active_online_request
+            let position = (playback.stream_ready == self.active_online_request && playback.position > 0.0)
+                .then_some(playback.position);
+            self.interrupted_stream(position, cx);
+        } else if !self.relay.waiting && playback.stream_ready.is_some() && playback.stream_ready == self.active_online_request
             && let Some(song) = self.pending_online.take() {
             self.online_status = if self.now_online.as_ref().is_some_and(|track| track.preview) {
                 format!("正在播放 {} · 试听片段（需会员或版权受限）", song.title)
@@ -1315,6 +1374,10 @@ impl AppState {
             self.online_resume_position = None;
             self.checkpoint_playback(playback);
             self.remember_shuffled(self.online_queue_pos);
+            self.fm.playing();
+            if let Some(message) = self.relay.success() {
+                self.show_toast(message, self.palette().accent, cx);
+            }
             self.save_queue(false);
             cx.notify();
         }
@@ -1413,7 +1476,9 @@ impl AppState {
             return;
         }
         if self.itinerary.scoped {
-            if delta > 0 && self.repeat == RepeatMode::All { self.cycle_scope(cx); }
+            if delta > 0 && self.personal_fm_active() {
+                self.await_fm_tail(true, cx);
+            } else if delta > 0 && self.repeat == RepeatMode::All { self.cycle_scope(cx); }
             return;
         }
         if !self.online_queue.is_empty() {
@@ -1430,7 +1495,7 @@ impl AppState {
     pub(crate) fn can_step_playback(&self, direction: i64) -> bool {
         if direction < 0 && !self.itinerary.previous.is_empty() { return true; }
         if self.itinerary.scoped {
-            return direction > 0 && (!self.manual_queue.is_empty()
+            return direction > 0 && (self.personal_fm_active() || !self.manual_queue.is_empty()
                 || (self.repeat == RepeatMode::All && !self.itinerary.previous.is_empty()));
         }
         (direction > 0 && !self.manual_queue.is_empty())
@@ -1464,6 +1529,7 @@ impl AppState {
             self.manual_queue.swap(index, target);
         } else {
             self.manual_queue.remove(index);
+            self.ensure_fm_tail(cx);
         }
         self.save_queue(false);
         self.refresh_playback_successor();
@@ -1487,6 +1553,8 @@ impl AppState {
         });
         if let Some(index) = available {
             self.play_manual_entry_at(index, cx)
+        } else if self.personal_fm_active() {
+            false
         } else {
             self.show_toast("待播文件暂时不可用，已保留队列", self.palette().text_muted, cx);
             true
@@ -1530,6 +1598,7 @@ impl AppState {
                 }
             }
         }
+        self.ensure_fm_tail(cx);
         if !self.online_queue.is_empty() { self.save_queue(false); }
         true
     }
@@ -1547,7 +1616,8 @@ impl AppState {
                 self.toggle_play_in(false, cx);
             }
             MediaCommand::Pause if self.pending_online.is_some() => self.toggle_play_in(false, cx),
-            MediaCommand::Pause if self.snap.playing => {
+            MediaCommand::Pause if self.snap.playing || self.fm.waiting() => {
+                self.fm.cancel_wait();
                 self.engine.command(Command::Pause);
                 self.checkpoint_playback(&self.engine.snapshot());
                 cx.notify();
@@ -1603,7 +1673,21 @@ impl AppState {
     }
 
     pub(crate) fn toggle_play_in(&mut self, open_player: bool, cx: &mut Context<Self>) {
+        // A transport gesture made after requesting a station takes priority,
+        // including pause, which does not change the playback generation.
+        if self.studio.pending == Some(netease::discover::Purpose::Start) {
+            self.cancel_discovery(cx);
+        }
         self.transport_wake.notify_one();
+        // A play request at the end of an FM batch should continue with the
+        // next recommendation even when the service is still responding.
+        if self.personal_fm_active() && self.snap.ended && !self.snap.playing
+            && self.snapshot_matches_track(&self.snap) && self.repeat != RepeatMode::One {
+            self.step_queue(1, cx);
+            if open_player { self.goto_play_room(cx); }
+            return;
+        }
+        self.fm.cancel_wait();
         if self.pending_online.is_some() {
             self.cancel_online_request();
             self.engine.command(Command::Stop);
@@ -1658,6 +1742,8 @@ impl AppState {
                 self.focus.get(if library { hub::LIBRARY_SEARCH_FOCUS } else { hub::SEARCH_CARD_FOCUS }, cx)
             });
             self.search_from_library = library;
+            self.results.single = (!self.sources.selection.combined_search && !self.sources.active().is_empty())
+                .then(|| self.sources.active().to_owned());
             self.search_scope = if library { SearchScope::Local } else { SearchScope::All };
         }
         self.hub_focus_pending = false;
@@ -1724,13 +1810,14 @@ impl AppState {
         }
     }
 
-    fn commit_search(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn commit_search(&mut self, cx: &mut Context<Self>) {
         self.transport_wake.notify_one();
         self.search_update_pending = false;
         self.result_mix.retarget(1.0);
         self.result_query.clone_from(&self.search);
         let generation = self.search_generation;
         self.search_online.clear();
+        self.results.clear();
         self.search_local.clear();
         self.search_clips.clear();
         self.search_lyrics.clear();
@@ -1751,16 +1838,20 @@ impl AppState {
             return;
         }
         self.refresh_local_search(cx);
-        if self.search_scope == SearchScope::Online
-            || (self.search_scope == SearchScope::All && self.search_clips.is_empty())
+        if self.sources.active().is_empty() && self.search_scope == SearchScope::Online {
+            self.search_error = Some("请先在设置中添加音乐源".into());
+        } else if !self.sources.active().is_empty() && (self.search_scope == SearchScope::Online
+            || (self.search_scope == SearchScope::All && self.search_clips.is_empty()))
         {
+            let providers = self.sources.selection.search_targets(self.results.single.as_deref());
+            self.results.providers = providers.clone();
             self.search_loading = true;
             self.search_debounce = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(240)).await;
                 let _ = this.update(cx, |state, cx| {
                     if !state.search_open || state.search_generation != generation { return; }
                     let sent = state.netease.as_ref().is_some_and(|worker| {
-                        worker.tx.send(netease::Req::Search { generation, query }).is_ok()
+                        worker.tx.send(netease::Req::Search { generation, query, providers }).is_ok()
                     });
                     if !sent {
                         state.search_loading = false;
@@ -1845,11 +1936,11 @@ impl AppState {
         }
     }
 
-    pub fn download_online_album(&mut self, id: String, cx: &mut Context<Self>) {
+    pub fn download_online_album(&mut self, provider: String, id: String, cx: &mut Context<Self>) {
         if self.album_downloading { return; }
-        let req = netease::Req::DownloadAlbum { id, library: self.library_dir.clone(), quality: self.online_quality };
+        let req = netease::Req::DownloadAlbum { provider, id, library: self.library_dir.clone(), quality: self.online_quality };
         self.album_downloading = self.netease.as_ref().is_some_and(|w| w.tx.send(req).is_ok());
-        self.album_download_status = if self.album_downloading { "正在获取专辑信息…".into() } else { "网易云暂不可用".into() };
+        self.album_download_status = if self.album_downloading { "正在获取专辑信息…".into() } else { "在线音乐服务暂不可用".into() };
         cx.notify();
     }
 
@@ -1861,7 +1952,7 @@ impl AppState {
         self.album_download_status = if self.album_downloading {
             format!("正在下载《{title}》…")
         } else {
-            "网易云暂不可用".into()
+            "在线音乐服务暂不可用".into()
         };
         if self.album_downloading {
             self.show_toast(format!("开始下载 · {title}"), 0x2fb36d, cx);
@@ -1914,7 +2005,9 @@ impl AppState {
                     let seek = self.search_lyrics.get(index).and_then(Option::as_ref).and_then(|hit| hit.seconds);
                     self.search_return_focus = None;
                     self.close_search(cx);
-                    self.play_index(track, cx);
+                    // A timed lyric hit belongs to the exact file that supplied its text.
+                    if seek.is_some() { self.play_exact_version(track, cx); }
+                    else { self.play_index(track, cx); }
                     if let Some(seconds) = seek.filter(|v| v.is_finite() && *v >= 0.) {
                         let seq = self.engine.seek(seconds);
                         self.seek_intent = Some((seconds as f32, Instant::now(), seq));
@@ -1984,7 +2077,7 @@ impl AppState {
         }
         let request = if sources.local {
             let Some(query) = &sources.query else { return; };
-            netease::Req::RemoteLyrics { track: sources.track, query: query.clone() }
+            netease::Req::RemoteLyrics { track: sources.track, query: query.clone(), providers: self.sources.selection.lyric_targets() }
         } else {
             let (Some(request), Some(now)) = (self.active_online_request, &self.now_online) else { return; };
             let (Some(provider), Some(id)) = (now.provider.clone(), now.id.clone()) else { return; };
@@ -1997,26 +2090,6 @@ impl AppState {
         cx.notify();
     }
 
-    pub fn open_login(&mut self, cx: &mut Context<Self>) {
-        self.login_open = true;
-        if self.login_qr.is_none() && !self.login_confirmed {
-            self.login_send(netease::Req::StartQr);
-        }
-        cx.notify();
-    }
-
-    pub fn refresh_login(&mut self, cx: &mut Context<Self>) {
-        self.login_qr = None;
-        self.login_confirmed = false;
-        self.login_send(netease::Req::StartQr);
-        cx.notify();
-    }
-
-    pub fn close_login(&mut self, cx: &mut Context<Self>) {
-        self.login_open = false;
-        cx.notify();
-    }
-
     fn pump_netease(&mut self, dt: f32, cx: &mut Context<Self>) {
         let mut events = Vec::new();
         if let Some(w) = &self.netease {
@@ -2026,8 +2099,19 @@ impl AppState {
         }
         let mut dirty = false;
         for ev in events {
+            let ev=match ev{
+                netease::Evt::Scoped{generation,event} if generation==self.sources.generation=>*event,
+                netease::Evt::Scoped{..}=>continue,
+                other=>other,
+            };
             dirty = true;
             match ev {
+                netease::Evt::Scoped{..}=>continue,
+                netease::Evt::SignedOut=>self.signed_out(cx),
+                netease::Evt::Plugins(snapshot)=>{
+                    self.sources.plugins=snapshot;
+                    self.sources.plugin_busy=false;
+                }
                 netease::Evt::AlbumProgress(message) => self.album_download_status = message,
                 netease::Evt::AlbumFinished { library, result } => {
                     self.album_downloading = false;
@@ -2039,40 +2123,46 @@ impl AppState {
                     if result.is_ok() && self.library_dir == library { self.rescan_library(cx); }
                     self.album_download_status = result.unwrap_or_else(|error| format!("单曲下载失败：{error}"));
                 }
-                netease::Evt::Ready => {
-                    if self.login_status.starts_with("正在连接") {
-                        self.login_status = "已连接网易云".into();
-                    }
-                }
+                netease::Evt::Ready => {}
                 netease::Evt::Qr(qr) => {
-                    self.login_qr = netease::qr_image(&qr, 6, 2);
-                    self.login_status = "用网易云音乐 App 扫描二维码".into();
+                    if !self.login_open || !self.sources.waiting_for_code { continue; }
+                    self.sources.waiting_for_code=false;
+                    self.login_qr = netease::qr_image(&qr, 6, 3);
+                    self.login_status = if self.login_qr.is_some() {self.sources.scan_hint()}else{"二维码不可用，请刷新".into()};
                     self.login_poll = 1.2;
                     self.login_confirmed = false;
                 }
                 netease::Evt::State(st) => match st {
                     netease::LoginState::Waiting => {
-                        self.login_status = "等待扫码…".into();
+                        self.login_status = self.sources.scan_hint();
                     }
                     netease::LoginState::Scanned => {
                         self.login_status = "已扫码，请在手机上确认".into();
                     }
                     netease::LoginState::Confirmed => {
                         self.login_confirmed = true;
-                        self.login_status = "已登录网易云".into();
+                        self.login_status = format!("已登录{}",self.sources.name());
                         self.login_qr = None;
                     }
                     netease::LoginState::Expired => {
+                        self.login_qr = None;
                         self.login_status = "二维码已过期，请刷新".into();
                     }
                     netease::LoginState::Failed { code, message } => {
-                        self.login_status =
-                            format!("登录失败（{code}）{}", message.unwrap_or_default());
+                        self.login_qr=None;
+                        let _=message;
+                        self.login_status = format!("登录未完成（{code}），请刷新二维码");
                     }
                 },
+                netease::Evt::AccountChanged => self.clear_source_views(),
                 netease::Evt::Account { nickname, vip } => {
+                    self.sources.sync = SyncStatus::Loading;
                     self.login_confirmed = true;
-                    self.login_status = format!("已登录网易云 · {nickname}");
+                    self.login_qr=None;
+                    self.sources.waiting_for_code=false;
+                    self.sources.note_account(&nickname);
+                    self.login_status = if nickname.trim().is_empty() {format!("已登录{}",self.sources.name())}
+                        else{format!("已登录{} · {nickname}",self.sources.name())};
                     match &mut self.online_home {
                         Some(home) => {
                             home.nickname = nickname;
@@ -2087,7 +2177,9 @@ impl AppState {
                         }
                     }
                 }
-                netease::Evt::Home { daily, fm, lists } => {
+                netease::Evt::Discovered { serial, mode, page } => self.deliver_discovery(serial, mode, page, cx),
+                netease::Evt::MoreFm { request, result } => self.accept_fm_batch(request, result, cx),
+                netease::Evt::Home { sync_note, daily, fm, lists } => {
                     let nickname = self
                         .online_home
                         .as_ref()
@@ -2112,6 +2204,8 @@ impl AppState {
                     });
                     self.login_confirmed = true;
                     self.online_status = "点击封面或歌曲播放".into();
+                    self.sources.sync = SyncStatus::Complete(sync_note);
+                    self.refresh_collection();
                 }
                 netease::Evt::LikedIds(ids) => {
                     self.liked_online_ids = ids;
@@ -2125,24 +2219,34 @@ impl AppState {
                         }
                     }
                 }
-                netease::Evt::Songs { index, title, songs } => {
-                    if let Some(slot) = self.hub_playlist {
-                        let is_current = self.online_home.as_ref()
-                            .and_then(|home| home.lists.get(slot))
-                            .is_some_and(|list| matches!(list.kind, netease::ListKind::Playlist) && list.index == index);
-                        if !is_current {
+                netease::Evt::Songs { key, songs } => {
+                    if self.sources.collection_key.as_ref() != Some(&key) {
+                        continue;
+                    }
+                    match songs {
+                        Ok(songs) => {
+                            self.sources.collection_load = CollectionLoad::Ready;
+                            self.online_songs = songs;
+                        }
+                        Err(error) => {
+                            self.online_status = error.clone();
+                            if self.online_songs.is_empty() {
+                                self.sources.collection_load = CollectionLoad::Failed(error);
+                            } else {
+                                self.sources.collection_load = CollectionLoad::Ready;
+                                self.show_toast("歌单更新失败，保留上次内容", self.palette().accent, cx);
+                            }
                             continue;
                         }
                     }
-                    self.online_title = title;
-                    self.online_songs = songs;
+                    self.browsing_fm = false;
                     self.recommendation_tracks_scroll = gpui::UniformListScrollHandle::new();
                     self.online_open = false;
                     self.online_sel = None;
                     self.online_scroll =
                         ScrollModel::new(320.0, self.online_songs.len() as f32 * 40.0);
                     self.online_scroll.scroll_to(0.0);
-                    self.online_status = "点击歌曲开始播放".into();
+                    self.online_status = if self.online_songs.is_empty() { "歌单暂无歌曲" } else { "点击歌曲开始播放" }.into();
                 }
                 netease::Evt::Lyrics { request, result } => {
                     let track = self.lyric_sources.track;
@@ -2186,23 +2290,30 @@ impl AppState {
                     match results {
                         Ok(candidates) => {
                             if candidates.is_empty() {
-                                sources.status = Some("未找到可选的网易云歌词版本".into());
+                                sources.status = Some("未找到可选的在线歌词版本".into());
                             }
                             sources.candidates = candidates;
                         }
                         Err(error) => sources.status = Some(error),
                     }
                 }
-                netease::Evt::Search { generation, results } => {
+                netease::Evt::Search { generation, provider, levels, results } => {
                     if !self.search_open || generation != self.search_generation { continue; }
-                    self.search_loading = false;
-                    self.online_result_mix.jump_to(0.0);
-                    self.online_result_mix.retarget(1.0);
-                    match results {
-                        Ok(songs) => self.search_online = songs,
-                        Err(error) => self.search_error = Some(error),
+                    if matches!(self.search_selected, Some(SearchSelection::Online(_))) {
+                        self.results.pinned = true;
                     }
+                    if !self.results.accept(provider, levels, results, &self.result_query) { continue; }
+                    self.search_loading = !self.results.finished();
+                    if self.search_online.is_empty() && !self.results.groups.is_empty() {
+                        self.online_result_mix.jump_to(0.0);
+                        self.online_result_mix.retarget(1.0);
+                    }
+                    self.known.observe(self.results.groups.iter().flat_map(|g| &g.versions));
+                    self.search_online = self.results.chosen();
+                    self.search_error = self.results.issue_summary();
                 }
+                netease::Evt::Alternates { request, songs } => self.on_alternates(request, songs, cx),
+                netease::Evt::Thumbnail { url, image } => self.on_thumbnail(url, image, cx),
                 netease::Evt::Cover { key, url, image } => {
                     if self.online_home.as_ref().is_some_and(|home| home.lists.iter().any(|item| {
                         item.cover_key == key && item.cover_url.as_deref() == Some(url.as_str())
@@ -2224,12 +2335,7 @@ impl AppState {
                 }
                 netease::Evt::PlaybackError { request, message } => {
                     if self.active_online_request == Some(request) {
-                        self.cancel_online_request();
-                        self.lyric = None;
-                        self.lyric_sources = LyricSources::default();
-                        self.apply_track_visual();
-                        self.online_play_error = Some(message.clone());
-                        self.online_status = message;
+                        self.recover_online(message, None, cx);
                     }
                 }
                 netease::Evt::AudioReady { request, input, duration, title, artist, quality, preview, provider, id } => {
@@ -2260,20 +2366,24 @@ impl AppState {
                     self.online_status = "正在缓冲音频".into();
                 }
                 netease::Evt::Error(e) => {
-                    let message = format!("网易云：{e}");
-                    if self.login_open {
-                        self.login_status = message.clone();
-                    }
+                    let message = format!("{} · {e}",self.sources.name());
+                    self.sources.pending=None;
+                    self.sources.plugin_busy=false;
+                    self.sources.waiting_for_code=false;
+                    self.sources.sync = SyncStatus::Idle;
+                    self.sources.message=Some(message.clone());
+                    self.login_status = message.clone();
+                    if self.login_open{self.login_qr=None;}
                     self.online_status = message;
                 }
             }
         }
-        if !self.login_confirmed && self.login_qr.is_some() {
+        if self.login_open && !self.login_confirmed && self.login_qr.is_some() {
             self.login_poll -= dt;
             if self.login_poll <= 0.0 {
                 self.login_poll = 1.8;
                 if let Some(w) = &self.netease {
-                    let _ = w.tx.send(netease::Req::Poll);
+                    let _ = w.tx.send(netease::Req::Source{provider:self.sources.active().to_owned(),generation:self.sources.generation,action:netease::SourceAction::Poll});
                 }
             }
         }
@@ -2384,6 +2494,7 @@ impl AppState {
         let catalog = LibraryCatalog::new(self.tracks.clone());
         self.shelf_cache = Default::default();
         self.album_shelf = Arc::new(catalog.albums);
+        self.index_album_info();
         self.artist_shelf = Arc::new(catalog.artists);
         self.folder_shelf = Arc::new(catalog.folders);
         self.search_index = catalog.search;
@@ -2711,6 +2822,10 @@ impl AppState {
     }
 
     pub fn play_index(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.play_exact_version(self.preferred_version(i), cx);
+    }
+
+    fn play_exact_version(&mut self, i: usize, cx: &mut Context<Self>) {
         self.leave_scope();
         self.shuffle_played.clear();
         self.play_index_in(i, true, cx);
@@ -2747,6 +2862,7 @@ impl AppState {
     }
 
     fn select_local_track(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.fm.cancel_wait();
         self.listening.reset_marks();
         let track = &self.tracks[i];
         let path = track.path.clone();
@@ -2832,11 +2948,13 @@ impl AppState {
         self.engine.command(command);
     }
 
-    pub(crate) fn toggle_like_current(&mut self, cx: &mut Context<Self>) {
-        if let Some(song) = &self.now_online {
-            let (Some(provider), Some(id)) = (song.provider.clone(), song.id.clone()) else {
+    pub(crate) fn toggle_platform_song(&mut self, song: &netease::OnlineSong, cx: &mut Context<Self>) {
+            let (provider, id) = (song.provider.clone(), song.id.clone());
+            if provider!=self.sources.active() {
+                self.show_toast(format!("请先切换到{}",crate::music_sources::name(&provider)),0xca8651,cx);
                 return;
-            };
+            }
+            if !self.login_confirmed{self.open_login(cx);return;}
             let liked = !self.liked_online_ids.contains(&id);
             if liked {
                 self.liked_online_ids.insert(id.clone());
@@ -2852,9 +2970,6 @@ impl AppState {
                 if liked { 0xe24a4a } else { self.palette().text_muted },
                 cx,
             );
-        } else if let Some(idx) = self.selected {
-            self.toggle_local_favorite(idx, cx);
-        }
     }
 
     pub(crate) fn show_toast(&mut self, msg: impl Into<String>, accent: u32, cx: &mut Context<Self>) {
@@ -3063,7 +3178,14 @@ impl AppState {
         if songs.is_empty() {
             return;
         }
-        let mut queue = songs.to_vec();
+        // An open FM detail may contain many previous batches. Restart from
+        // the latest recommendations, not the oldest visible history row.
+        let mut queue = if self.browsing_fm {
+            self.online_home.as_ref().map(|home| &home.fm)
+                .filter(|batch| !batch.is_empty()).cloned().unwrap_or_else(|| songs.to_vec())
+        } else {
+            songs.to_vec()
+        };
         if shuffle && queue.len() > 1 {
             let mut seed = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -3073,6 +3195,10 @@ impl AppState {
                 let j = (seed >> 32) as usize % (i + 1);
                 queue.swap(i, j);
             }
+        }
+        if self.browsing_fm {
+            self.start_personal_fm(queue, 0, false, cx);
+            return;
         }
         self.shuffle = shuffle;
         self.leave_scope();
@@ -3219,6 +3345,7 @@ impl AppState {
     }
 
     pub(crate) fn commit_seek(&mut self, value: f32, cx: &mut Context<Self>) {
+        self.fm.cancel_wait();
         self.transport_wake.notify_one();
         // A restored online song is still offline until the user presses play.
         if value.is_finite() && self.online_resume_position.is_some() && self.pending_online.is_none()
@@ -3314,7 +3441,16 @@ impl AppState {
             && (self.online_queue.is_empty() || playback.stream_ready == self.active_online_request) {
             self.advance_guard = true;
             if self.sleep_at_boundary(cx) { return; }
+            if self.personal_fm_active() && self.repeat == RepeatMode::One {
+                if let Some(i) = self.selected { self.play_index_in(i, false, cx); }
+                else if let Some(song) = self.current_online_song() { self.send_play(song, false, cx); }
+                return;
+            }
             if self.play_next_manual(cx) { return; }
+            if self.personal_fm_active() {
+                self.await_fm_tail(false, cx);
+                return;
+            }
             if self.itinerary.scoped {
                 if self.repeat == RepeatMode::All {
                     self.cycle_scope(cx);
@@ -3358,6 +3494,8 @@ impl AppState {
         if self.search_open { self.search_changed(cx); }
         self.shelf_cache = Default::default();
         self.album_shelf = Arc::new(albums);
+        self.index_album_info();
+        self.refresh_album_info(cx);
         self.artist_shelf = Arc::new(artists);
         self.folder_shelf = Arc::new(folders);
         self.invalidate_collection_return();
@@ -3367,6 +3505,16 @@ impl AppState {
             self.layout_library(true);
         }
         cx.notify();
+    }
+
+    pub(crate) fn set_backdrop_visibility(&mut self, visible: bool, window: &mut Window) {
+        // A hidden player can still receive transport events. Do not let a
+        // queued redraw rebuild the rain targets before the window returns.
+        self.backdrop_suspended = !visible;
+        if !visible {
+            self.stage_backdrop.clear(window);
+            self.wallpaper_backdrop.clear(window);
+        }
     }
 
     pub(crate) fn reset_visual_clock(&mut self) {
@@ -3386,7 +3534,8 @@ impl AppState {
                 self.apply_library_catalog(LibraryCatalog::new(vec![track]), window, cx);
                 self.restore_last_session(0, position, cx);
             }
-            Some(Ok(LibraryScan::Complete(catalog, restore))) => {
+            Some(Ok(LibraryScan::Complete(catalog, restore, report))) => {
+                self.maintenance.update(report, &catalog.tracks);
                 self.scan_rx = None;
                 self.session_catalog_is_partial = false;
                 self.apply_library_catalog(catalog, window, cx);
@@ -3446,6 +3595,7 @@ impl AppState {
             &mut self.result_mix,
             &mut self.local_result_mix,
             &mut self.online_result_mix,
+            &mut self.version_mix,
             &mut self.login_mix,
         ] {
             motion.set_reduced(self.reduced);
@@ -3672,8 +3822,9 @@ impl AppState {
         animate |= self.play_breath.step(dt);
         let song = self.stage_song_id();
         let cover = self.active_play_cover();
+        let print=if cover.is_none(){self.current_sleeve()}else{None};
         animate |= self.play_motion.update(
-            song, cover, self.snap.playing, self.hub_acoustic_mode, self.reduced, dt,
+            song, cover, print, self.snap.playing, self.hub_acoustic_mode, self.reduced, dt,
         );
         self.update_music_map(song, cx);
         self.index_playing(cx);
@@ -3717,6 +3868,9 @@ impl Render for AppState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(windows)]
         if crate::desktop::mini_open(cx) {
+            // The mini player has no comparison controls. Leave any audition
+            // paused with the normal DSP policy before hiding its dialog.
+            if self.versions_open() { self.close_versions(cx); }
             self.engine.update_snapshot(&mut self.snap);
             self.poll_catalogue(window,cx);
             self.index_playing(cx);
@@ -3754,6 +3908,10 @@ impl Render for AppState {
         let palette = self.palette();
         let stage_phase = self.immersive.phase();
         if let Some(timing) = &mut self.timing {
+            #[cfg(windows)]
+            if self.stage_backdrop.take_night_update() && self.immersive.enabled && self.snap.playing {
+                timing.event("rain_native");
+            }
             let frame = if !cfg!(windows) || !self.immersive.enabled {
                 None
             } else if self.stage_backdrop_mode == crate::lyric_backdrop::StageBackdropMode::CinemaBokeh {
@@ -3765,6 +3923,8 @@ impl Render for AppState {
                     crate::lyrics_page::LyricStyle::Monet => "monet_frame",
                     crate::lyrics_page::LyricStyle::Mad => "mad_frame",
                     crate::lyrics_page::LyricStyle::Coast => "coast_frame",
+                    crate::lyrics_page::LyricStyle::Orbit => "orbit_frame",
+                    crate::lyrics_page::LyricStyle::Journal => "journal_frame",
                     crate::lyrics_page::LyricStyle::Roma => "roma_frame",
                     _ => "sleeve_frame",
                 })
@@ -3790,7 +3950,7 @@ impl Render for AppState {
         // Paint the Home layer throughout the transition. The lyric scene fades
         // over it using the same phase as the immersive workspace.
         if let Some(image) = self.backdrop_image.clone() {
-            if stage_phase < 1.0 {
+            if stage_phase < 1.0 && !self.backdrop_suspended {
                 self.wallpaper_backdrop.sync(&image, window);
             }
             root = root.child(
@@ -3833,7 +3993,7 @@ impl Render for AppState {
         } else {
             lyric_scene_opacity(stage_phase, has_wallpaper, desktop_opacity)
         };
-        if stage_alpha > 0.002 || play_card_lyrics > 0.002 {
+        if !self.backdrop_suspended && (stage_alpha > 0.002 || play_card_lyrics > 0.002) {
             let song_id = self.stage_song_id();
             let art = self.displayed_art_light();
             let cover = self.active_play_cover();
@@ -3875,6 +4035,10 @@ impl Render for AppState {
                     div().absolute().inset_0().opacity(stage_alpha).child(stage_el),
                 );
             }
+        } else {
+            // The exit transition and the player-card preview have both
+            // finished. Release the old stage and invalidate late frames.
+            self.stage_backdrop.clear(window);
         }
         if stage_phase < 1.0 {
             // Apply the user's selected Canvas optical surface material over the
@@ -4022,6 +4186,7 @@ pub fn saved_library_dir() -> Option<PathBuf> {
 
 struct Settings {
     audio_output: forma_audio::OutputPreferences,
+    device_profiles: device_profiles::DeviceProfiles,
     lyric_style: crate::lyrics_page::LyricStyle,
     lyric_fonts: crate::lyrics_page::StageFonts,
     stage_backdrop_mode: crate::lyric_backdrop::StageBackdropMode,
@@ -4050,6 +4215,7 @@ struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            device_profiles: Default::default(),
             audio_output: forma_audio::OutputPreferences {
                 mode: if std::env::var("FORMA_EXCLUSIVE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
                     forma_audio::OutputMode::Exclusive
@@ -4120,6 +4286,7 @@ fn load_settings() -> Settings {
         };
         match k.trim() {
             "audio_device" if !v.is_empty() => s.audio_output.device_id = Some(v.into()),
+            "device_profiles_v1" => s.device_profiles = device_profiles::DeviceProfiles::decode(v),
             "audio_mode" => s.audio_output.mode = if v == "exclusive" {
                 forma_audio::OutputMode::Exclusive
             } else { forma_audio::OutputMode::Shared },
@@ -4237,6 +4404,7 @@ impl AppState {
                 u8::from(self.dsp.rg_prevent_clipping),
                 self.dsp.dsd_mode.id(),
             );
+            self.device_profiles.write_settings(&mut text);
             self.lyric_fonts.write_settings(&mut text);
             self.surfaces.write_settings(&mut text);
             {
