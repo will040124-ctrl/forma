@@ -221,6 +221,57 @@ impl Sink for Capture {
 }
 
 #[test]
+fn sinc_seek_to_end_outputs_only_the_queued_track() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let first = fixtures.join("flac24.flac");
+    let next = fixtures.join("alac24.m4a");
+    let end = Decoder::open(&first).unwrap().duration();
+    let mut decoder = Decoder::open(&next).unwrap();
+    let mut samples = vec![];
+    while !decoder.next_chunk(&mut samples).unwrap() {}
+    let mut reference = StreamResampler::new(48_000, 44_100, 2).unwrap();
+    reference.push(&samples);
+    reference.finish();
+    let mut expected = vec![0.; 2 * reference.output_frames()];
+    reference.take_into(expected.len() / 2, &mut expected);
+
+    let rendered = Arc::new(Mutex::new(vec![]));
+    let sink = Capture {
+        filter: StreamResampler::new(48_000, 44_100, 2).unwrap(),
+        rendered: rendered.clone(),
+        input: vec![],
+        block: vec![],
+    };
+    let engine = Engine::spawn(move || Box::new(sink));
+    engine.command(Command::LoadPaused { path: first, position: 0. });
+    engine.command(Command::QueueNextTracked { path: next.clone(), origin: 8 });
+    let seek = engine.seek(end);
+    let start = Instant::now();
+    while engine.snapshot().completed_seek < seek {
+        assert!(start.elapsed() < Duration::from_secs(3), "seek was not acknowledged");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(rendered.lock().unwrap().is_empty());
+    engine.command(Command::Resume);
+    loop {
+        let s = engine.snapshot();
+        assert!(s.playback_error.is_none(), "{s:?}");
+        assert!(start.elapsed() < Duration::from_secs(4), "queue stalled: {s:?}");
+        if s.ended {
+            assert_eq!(s.track, next);
+            assert_eq!(s.gapless_origin, Some(8));
+            assert_eq!(s.underruns, 0);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let out = rendered.lock().unwrap();
+    assert!(!expected.is_empty());
+    assert_eq!(out.len(), expected.len());
+    assert!(out.iter().eq(&expected), "extra or missing samples at the boundary");
+}
+
+#[test]
 fn two_short_cue_tracks_use_one_filter_and_finish_at_the_last_source_frame() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/flac24.flac");
     let mut decoder = Decoder::open(&path).unwrap();

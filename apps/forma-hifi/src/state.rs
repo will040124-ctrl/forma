@@ -3648,14 +3648,23 @@ impl AppState {
         self.commit_seek(position as f32, cx);
     }
 
+    fn seek_seconds(value: f32, duration: f64) -> f64 {
+        // The slider is f32. Restore the exact frame boundary when it reaches
+        // its maximum, even if the displayed duration rounded down.
+        if duration > 0.0 && value >= duration as f32 {
+            duration
+        } else {
+            f64::from(value.max(0.0))
+        }
+    }
+
     pub(crate) fn commit_seek(&mut self, value: f32, cx: &mut Context<Self>) {
         self.fm.cancel_wait();
         self.transport_wake.notify_one();
         // A restored online song is still offline until the user presses play.
         if value.is_finite() && self.online_resume_position.is_some() && self.pending_online.is_none()
             && let Some(song) = self.online_queue.get(self.online_queue_pos) {
-            let pos = f64::from(value.max(0.0));
-            let pos = if song.duration > 0.0 { pos.min(song.duration) } else { pos };
+            let pos = Self::seek_seconds(value, song.duration);
             self.online_resume_position = Some(pos);
             self.snap.position = pos;
             self.playhead.jump_to(pos as f32);
@@ -3669,10 +3678,11 @@ impl AppState {
         if !value.is_finite() || !self.snapshot_matches_track(&self.snap) {
             return;
         }
-        let value = if self.snap.duration > 0.0 { value.clamp(0.0, self.snap.duration as f32) } else { value.max(0.0) };
+        let seconds = Self::seek_seconds(value, self.snap.duration);
+        let value = seconds as f32;
         self.lyric_browse = None;
         if let Some(stage) = &self.lyric {
-            let time = self.lyric_time_for_position(f64::from(value));
+            let time = self.lyric_time_for_position(seconds);
             self.lyric_scroll_spring.jump_to(stage.lyrics.active(time).unwrap_or(0) as f32);
         }
         self.full_seek_preview.set(None);
@@ -3681,13 +3691,13 @@ impl AppState {
             if let Some(t) = self.current_track() {
                 self.engine.command(Command::LoadRangePaused {
                     path: t.path.clone(), start: t.cue_start.unwrap_or_default(),
-                    end: t.cue_end, position: f64::from(value),
+                    end: t.cue_end, position: seconds,
                 });
                 if self.snap.playing { self.engine.command(Command::Resume); }
                 self.refresh_playback_successor();
             }
         }
-        let seek = self.engine.seek(f64::from(value));
+        let seek = self.engine.seek(seconds);
         self.seek_intent = Some((value, Instant::now(), seek));
         self.playhead.jump_to(value);
         cx.notify();
@@ -5136,6 +5146,19 @@ fn save_library_dirs(dirs: &[PathBuf]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn transport_seek_preserves_the_exact_right_edge() {
+        let end = 11_291_805_f64 / 44_100.;
+        let edge = end as f32;
+        assert!(f64::from(edge) < end);
+        assert_eq!(super::AppState::seek_seconds(edge, end), end);
+        assert_eq!(super::AppState::seek_seconds(edge + 1., end), end);
+        let before = f32::from_bits(edge.to_bits() - 1);
+        assert_eq!(super::AppState::seek_seconds(before, end), f64::from(before));
+        assert_eq!(super::AppState::seek_seconds(5., 0.), 5.);
+        assert_eq!(super::AppState::seek_seconds(-1., end), 0.);
+    }
+
     #[test]
     fn pen_old_settings_and_separate_surface_choices_survive_round_trips() {
         use super::parse_settings;

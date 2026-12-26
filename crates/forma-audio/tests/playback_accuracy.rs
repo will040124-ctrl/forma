@@ -49,6 +49,27 @@ fn flac_seek_matches_continuous_pcm_at_packet_and_file_edges() {
     }
 }
 
+#[test]
+fn seeking_to_the_end_is_silent_and_reversible() {
+    for file in ["flac24.flac", "alac24.m4a"] {
+        let mut d = Decoder::open(&fixture(file)).unwrap();
+        let expected = decode_all(&mut d);
+        let end = d.duration();
+        assert!(end > 0.);
+        for request in [end, end + 1., end] {
+            d.seek(0.).unwrap();
+            assert!(!d.next_chunk(&mut Vec::new()).unwrap());
+            assert_eq!(d.seek_position(request).unwrap(), end, "{file}");
+            let mut tail = Vec::new();
+            assert!(d.next_chunk(&mut tail).unwrap());
+            assert!(d.next_chunk(&mut tail).unwrap());
+            assert!(tail.is_empty());
+            d.seek(0.).unwrap();
+            assert_pcm(&decode_all(&mut d), &expected);
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 struct Capture(Arc<Mutex<Vec<f32>>>);
 
@@ -87,6 +108,40 @@ fn wait_for(engine: &Engine, test: impl Fn(&forma_audio::Snapshot) -> bool) {
         assert!(start.elapsed() < Duration::from_secs(5), "{snapshot:?}");
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+#[test]
+fn seeking_to_the_end_reports_completion_without_a_decode_error() {
+    let engine = Engine::spawn(|| Box::new(forma_audio::NullSink::new()));
+    engine.command(Command::Play(fixture("flac24.flac")));
+    wait_for(&engine, |s| s.playing && s.position > 0.);
+    let end = engine.snapshot().duration;
+    let seek = engine.seek(end);
+    wait_for(&engine, |s| s.completed_seek >= seek && (s.ended || s.playback_error.is_some()));
+    let s = engine.snapshot();
+    assert!(s.playback_error.is_none(), "{s:?}");
+    assert!(s.ended && !s.playing);
+    assert!((s.position - end).abs() < 0.5 / 48_000.);
+}
+
+#[test]
+fn seeking_to_the_end_while_paused_allows_dragging_back_and_resuming() {
+    let engine = Engine::spawn(|| Box::new(forma_audio::NullSink::new()));
+    engine.command(Command::Play(fixture("flac24.flac")));
+    wait_for(&engine, |s| s.playing && s.position > 0.);
+    engine.command(Command::Pause);
+    wait_for(&engine, |s| !s.playing);
+    let end = engine.snapshot().duration;
+    for position in [end, 0.25, end + 0.0001, 0.75] {
+        let seek = engine.seek(position);
+        wait_for(&engine, |s| s.completed_seek >= seek);
+        let s = engine.snapshot();
+        assert!(s.playback_error.is_none() && !s.playing, "{s:?}");
+        assert!((s.position - position.min(end)).abs() < 0.5 / 48_000.);
+    }
+    engine.command(Command::Resume);
+    wait_for(&engine, |s| s.playing && s.position > 0.76);
+    assert!(engine.snapshot().playback_error.is_none());
 }
 
 fn play_slice(

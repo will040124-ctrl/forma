@@ -366,7 +366,8 @@ fn render_player_shell() {
         draw(cx, "handwriting-restored");
         #[cfg(windows)]
         window.update(cx, |s, _, _| {
-            let direct = std::env::var_os("FORMA_RAIN_READBACK").is_none();
+            let direct = std::env::var_os("FORMA_RAIN_READBACK").is_none()
+                && std::env::var_os("FORMA_CPU_MATERIAL").is_none();
             assert_eq!(s.stage_backdrop.presented_native_rain(), direct);
             assert!(s.stage_backdrop.frame().is_some(), "missing glass feed");
         }).unwrap();

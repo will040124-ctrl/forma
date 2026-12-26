@@ -1,6 +1,6 @@
 """Build the per-user x64 MSI from the verified portable zip, never a profile.
 
-Use --public after package-sources.ps1 -Version 1.0.1 -PublicRelease.
+Use --public after package-sources.ps1 -Version 1.0.2 -PublicRelease.
 Only the Windows SDK runtime and makecab (included in Windows) are used.
 """
 import argparse
@@ -14,9 +14,9 @@ import uuid
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 FILE_VERSION = VERSION + ".0"
-PREVIOUS = "1.0.0"
+PREVIOUS = ("1.0.0", "1.0.1")
 NAME = "Forma HiFi"
 FOLDER = "FORMAHFI|" + NAME
 MSI = ct.windll.msi
@@ -45,8 +45,10 @@ def guid(value):
 # Preserve the stable per-user family, component keys and directory names.
 # Only the product code changes for the major upgrade.
 UPGRADE_CODE = guid("upgrade")
-PREVIOUS_PRODUCT = guid("product/" + PREVIOUS)
-MATCH_PREVIOUS = f'FORMA_STABLE100 = "{PREVIOUS_PRODUCT}"'
+# The public 1.0.1 installer has a distinct product code. Match exactly one
+# known product, never a semicolon-separated list or an unknown related MSI.
+PREVIOUS_PRODUCTS = [guid("product/" + v) for v in (*PREVIOUS, "1.0.1/public")]
+MATCH_PREVIOUS = "(" + " OR ".join(f'FORMA_PREV = "{code}"' for code in PREVIOUS_PRODUCTS) + ")"
 DISCOVERY = [
     ("FindRelatedProducts", "NOT Installed", 25),
     ("LaunchConditions", "", 100),
@@ -183,7 +185,7 @@ def dialogs(table):
          "为当前用户安装并添加开始菜单快捷方式。  Install for this user and add a Start menu shortcut.",
          "请先退出 Forma HiFi。  Close Forma before installing.", "安装 / Install", "Return", True)
     view("Update", "升级 / Update Forma HiFi",
-         f"将本用户的 {PREVIOUS} 升级到 {VERSION}，保留曲库和设置。  Update {PREVIOUS} for this user and keep your library and settings.",
+         f"升级到 {VERSION}，保留曲库和设置。  Update to {VERSION} for this user and keep your library and settings.",
          "请先退出 Forma HiFi。  Close Forma before updating.", "升级 / Update", "Return", True)
     view("Maintain", "卸载 / Remove Forma HiFi",
          "仅移除本版程序和随附文件。  Remove this edition and its bundled files.",
@@ -200,8 +202,8 @@ def dialogs(table):
     table("InstallUISequence", "Action:s72 Condition:S255 Sequence:I2", "Action", [
         *DISCOVERY,
         ("CostInitialize", "", 800), ("FileCost", "", 900), ("CostFinalize", "", 1000),
-        ("Welcome", "NOT Installed AND NOT REMOVE AND NOT FORMA_STABLE100", 1100),
-        ("Update", "NOT Installed AND NOT REMOVE AND FORMA_STABLE100", 1105),
+        ("Welcome", "NOT Installed AND NOT REMOVE AND NOT FORMA_PREV", 1100),
+        ("Update", "NOT Installed AND NOT REMOVE AND FORMA_PREV", 1105),
         ("Maintain", "Installed AND NOT REMOVE AND NOT REINSTALL", 1110),
         ("ExecuteAction", "", 1300), ("Complete", "", -1), ("Failed", "", -3),
     ])
@@ -235,14 +237,14 @@ def assemble(temp, archive, output, public):
             ("ProductLanguage",2052), ("ProductName",NAME), ("ProductVersion",VERSION),
             ("Manufacturer","Forma"), ("ARPNOMODIFY","1"), ("ARPPRODUCTICON","Forma.exe"),
             ("DefaultUIFont","Normal"), ("INSTALLLEVEL",1),
-            ("SecureCustomProperties","FORMA_STABLE100;FORMA_SAME_OR_NEWER"),
+            ("SecureCustomProperties","FORMA_PREV;FORMA_SAME_OR_NEWER"),
         ])
-        # The only removable version is exactly 1.0.0 (both bounds inclusive).
+        # Both version bounds are inclusive. The condition below checks product codes.
         # A blank Remove field means REMOVE=ALL. Never ignore a removal failure.
         table("Upgrade",
               "UpgradeCode:s38 VersionMin:S20 VersionMax:S20 Language:S255 Attributes:i4 Remove:S255 ActionProperty:s72",
               "UpgradeCode VersionMin VersionMax Language Attributes", [
-            (UPGRADE_CODE, PREVIOUS, PREVIOUS, "2052", 0x100 | 0x200, None, "FORMA_STABLE100"),
+            (UPGRADE_CODE, PREVIOUS[0], PREVIOUS[-1], "2052", 0x100 | 0x200, None, "FORMA_PREV"),
             (UPGRADE_CODE, VERSION, None, None, 0x100 | 0x002, None, "FORMA_SAME_OR_NEWER"),
         ])
         # FindRelatedProducts returns a list. Reject foreign or multiple product
@@ -252,7 +254,7 @@ def assemble(temp, archive, output, public):
              "仅支持为当前用户安装。  Install Forma HiFi for the current user only."),
             ("Installed OR NOT FORMA_SAME_OR_NEWER",
              "已安装相同或更新的正式版。  The same or a newer stable release is already installed."),
-            (f"Installed OR NOT FORMA_STABLE100 OR ({MATCH_PREVIOUS} AND NOT REMOVE AND NOT REINSTALL)",
+            (f"Installed OR NOT FORMA_PREV OR ({MATCH_PREVIOUS} AND NOT REMOVE AND NOT REINSTALL)",
              "无法安全升级现有安装。  Setup cannot safely update the existing installation."),
         ])
         table("Directory","Directory:s72 Directory_Parent:S72 DefaultDir:l255","Directory",[

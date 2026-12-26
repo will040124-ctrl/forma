@@ -7,9 +7,9 @@
 <p align="center"><strong>基于 Rust × GPUI 的 Windows 原生 Hi-Fi 音乐播放器</strong></p>
 
 <p align="center">
-  <a href="docs/forma-hifi-1.0.1.md"><strong>Windows x64 v1.0.1 使用说明</strong></a>
-  · <a href="https://github.com/will040124-ctrl/forma/releases/download/v1.0.1/forma-hifi-v1.0.1-windows-x64.zip">免安装 ZIP</a>
-  · <a href="https://github.com/will040124-ctrl/forma/releases/download/v1.0.1/forma-hifi-v1.0.1-windows-x64.msi">安装程序 MSI</a>
+  <a href="docs/forma-hifi-1.0.2.md"><strong>Windows x64 v1.0.2 使用说明</strong></a>
+  · <a href="https://github.com/will040124-ctrl/forma/releases/download/v1.0.2/forma-hifi-v1.0.2-windows-x64.zip">免安装 ZIP</a>
+  · <a href="https://github.com/will040124-ctrl/forma/releases/download/v1.0.2/forma-hifi-v1.0.2-windows-x64.msi">安装程序 MSI</a>
   · <a href="https://github.com/will040124-ctrl/forma/releases">版本记录</a>
   · <a href="#从源码构建">从源码构建</a>
 </p>
@@ -18,7 +18,11 @@
 
 **音乐地图**按曲风和个人标签展示本地曲库。切到声音视图，可以给声音相近的歌曲划分片区，选几首歌创建私人电台。喜欢某两句歌词，还能连同当时的演出一起收藏。
 
-## v1.0.1 · 播放控件与音乐地图
+## v1.0.2 · 曲末定位修复
+
+把进度条拖到最右端时，已知精确帧数的 FLAC 和 ALAC 会正常结束。暂停时可以从曲末往回拖动继续播放。修复也覆盖了定位时间因显示精度略微超过曲长的情况。
+
+### 播放控件与音乐地图
 
 按 **G** 打开控制中心。上面两排是常用操作，下面可以定时停止播放、设置 A–B 循环，并单独开关译文、罗马音和逐字显示。设置侧边栏的瓷质滑钮标出当前分区，互斥选项中按下的那一项生效。暖白与深色主题都支持减少动效。
 
@@ -31,7 +35,7 @@
 
 进度条和音量采用陶瓷推钮。按住时间线向上移出轨道后，可用十分之一的速度微调，松手定位，按 **Esc** 取消。正常播放时推钮中央刻线在非整数显示缩放下也能保持稳定。
 
-修复了共享输出下 Forma Sinc 升采样时周期性缺帧的问题。播放器按设备实际采样率、周期和缓冲区余量送帧。可在「设置 → 音频输出 → 共享」中选择，详情见[播放与下载](docs/forma-hifi-1.0.1.md#播放与下载)。
+修复了共享输出下 Forma Sinc 升采样时周期性缺帧的问题。播放器按设备实际采样率、周期和缓冲区余量送帧。可在「设置 → 音频输出 → 共享」中选择，详情见[播放与下载](docs/forma-hifi-1.0.2.md#播放与下载)。
 
 音乐库会分别标出曲库总量与当前筛选结果。音质、采样率和格式可以组合使用。没有匹配项时，窗口中央会列出正在生效的条件。
 
@@ -46,7 +50,7 @@
 - 「前往」、小窗和设置的图标按功能区分。探索使用指南针，外观使用明暗圆，材质使用叠片，歌词场景使用字幕框。
 - 队列保存当前曲目与播放进度。主设置文件损坏或缺失时可从本地备份恢复。
 
-按 **Ctrl+K** 搜索「使用说明」可打开所选语言的指南。[简体中文](docs/forma-hifi-1.0.1.md) · [English](docs/forma-hifi-1.0.1.en.txt) · [日本語](docs/forma-hifi-1.0.1.ja.txt) · [Deutsch](docs/forma-hifi-1.0.1.de.txt)
+按 **Ctrl+K** 搜索「使用说明」可打开所选语言的指南。[简体中文](docs/forma-hifi-1.0.2.md) · [English](docs/forma-hifi-1.0.2.en.txt) · [日本語](docs/forma-hifi-1.0.2.ja.txt) · [Deutsch](docs/forma-hifi-1.0.2.de.txt)
 
 ## v0.9.7 R2 · 歌词样式与控制中心
 
@@ -211,7 +215,7 @@
 ```powershell
 git clone https://github.com/will040124-ctrl/forma.git
 cd forma
-git switch --detach v1.0.1
+git switch --detach v1.0.2
 cargo build --locked --release -p forma-hifi
 .\target\release\forma-hifi.exe
 ```
@@ -220,11 +224,11 @@ cargo build --locked --release -p forma-hifi
 
 ```powershell
 cargo build --locked --release -p forma-hifi --features stream-monet
-pwsh -NoProfile -File tools/cinema65/package-sources.ps1 -Version 1.0.1 -PublicRelease
+pwsh -NoProfile -File tools/cinema65/package-sources.ps1 -Version 1.0.2 -PublicRelease
 python -X utf8 tools/cinema65/installer.py --public
 ```
 
-在 `artifacts/forma-hifi-1.0.1-public/` 目录中使用完整的发行文件夹、ZIP 或 MSI。发行程序从同目录的 monet 文件夹读取六张图片。打包脚本校验 ZIP 与 MSI 解包结果并生成 SHA-256 校验文件。运行 `cargo test --workspace --release --locked --features forma-hifi/stream-monet -- --test-threads=1` 可检查工作区。需要真实设备、独立窗口或网络的检查默认跳过，按各项说明单独运行。
+在 `artifacts/forma-hifi-1.0.2-public/` 目录中使用完整的发行文件夹、ZIP 或 MSI。发行程序从同目录的 monet 文件夹读取六张图片。打包脚本校验 ZIP 与 MSI 解包结果并生成 SHA-256 校验文件。运行 `cargo test --workspace --release --locked --features forma-hifi/stream-monet -- --test-threads=1` 可检查工作区。需要真实设备、独立窗口或网络的检查默认跳过，按各项说明单独运行。
 
 在源码根目录运行 `cargo run --locked --release -p forma-showcase -- --controls` 可打开独立控件库。旋钮、电平表和双端滑块使用演示数据，不改变系统音量。
 

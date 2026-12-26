@@ -430,7 +430,18 @@ impl Decoder {
             DecoderInner::Dsd(dsd) => dsd.seek(secs),
             DecoderInner::Symphonia { reader, decoder, track_id, window, .. } => {
                 let rate = f64::from(self.spec.sample_rate.max(1));
-                let target = ((secs * rate).round() as u64).saturating_add(window.delay);
+                let frame = (secs * rate).round() as u64;
+                // The seek bar includes its right edge. The first frame past a
+                // known playable window is EOF and has no packet to seek to.
+                // Asking the demuxer for it can also invalidate later seeks.
+                if let Some(length) = window.length
+                    && frame >= length
+                {
+                    window.cursor = length;
+                    window.discard = 0;
+                    return Ok(length as f64 / rate);
+                }
+                let target = frame.saturating_add(window.delay);
                 let from = target.saturating_sub(window.preroll) as f64 / rate;
                 let time = Time::try_from_secs_f64(from).ok_or(DecodeError::Unsupported)?;
                 let mode = if let Some(stream) = &self.stream_read {
