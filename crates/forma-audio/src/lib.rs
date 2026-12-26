@@ -6,6 +6,7 @@ pub mod decode;
 pub mod dsd;
 pub mod dsp;
 pub mod engine;
+mod mp4_edit;
 pub mod ring;
 pub mod sink;
 
@@ -17,11 +18,16 @@ pub use decode::{probe, AudioSpec, DecodeError, Decoder, MediaSource, Probe, Str
 pub use dsp::{CrossfeedMode, DsdMode, DspConfig, EqBand, FilterKind, LoudnessStats, ReplayGainMode, TrackReplayGain};
 pub use engine::{Command, Engine, Snapshot};
 pub use ring::SharedRing;
-pub use sink::{NullSink, OutputDevice, OutputMode, OutputPreferences, OutputRoute, Sink};
+pub use sink::{NullSink, OutputDevice, OutputDeviceList, OutputMode, OutputPreferences, OutputRoute, Sink};
 /// Enumerate active playback endpoints from a background thread.
 pub fn output_devices() -> Result<Vec<OutputDevice>, String> {
+    output_device_list().map(|list| list.devices)
+}
+
+/// Read the playback endpoints and system default without opening an audio stream.
+pub fn output_device_list() -> Result<OutputDeviceList, String> {
     #[cfg(windows)]
-    { wasapi_sink::output_devices() }
+    { wasapi_sink::output_device_list() }
     #[cfg(not(windows))]
-    { Ok(Vec::new()) }
+    { Ok(OutputDeviceList::default()) }
 }

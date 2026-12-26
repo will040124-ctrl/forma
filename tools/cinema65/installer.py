@@ -1,8 +1,9 @@
 """Build the per-user x64 MSI from the verified portable zip, never a profile.
 
-Run with Python 3 on Windows after package-sources.ps1 -Version 0.7.0.
+Use --public after package-sources.ps1 -Version 1.0.1 -PublicRelease.
 Only the Windows SDK runtime and makecab (included in Windows) are used.
 """
+import argparse
 import ctypes as ct
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
@@ -13,10 +14,11 @@ import uuid
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.7.0"
-BASE = ROOT / "artifacts" / f"forma-hifi-v{VERSION}-windows-x64"
-NAME = f"Forma HiFi {VERSION}"
-FOLDER = "FORMA" + VERSION.replace(".", "") + "|" + NAME
+VERSION = "1.0.1"
+FILE_VERSION = VERSION + ".0"
+PREVIOUS = "1.0.0"
+NAME = "Forma HiFi"
+FOLDER = "FORMAHFI|" + NAME
 MSI = ct.windll.msi
 
 
@@ -37,7 +39,18 @@ def handle(operation, *args):
 
 
 def guid(value):
-    return "{" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"forma-hifi/{VERSION}/" + value)).upper() + "}"
+    return "{" + str(uuid.uuid5(uuid.NAMESPACE_URL, "forma-hifi/stable/windows-x64/" + value)).upper() + "}"
+
+
+# Preserve the stable per-user family, component keys and directory names.
+# Only the product code changes for the major upgrade.
+UPGRADE_CODE = guid("upgrade")
+PREVIOUS_PRODUCT = guid("product/" + PREVIOUS)
+MATCH_PREVIOUS = f'FORMA_STABLE100 = "{PREVIOUS_PRODUCT}"'
+DISCOVERY = [
+    ("FindRelatedProducts", "NOT Installed", 25),
+    ("LaunchConditions", "", 100),
+]
 
 
 def digest(file):
@@ -77,11 +90,13 @@ DIRS = {
     "licenses": ("Licenses", "APPDIR", "licenses"),
     "monet": ("Monet", "APPDIR", "monet"),
     "试听曲库": ("Samples", "APPDIR", "SAMPLES|试听曲库"),
+    "主题对照试听": ("Ink", "APPDIR", "INK|主题对照试听"),
+    "主题制作": ("Themes", "APPDIR", "THEMES|主题制作"),
     "试听曲库/版本试听": ("Pairs", "Samples", "PAIRS|版本试听"),
 }
 
 
-def cabinet(temp, archive):
+def cabinet(temp, archive, folders, public):
     # File identifiers are ASCII and have a fixed order in the cabinet.
     files = []
     entries = []
@@ -90,11 +105,11 @@ def cabinet(temp, archive):
         for i, item in enumerate(sorted(z.infolist(), key=lambda p: p.filename), 1):
             path = PurePosixPath(item.filename)
             parent = "" if path.parent == PurePosixPath(".") else str(path.parent)
-            if (parent not in DIRS or item.filename != str(path) or "\\" in path.name
+            if (parent not in folders or item.filename != str(path) or "\\" in path.name
                     or ":" in path.name or not path.name or not item.file_size or item.filename.lower() in seen):
                 raise ValueError(item.filename)
             seen.add(item.filename.lower())
-            folder = DIRS[parent][0]
+            folder = folders[parent][0]
             title = path.name
             player = title == "forma-hifi.exe"
             alias = "FormaPlayer" if player else f"Item{i:04}"
@@ -102,9 +117,28 @@ def cabinet(temp, archive):
             short = f"F{i:07}" + ("." + ext if ext else "")
             (temp / alias).write_bytes(z.read(item))
             files.append((alias, "Files_" + folder, short + "|" + title,
-                          item.file_size, VERSION + ".0" if player else "", "", 16896, i))
+                          item.file_size, FILE_VERSION if player else "", "", 16896, i))
             entries.append(f"{alias} {alias}")
-    if len(files) != 64 or not {"forma-hifi.exe", "试听曲库/preview-rain.cmd"} <= seen:
+    required = {
+        "forma-hifi.exe", "使用说明.txt",
+        "licenses/libopus-copying.txt", "licenses/symphonia-adapter-libopus-mit.txt",
+        "licenses/rustybuzz-mit.txt", "licenses/tiny-skia-bsd.txt",
+        "licenses/unicode-segmentation-mit.txt", "主题制作/starter.json", "theme.schema.json",
+        "guide.en.txt", "guide.de.txt", "guide.ja.txt", "notice.txt",
+        "主题制作/forma-scenes.md", "主题制作/atrium.json", "主题制作/forma-scene.schema.json",
+        "主题制作/tide.json", "forma-map-0.9.6.md", "forma-management-0.9.7.md", "forma-languages.md",
+    }
+    if public:
+        required.update(f"monet/{name}.png" for name in ("meadow", "wind", "path", "flower", "parasol", "woman"))
+        if sum(name.startswith("licenses/") for name in seen) != 22:
+            raise ValueError("Incomplete public license set")
+    else:
+        required.update({
+            "试听曲库/preview-rain.cmd", "试听曲库/preview-doom.cmd",
+            "主题对照试听/lines.ttml", "主题对照试听/lines.flac",
+            "主题对照试听/preview-wall.cmd", "主题对照试听/preview-glass.cmd",
+        })
+    if len(files) != (47 if public else 87) or not required <= seen:
         raise ValueError(f"Expected the verified {VERSION} package")
     ddf = [
         ".OPTION EXPLICIT", ".Set CabinetNameTemplate=Forma.cab", ".Set DiskDirectory1=.",
@@ -142,31 +176,42 @@ def dialogs(table):
             events.append((name, "Action", "[REMOVE]", "ALL", "1", 1))
         events.append((name, "Action", "EndDialog", action, "1", 2))
         if cancel:
-            put("Cancel", "PushButton", 270, 171, 75, 19, "取消", "Action")
+            put("Cancel", "PushButton", 270, 171, 75, 19, "取消 / Cancel", "Action")
             events.append((name, "Cancel", "EndDialog", "Exit", "1", 1))
 
-    view("Welcome", "安装 Forma HiFi", "应用将安装到当前用户的应用目录，并在开始菜单中添加入口。旧版本和已有曲库会保留。",
-         "安装前请先退出正在运行的 Forma HiFi。", "安装", "Return", True)
-    view("Maintain", "移除 " + NAME, "将移除此安装包提供的程序、试听曲库及开始菜单入口。",
-         "个人曲库、收藏和设置会保留。", "卸载", "Return", True, True)
-    view("Complete", "已完成", f"操作已完成。安装后可以从开始菜单打开 {NAME}。",
-         "在播放器中按 Ctrl+K 搜索歌曲或指令。", "完成", "Return")
-    view("Failed", "未能完成操作", "请确认程序已经关闭，并检查安装目录的写入权限和磁盘剩余空间。", "可继续使用免安装版。", "关闭", "Return")
+    view("Welcome", "安装 / Install Forma HiFi",
+         "为当前用户安装并添加开始菜单快捷方式。  Install for this user and add a Start menu shortcut.",
+         "请先退出 Forma HiFi。  Close Forma before installing.", "安装 / Install", "Return", True)
+    view("Update", "升级 / Update Forma HiFi",
+         f"将本用户的 {PREVIOUS} 升级到 {VERSION}，保留曲库和设置。  Update {PREVIOUS} for this user and keep your library and settings.",
+         "请先退出 Forma HiFi。  Close Forma before updating.", "升级 / Update", "Return", True)
+    view("Maintain", "卸载 / Remove Forma HiFi",
+         "仅移除本版程序和随附文件。  Remove this edition and its bundled files.",
+         "保留个人曲库与设置。  Your music and settings stay in place.", "卸载 / Remove", "Return", True, True)
+    view("Complete", "已完成 / Done",
+         "安装后可从开始菜单打开 " + NAME + "。  After installation, launch Forma from the Start menu.",
+         "按 Ctrl+K 搜索语言。  Press Ctrl+K and search for English.", "完成 / Finish", "Return")
+    view("Failed", "未能完成 / Setup failed",
+         "请检查磁盘空间和写入权限。  Close Forma and check free space and folder permissions.",
+         "也可使用免安装版。  The portable edition is also available.", "关闭 / Close", "Return")
     table("Dialog", "Dialog:s72 HCentering:i2 VCentering:i2 Width:i2 Height:i2 Attributes:I4 Title:L128 Control_First:s50 Control_Default:S50 Control_Cancel:S50", "Dialog", windows)
     table("Control", "Dialog_:s72 Control:s50 Type:s20 X:i2 Y:i2 Width:i2 Height:i2 Attributes:I4 Property:S50 Text:L0 Control_Next:S50 Help:L50", "Dialog_ Control", controls)
     table("ControlEvent", "Dialog_:s72 Control_:s50 Event:s50 Argument:l255 Condition:S255 Ordering:I2", "Dialog_ Control_ Event Argument Condition", events)
     table("InstallUISequence", "Action:s72 Condition:S255 Sequence:I2", "Action", [
+        *DISCOVERY,
         ("CostInitialize", "", 800), ("FileCost", "", 900), ("CostFinalize", "", 1000),
-        ("Welcome", "NOT Installed AND NOT REMOVE", 1100),
+        ("Welcome", "NOT Installed AND NOT REMOVE AND NOT FORMA_STABLE100", 1100),
+        ("Update", "NOT Installed AND NOT REMOVE AND FORMA_STABLE100", 1105),
         ("Maintain", "Installed AND NOT REMOVE AND NOT REINSTALL", 1110),
         ("ExecuteAction", "", 1300), ("Complete", "", -1), ("Failed", "", -3),
     ])
 
 
-def assemble(temp, archive, output):
-    files = cabinet(temp, archive)
+def assemble(temp, archive, output, public):
+    folders = {k: v for k, v in DIRS.items() if not public or k in ("", "licenses", "monet", "主题制作")}
+    files = cabinet(temp, archive, folders, public)
     package = guid(digest(archive))
-    product = guid("product")
+    product = guid("product/" + VERSION + ("/public" if public else ""))
     with handle("MsiOpenDatabaseW", str(output), ct.c_void_p(3)) as db:
         # Chinese long filenames in MSI tables must not depend on the user's
         # regional settings. Readers validate every extracted name afterwards.
@@ -186,22 +231,41 @@ def assemble(temp, archive, output):
             import_data(db, temp, name, fields, keys, data)
 
         table("Property","Property:s72 Value:l0","Property",[
-            ("ProductCode",product), ("UpgradeCode",guid("upgrade")),
+            ("ProductCode",product), ("UpgradeCode",UPGRADE_CODE),
             ("ProductLanguage",2052), ("ProductName",NAME), ("ProductVersion",VERSION),
             ("Manufacturer","Forma"), ("ARPNOMODIFY","1"), ("ARPPRODUCTICON","Forma.exe"),
             ("DefaultUIFont","Normal"), ("INSTALLLEVEL",1),
+            ("SecureCustomProperties","FORMA_STABLE100;FORMA_SAME_OR_NEWER"),
+        ])
+        # The only removable version is exactly 1.0.0 (both bounds inclusive).
+        # A blank Remove field means REMOVE=ALL. Never ignore a removal failure.
+        table("Upgrade",
+              "UpgradeCode:s38 VersionMin:S20 VersionMax:S20 Language:S255 Attributes:i4 Remove:S255 ActionProperty:s72",
+              "UpgradeCode VersionMin VersionMax Language Attributes", [
+            (UPGRADE_CODE, PREVIOUS, PREVIOUS, "2052", 0x100 | 0x200, None, "FORMA_STABLE100"),
+            (UPGRADE_CODE, VERSION, None, None, 0x100 | 0x002, None, "FORMA_SAME_OR_NEWER"),
+        ])
+        # FindRelatedProducts returns a list. Reject foreign or multiple product
+        # codes rather than sharing APPDIR or uninstalling an unexpected package.
+        table("LaunchCondition", "Condition:s255 Description:l255", "Condition", [
+            ("Installed OR NOT ALLUSERS",
+             "仅支持为当前用户安装。  Install Forma HiFi for the current user only."),
+            ("Installed OR NOT FORMA_SAME_OR_NEWER",
+             "已安装相同或更新的正式版。  The same or a newer stable release is already installed."),
+            (f"Installed OR NOT FORMA_STABLE100 OR ({MATCH_PREVIOUS} AND NOT REMOVE AND NOT REINSTALL)",
+             "无法安全升级现有安装。  Setup cannot safely update the existing installation."),
         ])
         table("Directory","Directory:s72 Directory_Parent:S72 DefaultDir:l255","Directory",[
             ("TARGETDIR","","SourceDir"), ("LocalAppDataFolder","TARGETDIR","."),
             ("UserApps","LocalAppDataFolder","Programs"), ("ProgramMenuFolder","TARGETDIR","."),
-            *DIRS.values(),
+            *folders.values(),
         ])
         table("Feature","Feature:s38 Feature_Parent:S38 Title:L64 Description:L255 Display:I2 Level:i2 Directory_:S72 Attributes:i2","Feature",[
-            ("Player","",NAME,"播放器及试听曲库",1,1,"APPDIR",0),
+            ("Player","",NAME,"播放器和主题制作资料" if public else "播放器、主题制作资料及试听曲库",1,1,"APPDIR",0),
         ])
-        identifiers = [v[0] for v in DIRS.values()]
+        identifiers = [v[0] for v in folders.values()]
         table("Registry","Registry:s72 Root:i2 Key:l255 Name:L255 Value:L0 Component_:s72","Registry",[
-            ("Key_"+k, 1, rf"Software\Forma\HiFi\Installer\{VERSION}",k,"["+k+"]","Files_"+k)
+            ("Key_"+k, 1, r"Software\Forma\HiFi\Installer\Stable",k,"["+k+"]","Files_"+k)
             for k in identifiers
         ])
         table("Component","Component:s72 ComponentId:S38 Directory_:s72 Attributes:i2 Condition:S255 KeyPath:S72","Component",[
@@ -225,8 +289,13 @@ def assemble(temp, archive, output):
         ])
         steps = "Action:s72 Condition:S255 Sequence:I2"
         table("InstallExecuteSequence",steps,"Action",[
+            *DISCOVERY,
             ("CostInitialize","",800), ("FileCost","",900), ("CostFinalize","",1000),
-            ("InstallValidate","",1400), ("InstallInitialize","",1500), ("ProcessComponents","",1600),
+            ("InstallValidate","",1400), ("InstallInitialize","",1500),
+            # Inside the transaction, before scripting any new files, registry
+            # values or shortcuts in the same locations as the previous release.
+            ("RemoveExistingProducts",f"NOT Installed AND NOT REMOVE AND NOT REINSTALL AND {MATCH_PREVIOUS}",1501),
+            ("ProcessComponents","",1600),
             ("UnpublishFeatures","",1800), ("RemoveRegistryValues","",2600),
             ("RemoveShortcuts","",3200), ("RemoveFiles","",3500), ("RemoveFolders","",3600),
             ("InstallFiles","",4000), ("CreateShortcuts","",4500), ("WriteRegistryValues","",5000),
@@ -266,8 +335,12 @@ def verify(temp, output, archive):
     print(f"MSI extraction verified against all {len(files)} files in the zip.")
 
 
-def build():
-    archive = Path(str(BASE) + ".zip")
+def build(public=False):
+    release = ROOT / "artifacts" / (f"forma-hifi-{VERSION}" + ("-public" if public else ""))
+    base = release / f"forma-hifi-v{VERSION}-windows-x64"
+    if release.resolve() != release:
+        raise ValueError("Unexpected release directory")
+    archive = Path(str(base) + ".zip")
     check = Path(str(archive) + ".sha256").read_text(encoding="utf-8").split()[0]
     if digest(archive) != check:
         raise ValueError("Portable package checksum mismatch")
@@ -275,7 +348,7 @@ def build():
     staging.mkdir(exist_ok=True, parents=True)
     if staging.resolve().parent != ROOT / "target":
         raise ValueError(staging)
-    target = Path(str(BASE) + ".msi")
+    target = Path(str(base) + ".msi")
     signature = Path(str(target) + ".sha256")
     if target.exists() or signature.exists():
         raise FileExistsError(target)
@@ -284,7 +357,7 @@ def build():
         if temp.parent != staging or not temp.name.startswith("forma-msi-"):
             raise ValueError(temp)
         output = temp / target.name
-        assemble(temp, archive, output)
+        assemble(temp, archive, output, public)
         verify(temp, output, archive)
         checksum = digest(output)
         output.rename(target)
@@ -293,4 +366,6 @@ def build():
 
 
 if __name__ == "__main__":
-    build()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--public", action="store_true", help="Install the release without preview media.")
+    build(parser.parse_args().public)

@@ -1,5 +1,6 @@
 //! The queue and the history share one scroll surface. Keep the row snapshot
 //! until a new playback starts instead of cloning titles on every animation frame.
+use forma_ui::ControlFeedback as _;
 use super::*;
 use crate::state::HistoryRow;
 use std::time::{Duration, Instant};
@@ -86,7 +87,7 @@ impl AppState {
             cx.new(|cx| {
                 let mut input = forma_ui::SearchInput::new(
                     "history:search".into(),
-                    "搜歌手、歌名或时间",
+                    phrase("搜歌手、歌名或时间", "Artist, song or time"),
                     palette,
                     cx,
                 );
@@ -124,6 +125,16 @@ impl AppState {
         cx.try_global::<HistoryView>().is_some_and(|v| v.visible)
     }
 
+    pub(crate) fn history_search_input<'a>(
+        &self,
+        cx: &'a gpui::App,
+    ) -> Option<&'a gpui::Entity<forma_ui::SearchInput>> {
+        if self.page_owner() != Some(0) || self.search_open {
+            return None;
+        }
+        cx.try_global::<HistoryView>()?.input.as_ref()
+    }
+
     pub(super) fn render_history(
         &mut self,
         rect: [f32; 4],
@@ -133,6 +144,7 @@ impl AppState {
     ) -> AnyElement {
         let p = self.palette();
         let metrics = self.metrics();
+        let reduced = self.reduced;
         if cx.global::<HistoryView>().revision != Some(self.listening_revision()) {
             cx.global_mut::<HistoryView>().refresh(self);
         }
@@ -150,15 +162,15 @@ impl AppState {
                     .map(|(row, _)| seconds - row.heard.unwrap_or_default())
             })
             .unwrap_or_default();
-        let mut summary = format!(
-            "{} 次 · 完整 {} · 试听 {} · {}",
+        let mut summary = crate::ui_format!(
+            "{} 次 · 完整 {} · 试听 {} · {}", "{} plays · {} full · {} partial · {}",
             count,
             view.completed,
             count - view.completed - view.unknown,
             clock(view.seconds + extra)
         );
         if view.unknown > 0 {
-            summary.push_str(&format!(" · 旧记录 {} 次时长未知", view.unknown));
+            summary.push_str(&crate::ui_format!(" · 旧记录 {} 次时长未知", " · {} older plays with unknown duration", view.unknown));
         }
         let mut dates = div()
             .id("history:dates")
@@ -178,7 +190,7 @@ impl AppState {
         for day in
             std::iter::once(None).chain(view.days.iter().skip(offset).take(10).cloned().map(Some))
         {
-            let label = day.as_deref().unwrap_or("全部");
+            let label = day.as_deref().unwrap_or(phrase("全部", "All"));
             dates = dates.child(
                 collection_filter_chip(
                     format!("history:day:{label}"),
@@ -186,6 +198,7 @@ impl AppState {
                     selected == day,
                     true,
                     p,
+                    reduced,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
@@ -204,6 +217,8 @@ impl AppState {
         let input = view.input.clone().unwrap();
         input.update(cx, |input, cx| {
             input.set_palette(p, cx);
+            input.set_surface(self.surfaces.get(SurfaceTarget::Queue), reduced, cx);
+            input.set_placeholder(phrase("搜歌手、歌名或时间", "Artist, song or time"), cx);
             input.set_width((rect[2] * 0.35).clamp(160., 300.), cx);
         });
         let replay = rows.clone();
@@ -224,46 +239,43 @@ impl AppState {
                     .truncate()
                     .text_size(px(title_size))
                     .text_color(rgb(p.text))
-                    .child("最近播放"),
+                    .child(phrase("最近播放", "Recently played")),
             )
             .child(
-                Button::new("history:queue".into(), "回到队列")
-                    .pill()
+                Button::new("history:queue".into(), phrase("回到队列", "Queue"))
                     .variant(ButtonVariant::Secondary)
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.show_history(false, cx)
                     }))
-                    .into_element(p, metrics),
+                    .into_animated_element(p, metrics, reduced),
             )
             .child(
                 Button::new(
                     "history:pause".into(),
                     if paused {
-                        "恢复记录"
+                        phrase("恢复记录", "Resume history")
                     } else {
-                        "暂停记录"
+                        phrase("暂停记录", "Pause history")
                     },
                 )
-                .pill()
                 .variant(ButtonVariant::Secondary)
                 .on_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.toggle_history(cx);
                 }))
-                .into_element(p, metrics),
+                .into_animated_element(p, metrics, reduced),
             )
             .when(count > 0, |bar| {
                 bar.child(
                     Button::new(
                         "history:clear".into(),
                         if confirm {
-                            "确认全清"
+                            phrase("确认全清", "Confirm clear")
                         } else {
-                            "清空全部"
+                            phrase("清空全部", "Clear all")
                         },
                     )
-                    .pill()
                     .variant(ButtonVariant::Ghost)
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
@@ -285,7 +297,7 @@ impl AppState {
                         }
                         cx.notify();
                     }))
-                    .into_element(p, metrics),
+                    .into_animated_element(p, metrics, reduced),
                 )
             });
         let list = uniform_list(
@@ -300,10 +312,10 @@ impl AppState {
                             .map(|(_, v)| v)
                             .or(row.heard);
                         let status = match seconds {
-                            None => "旧记录".into(),
+                            None => phrase("旧记录", "Older play").into(),
                             Some(v) => format!(
                                 "{} · {}",
-                                if row.complete { "完整" } else { "试听" },
+                                if row.complete { phrase("完整", "Full") } else { phrase("试听", "Partial") },
                                 clock(v)
                             ),
                         };
@@ -312,7 +324,7 @@ impl AppState {
                             div()
                                 .id(ElementId::Name(format!("history:{id}").into()))
                                 .role(gpui::Role::Button)
-                                .aria_label(format!("重新播放 {}", row.title))
+                                .aria_label(crate::ui_format!("重新播放 {}", "Play {} again", row.title))
                                 .tab_index(0)
                                 .cursor_pointer()
                                 .h(px(49.))
@@ -322,7 +334,8 @@ impl AppState {
                                 .gap(px(12.))
                                 .px(px(10.))
                                 .rounded(px(RadiusScale::CONTROL))
-                                .hover(move |s| s.bg(rgb(p.card_hover)))
+                                .focus_visible(move |s| s.bg(rgb(p.focus_ring).opacity(0.15)))
+                                .feedback_radius(p.accent, false, reduced, RadiusScale::CONTROL)
                                 .on_click(cx.listener(move |s, _: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
                                     s.replay_history(id, cx);
@@ -363,15 +376,15 @@ impl AppState {
                                 .child(
                                     Button::new(
                                         ElementId::Name(format!("history:delete:{id}").into()),
-                                        "删除",
+                                        phrase("删除", "Delete"),
                                     )
-                                    .pill()
                                     .variant(ButtonVariant::Ghost)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.delete_history(id, cx);
                                     }))
-                                    .into_element(p, metrics),
+                                    .into_animated_element(p, metrics, reduced)
+                                    .block_mouse_except_scroll(),
                                 )
                                 .into_any_element(),
                         )
@@ -398,16 +411,7 @@ impl AppState {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(
-                                div()
-                                    .id("history:search:guard")
-                                    .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
-                                        if event.keystroke.key != "escape" {
-                                            cx.stop_propagation();
-                                        }
-                                    }))
-                                    .child(input),
-                            )
+                            .child(input)
                             .child(dates),
                     )
                     .child(
@@ -425,8 +429,7 @@ impl AppState {
                             )
                             .when(count > 0 && selected.is_some(), |bar| {
                                 bar.child(
-                                    Button::new("history:day-replay".into(), "替换队列并重播")
-                                        .pill()
+                                    Button::new("history:day-replay".into(), phrase("替换队列并重播", "Replace queue and replay"))
                                         .variant(ButtonVariant::Secondary)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
@@ -438,7 +441,7 @@ impl AppState {
                                                 cx,
                                             );
                                         }))
-                                        .into_element(p, metrics),
+                                        .into_animated_element(p, metrics, reduced).occlude(),
                                 )
                             }),
                     )
@@ -458,11 +461,11 @@ impl AppState {
                                         .into_element(),
                                 )
                                 .child(if paused {
-                                    "记录已暂停"
+                                    phrase("记录已暂停", "History paused")
                                 } else if selected.is_some() || searching {
-                                    "没有匹配的播放记录"
+                                    phrase("没有匹配的播放记录", "No matching plays")
                                 } else {
-                                    "播放过的曲目会出现在这里"
+                                    phrase("播放过的曲目会出现在这里", "Your listening history will appear here")
                                 }),
                         )
                     })

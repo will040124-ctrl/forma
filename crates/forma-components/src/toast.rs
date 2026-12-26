@@ -1,9 +1,10 @@
 //! Transient status messages. The host owns the state and ticks it; the library
 //! owns the hold timer, the spring and the visual.
 
+use forma_material::GlassTier;
 use forma_motion::{MotionPreset, MotionValue};
 use forma_theme::{ControlMetrics, ControlPalette};
-use gpui::{Div, ElementId, FontWeight, Role, Stateful, div, prelude::*, px, rgb, rgba};
+use gpui::{Div, ElementId, FontWeight, Role, Stateful, canvas, div, prelude::*, px, rgb, rgba};
 
 use crate::support::cap_shadow;
 
@@ -28,7 +29,7 @@ impl ToastState {
             message: String::new(),
             hold: 2.6,
             remaining: None,
-            progress: MotionValue::new(0.0, MotionPreset::Natural),
+            progress: MotionValue::new(0.0, MotionPreset::Natural).with_bounded_spring(),
         }
     }
 
@@ -87,8 +88,8 @@ impl ToastState {
     }
 }
 
-/// A single status line. Not a material surface: status text stays on an opaque
-/// card so small type keeps its contrast.
+/// A single status line. The accent tints the existing face, leaving the
+/// full message in the theme's highest contrast ink.
 pub struct Toast {
     id: ElementId,
     message: String,
@@ -131,61 +132,41 @@ impl Toast {
     }
 
     pub fn into_element(self, palette: ControlPalette, metrics: ControlMetrics) -> Stateful<Div> {
-        let dot_color = self.accent.unwrap_or(palette.accent);
-        let mut root = div()
+        let tint = self.accent.map(|color| ([color; 3], 0.9));
+        let radius = metrics.control_radius;
+        div()
             .id(self.id)
             .relative()
             .flex()
-            .flex_row()
             .items_center()
-            .gap(px(8.0))
+            .px(px(if self.glass { 14. } else { 12. }))
+            .py(px(8.))
+            .rounded(px(radius))
             .opacity(self.progress)
             .role(Role::Status)
-            .aria_label(self.message.clone());
-
-        if self.glass {
-            let elev = palette.elevation();
-            root = root
-                .top(px(12.0 * (1.0 - self.progress)))
-                .px(px(14.0))
-                .py(px(8.0))
-                .rounded_full()
-                .bg(rgba(palette.glass().plate_tint))
-                .border_1()
-                .border_color(rgba(elev.cap_border))
-                .shadow(cap_shadow(palette))
-                .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(rgb(dot_color)))
-                .child(
-                    div()
-                        .text_size(px(metrics.body_size))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(palette.text))
-                        .child(self.message),
-                );
-        } else {
-            root = root
-                .px(px(12.0))
-                .py(px(8.0))
-                .rounded(px(metrics.control_radius))
-                .bg(rgb(palette.card))
-                .border_1()
-                .border_color(rgb(palette.border))
-                .when(self.accent.is_some(), |r| {
-                    r.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(rgb(dot_color)))
-                })
-                .child(
-                    div()
-                        .text_size(px(metrics.body_size))
-                        .text_color(rgb(palette.text))
-                        .child(self.message),
-                );
-        }
-
-        root = match self.width {
-            Some(width) => root.w(px(width)),
-            None => root,
-        };
-        root
+            .aria_label(self.message.clone())
+            .when_some(self.width, |root, width| root.w(px(width)))
+            .bg(if self.glass { rgba(palette.glass().plate_tint) } else { rgb(palette.card) })
+            .when(self.glass, |root| root.shadow(cap_shadow(palette)))
+            .child(canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    // Card uses the shared optical finish without the
+                    // large cast shadow of a full floating panel.
+                    forma_gpui::paint_tinted_glass_plate(
+                        window, bounds, radius, GlassTier::Card, palette, None, tint,
+                    );
+                },
+            ).absolute().inset_0())
+            .child(
+                div()
+                    .relative()
+                    .min_w_0()
+                    .text_size(px(metrics.body_size))
+                    .when(self.glass, |label| label.font_weight(FontWeight::MEDIUM))
+                    .text_color(rgb(palette.text))
+                    .child(self.message),
+            )
     }
 }
 

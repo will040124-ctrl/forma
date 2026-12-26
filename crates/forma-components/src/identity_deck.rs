@@ -31,6 +31,7 @@ pub struct IdentityDeck {
     morph: MorphLayout,
     selected: Option<ObjectId>,
     clock: MotionClock,
+    reduced: bool,
     focus: FocusHandle,
     palette: ControlPalette,
     width: f32,
@@ -53,6 +54,7 @@ impl IdentityDeck {
             morph: MorphLayout::new(),
             selected,
             clock: MotionClock::new(),
+            reduced: false,
             focus: cx.focus_handle(),
             palette,
             width: 760.0,
@@ -76,8 +78,35 @@ impl IdentityDeck {
         self
     }
 
+    /// Fit the existing selection into a new host width without rebuilding its focus.
+    pub fn set_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if !width.is_finite() || self.width == width.max(160.) { return; }
+        self.width = width.max(160.);
+        for (id, rect, exponent) in self.targets(self.selected) {
+            self.morph.retarget(id, rect, exponent, 1.);
+        }
+        self.morph.finish();
+        cx.notify();
+    }
+
     pub fn selected(&self) -> Option<ObjectId> {
         self.selected
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced = reduced;
+        if reduced {
+            self.morph.finish();
+        }
+        self
+    }
+
+    pub fn set_reduced_motion(&mut self, reduced: bool, cx: &mut Context<Self>) {
+        if self.reduced != reduced {
+            self.reduced = reduced;
+            self.clock.retargeted(&mut self.morph, reduced || cx.reduce_motion());
+            cx.notify();
+        }
     }
 
     pub fn set_palette(&mut self, palette: ControlPalette, cx: &mut Context<Self>) {
@@ -123,11 +152,13 @@ impl IdentityDeck {
             })
             .sum::<f32>()
             + gap * (n.saturating_sub(1)) as f32;
-        let mut x = ((self.width - total) * 0.5).max(0.0);
+        let scale = (self.width / total.max(1.)).min(1.);
+        let gap = gap * scale;
+        let mut x = ((self.width - total * scale) * 0.5).max(0.0);
         let mut targets = Vec::with_capacity(n);
         for index in order {
             let is_selected = Some(index) == selected_index;
-            let width = if is_selected { selected_width } else { side_width };
+            let width = (if is_selected { selected_width } else { side_width }) * scale;
             let height = if is_selected { selected_height } else { side_height };
             let y = (self.height - height) * 0.5;
             targets.push((
@@ -148,6 +179,7 @@ impl IdentityDeck {
         for (id, rect, exponent) in self.targets(self.selected) {
             self.morph.retarget(id, rect, exponent, 1.0);
         }
+        self.clock.retargeted(&mut self.morph, self.reduced || cx.reduce_motion());
         if let Some(handler) = self.on_select.as_ref() {
             handler(cx, id);
         }
@@ -167,8 +199,8 @@ impl IdentityDeck {
 
 impl Render for IdentityDeck {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.clock
-            .tick(&mut self.morph, window, |morph, dt| morph.step(dt));
+        let reduced = self.reduced || cx.reduce_motion();
+        self.clock.tick_morph(&mut self.morph, window, reduced);
 
         let mut stage = MorphStage::<Self>::new(
             self.id.clone(),
@@ -177,6 +209,7 @@ impl Render for IdentityDeck {
             &self.focus,
         )
         .size(self.width, self.height)
+        .reduced_motion(reduced)
         .on_select(|this, id, _, cx| this.select(id, cx));
         for item in &self.items {
             stage = stage.label(item.id, item.label.clone());
@@ -220,5 +253,17 @@ mod tests {
         assert!(third > 200.0, "selected item should expand, got {third}");
         assert!(first < 200.0, "sibling should yield, got {first}");
         assert_eq!(deck.update(cx, |deck, _| deck.selected()), Some(3));
+        deck.update(cx, |deck, cx| {
+            cx.set_reduce_motion(true);
+            deck.select(1, cx);
+            assert_eq!(deck.element_rect(1).unwrap().w, 280.);
+            assert!(!deck.advance(1. / 60.));
+            cx.set_reduce_motion(false);
+            deck.select(3, cx);
+            assert!(deck.advance(1. / 60.));
+            deck.set_reduced_motion(true, cx);
+            assert_eq!(deck.element_rect(3).unwrap().w, 280.);
+            assert!(!deck.advance(1. / 60.));
+        });
     }
 }

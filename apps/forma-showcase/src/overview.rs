@@ -4,13 +4,13 @@ use forma_ui::{
     Button, ButtonVariant, ControlMetrics, ControlPalette, MorphRect, SemanticLevel, SpatialCanvas,
     SpatialItem, SpatialStage,
 };
-use gpui::{AnyElement, Context, ElementId, Entity, Window, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, ElementId, Entity, Window, div, prelude::*, px};
 
 use crate::{Showcase, ui};
 
-const STAGE_W: f32 = 1000.0;
+const STAGE_W: f32 = 880.0;
 const STAGE_H: f32 = 420.0;
-const TILE_W: f32 = 200.0;
+const TILE_W: f32 = 190.0;
 const TILE_H: f32 = 150.0;
 const GAP_X: f32 = 24.0;
 const GAP_Y: f32 = 24.0;
@@ -20,13 +20,13 @@ const COLS: usize = 4;
 /// ids must not be reused as page numbers once the nav grows.
 const ENTRIES: [(u64, &str, &str, usize); 8] = [
     (1, "基础控件", "按钮 · 开关 · 滑块", 1),
-    (2, "矢量图标", "预置 · 多边形 · SVG", 2),
+    (2, "矢量图标", "线条 · 轮廓 · 填充", 2),
     (3, "状态反馈", "进度 · 占位 · 空态", 3),
     (4, "数据视图", "列表 · 表格 · 树", 4),
-    (5, "浮层焦点", "弹层 · 退场 · 归还", 5),
-    (6, "空间编排", "共享元素 · 弹性", 6),
-    (7, "以太材质", "折射 · 扩散 · 吸光", 7),
-    (8, "弹簧运动", "预设 · 重定向", 8),
+    (5, "浮层菜单", "对话框 · 菜单 · 浮窗", 5),
+    (6, "空间编排", "卡片 · 弹性栏 · 滚动", 6),
+    (7, "材质实验室", "折射 · 扩散 · 吸光", 7),
+    (8, "弹簧动效", "速度 · 弹性 · 回弹", 8),
 ];
 
 pub struct OverviewState {
@@ -93,21 +93,27 @@ impl OverviewState {
             .on_select(move |cx, id| {
                 let _ = select_weak.update(cx, |app, cx| {
                     app.overview.selected = Some(id);
-                    if let Some((_, label, _, _)) = ENTRIES.iter().find(|(entry, _, _, _)| *entry == id) {
-                        app.say(format!("已聚焦 {label} · 再次点击或按 Enter 进入"));
+                    if let Some((_, label, _, _)) =
+                        ENTRIES.iter().find(|(entry, _, _, _)| *entry == id)
+                    {
+                        app.say(format!("已选中“{label}”，再次点按或按回车键进入。"));
                     }
                     cx.notify();
                 });
             })
             .on_activate(move |cx, id| {
-                let target = ENTRIES
-                    .iter()
-                    .find(|(entry, _, _, _)| *entry == id)
-                    .map(|(_, _, _, page)| *page);
-                let _ = weak.update(cx, |app, cx| {
-                    if let Some(page) = target {
-                        app.goto(page, cx);
-                    }
+                let Some(&(_, _, _, page)) = ENTRIES.iter().find(|entry| entry.0 == id) else {
+                    return;
+                };
+                // SpatialStage's callback holds the window for dispatch.
+                // Re-enter this view's own window once dispatch has returned.
+                let host = weak.clone();
+                cx.defer(move |cx| {
+                    let _ = host.update_in(cx, |app, window, cx| {
+                        if app.page == 0 {
+                            app.enter_overview_page(page, window, cx);
+                        }
+                    });
                 });
             })
         });
@@ -118,6 +124,11 @@ impl OverviewState {
         }
     }
 
+    pub fn set_reduced(&mut self, reduced: bool, cx: &mut Context<Showcase>) {
+        self.stage
+            .update(cx, |stage, cx| stage.set_reduced_motion(reduced, cx));
+    }
+
     pub fn set_palette(&mut self, palette: ControlPalette, cx: &mut Context<Showcase>) {
         self.stage
             .update(cx, |stage, cx| stage.set_palette(palette, cx));
@@ -125,50 +136,57 @@ impl OverviewState {
 }
 
 impl Showcase {
-    pub fn render_overview(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn enter_overview_page(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bench.enabled {
+            self.open_bench(page, window, cx);
+        } else {
+            self.goto(page, cx);
+        }
+    }
+
+    pub fn render_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette();
         let metrics = ControlMetrics::DEFAULT;
+        let stage_width = (self.bench_width(window) - 32.).clamp(250., STAGE_W);
+        let stage_height = STAGE_H * (stage_width / STAGE_W);
+        self.overview.stage.update(cx, |stage, cx| stage.set_viewport(stage_width, stage_height, cx));
         let selected = self.overview.selected;
         let level = self.stage_level(cx);
         let zoom = self.stage_zoom(cx);
 
-        let entry_label = selected
+        let entry = selected
             .and_then(|id| ENTRIES.iter().find(|(entry, _, _, _)| *entry == id))
-            .map(|(_, label, _, _)| *label);
+            .map(|(_, label, note, _)| (*label, *note));
 
         let stage_card = div()
-            .w(px(STAGE_W + 32.0))
+            .w(px(stage_width + 32.0))
             .p(px(16.0))
-            .rounded(px(metrics.card_radius))
-            .bg(rgb(palette.surface))
+            .relative()
+            .child(forma_ui::control_panel(palette, metrics.card_radius))
             .child(self.overview.stage.clone());
 
         let next_step = ui::row(12.0)
             .child(
                 Button::new(ElementId::Name("showcase:overview:enter".into()), "进入")
                     .variant(ButtonVariant::Primary)
-                    .disabled(entry_label.is_none())
+                    .disabled(entry.is_none())
                     .focus(&self.bank.get("overview.enter", cx))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(id) = this.overview.selected
                             && let Some((_, _, _, page)) =
                                 ENTRIES.iter().find(|(entry, _, _, _)| *entry == id)
                         {
-                            this.goto(*page, cx);
+                            this.enter_overview_page(*page, window, cx);
                         }
                     }))
-                    .into_element(palette, metrics),
+                    .into_animated_element(palette, metrics, self.reduced),
             )
             .child(ui::meta(
                 palette,
                 metrics,
-                match entry_label {
-                    Some(label) => format!("下一步：进入 {label}"),
-                    None => "先点击一个对象聚焦，再进入".to_string(),
+                match entry {
+                    Some((label, note)) => format!("{label}  ·  {note}"),
+                    None => "选择卡片后再次点按，或按回车键进入。".to_string(),
                 },
             ));
 
@@ -179,9 +197,9 @@ impl Showcase {
                 palette,
                 metrics,
                 format!(
-                    "相机 zoom {zoom:.2} · 语义层级 {}（阈值 0.7 / 1.2 / 2.0，滞回带 0.06）· 选中 {}",
+                    "缩放 {:.0}%  ·  {}视图  ·  滚轮缩放，拖动平移",
+                    zoom * 100.,
                     level_name(level),
-                    entry_label.unwrap_or("无"),
                 ),
             ))
             .into_any_element()

@@ -76,6 +76,29 @@ pub struct NebbiaWipe<'a> {
     pub spotlight: [f32; 4],
 }
 
+impl NebbiaWipe<'_> {
+    /// Shared raster size for the CPU pen, streamed texture and glass shaders.
+    pub fn dimensions([width, height]: [u32; 2]) -> [u32; 2] {
+        // Small windows need native strokes. Keep large uploads at or below
+        // one MiB, preserving the aspect ratio including in portrait mode.
+        let long = u64::from(width.max(height).max(1024));
+        let fit = |edge| ((u64::from(edge) * 1024 + long / 2) / long).max(1) as u32;
+        [fit(width), fit(height)]
+    }
+}
+
+#[test]
+fn writing_mask_retains_small_hanzi_and_caps_uploads(){
+    for size in [[640,420],[800,528],[1024,576]]{
+        assert_eq!(NebbiaWipe::dimensions(size),size);
+    }
+    for [w,h] in [[1280,720],[1440,900],[1440,1440],[1440,400],[500,1440]]{
+        let [a,b]=NebbiaWipe::dimensions([w,h]);
+        assert!(a.max(b)<=1024 && a*b<=1024*1024);
+        assert!((a*h).abs_diff(b*w)<=w.max(h));
+    }
+}
+
 fn random(index: u32, channel: u32) -> f32 {
     let mut hash = index.wrapping_mul(0x9e37_79b9) ^ channel.wrapping_mul(0x85eb_ca6b);
     hash ^= hash >> 16;

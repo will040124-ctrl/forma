@@ -31,13 +31,24 @@ pub(super) struct Editor {
     pub(super) input: gpui::Entity<TextInput>,
 }
 
+// Both map editors use a bool to finish (save or cancel). Enter on a child
+// button belongs to its own key-up click, never to the editor's default action.
+pub(super) fn editor_decision(key: &str, field_focused: bool, composing: bool) -> Option<bool> {
+    match key {
+        _ if composing => None,
+        "enter" if field_focused => Some(true),
+        "escape" => Some(false),
+        _ => None,
+    }
+}
+
 fn normalize(text: &str) -> Result<String, &'static str> {
     let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if title.is_empty() || title.chars().any(char::is_control) {
-        return Err("请输入片区名，或选择恢复默认");
+        return Err(t("请输入片区名，或选择恢复默认", "Enter a region name or restore the default"));
     }
     if title.len() > 256 || folia_lyrics::graphemes(&title).len() > 16 {
-        return Err("片区名最多 16 个字");
+        return Err(t("片区名最多 16 个字", "Region names can have up to 16 characters"));
     }
     Ok(title)
 }
@@ -111,16 +122,16 @@ impl Names {
     pub(super) fn title<'a>(&'a self, r: &'a Region) -> &'a str {
         self.active
             .get(&r.name)
-            .map_or(&r.name, |&i| &self.labels[i].title)
+            .map_or(r.default_name(), |&i| &self.labels[i].title)
     }
 
     fn save(&mut self, world: &World, k: usize, value: Option<&str>) -> Result<(), &'static str> {
-        let r = world.regions.get(k).ok_or("地图已更新，请重新选择片区")?;
+        let r = world.regions.get(k).ok_or(t("地图已更新，请重新选择片区", "Map updated. Choose a region again."))?;
         if self.unreadable {
-            return Err("无法读取原有片区名，已保留原文件");
+            return Err(t("无法读取原有片区名，已保留原文件", "Couldn’t load region names. The original file is safe."));
         }
         if r.anchors.is_empty() {
-            return Err("请先完成片区声音分析");
+            return Err(t("请先完成片区声音分析", "Finish analyzing this region first"));
         }
         let mut next = self.labels.clone();
         if let Some(&id) = self.active.get(&r.name) {
@@ -131,11 +142,12 @@ impl Names {
             if world.regions.iter().enumerate().any(|(j, other)| {
                 j != k
                     && (self.title(other).eq_ignore_ascii_case(&title)
-                        || other.name.eq_ignore_ascii_case(&title))
+                        || other.name.eq_ignore_ascii_case(&title)
+                        || other.default_en.is_some_and(|en| en.eq_ignore_ascii_case(&title)))
             }) {
-                return Err("这座地图已有同名片区");
+                return Err(t("这座地图已有同名片区", "This map already has a region with that name"));
             }
-            if title != r.name {
+            if title != r.name && title != r.default_name() {
                 next.push(Label {
                     title,
                     anchors: r.anchors.clone(),
@@ -152,9 +164,9 @@ impl Names {
                 temp.persist(path).map_err(|e| e.error)?;
                 Ok(())
             };
-            write().map_err(|_| "片区名保存失败，请检查目录权限")?;
+            write().map_err(|_| t("片区名保存失败，请检查目录权限", "Couldn’t save the name. Check folder permissions."))?;
         } else if !cfg!(test) {
-            return Err("找不到配置目录，片区名未保存");
+            return Err(t("找不到配置目录，片区名未保存", "Profile folder unavailable. Name not saved."));
         }
         self.labels = next;
         self.bind(world);
@@ -176,8 +188,8 @@ impl AppState {
         let palette = self.palette();
         let owner = cx.entity().downgrade();
         let input = cx.new(|cx| {
-            let mut field = TextInput::new("atlas:place".into(), r.name.clone(), palette, cx);
-            if initial != r.name {
+            let mut field = TextInput::new("atlas:place".into(), r.default_name().to_owned(), palette, cx);
+            if initial != r.default_name() {
                 field.set_value(initial, cx);
             }
             field.set_on_change(move |_, _, cx| {
@@ -221,8 +233,8 @@ impl AppState {
         cx.notify();
     }
 
-    pub(in crate::hub) fn naming_district(&self) -> bool {
-        self.atlas.open && self.atlas.naming.is_some()
+    pub(crate) fn naming_district(&self) -> bool {
+        self.atlas.open && (self.atlas.naming.is_some() || self.atlas.tagging.is_some())
     }
 
     pub(super) fn naming_bar(&self, width: f32, h: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -232,16 +244,19 @@ impl AppState {
         let regions = &self.atlas.sheet.as_ref().unwrap().world.regions;
         let r = &regions[k];
         let n = regions.len();
-        let narrow = width < 730.;
+        let narrow = width < if crate::i18n::wide() { 790. } else { 730. };
         let p = self.palette();
         let input = edit.input.clone();
-        let default = r.name.clone();
+        let default = r.default_name();
         let field_width = (width - if narrow { 330. } else { 475. }).clamp(120., 340.);
         input.update(cx, |field, cx| {
             field.set_palette(p, cx);
+            field.set_surface(self.surfaces.get(SurfaceTarget::Library), self.reduced, cx);
             field.set_width(field_width, cx);
         });
         div()
+            .id("atlas:name-editor")
+            .track_focus(&self.focus.get("atlas.editor", cx))
             .w_full()
             .h(px(h))
             .flex_none()
@@ -293,44 +308,43 @@ impl AppState {
                     .child(if narrow {
                         String::new()
                     } else {
-                        format!("默认 · {default}    最多 16 字")
+                        crate::ui_format!("默认 · {default}    最多 16 字", "Default · {default}    16 characters max")
                     }),
             )
             .child(self.atlas_button(
                 "atlas:default-name",
-                if narrow { "默认" } else { "恢复默认" },
+                if narrow { t("默认", "Default") } else { t("恢复默认", "Reset") },
                 Tinted,
                 |s, w, cx| s.finish_naming(true, true, w, cx),
                 cx,
             ))
             .child(self.atlas_button(
                 "atlas:cancel-name",
-                "取消",
+                t("取消", "Cancel"),
                 Ghost,
                 |s, w, cx| s.finish_naming(false, false, w, cx),
                 cx,
             ))
             .child(self.atlas_button(
                 "atlas:save-name",
-                "保存",
+                t("保存", "Save"),
                 Primary,
                 |s, w, cx| s.finish_naming(true, false, w, cx),
                 cx,
             ))
             .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
-                let key = e.keystroke.key.as_str();
-                if !matches!(key, "escape" | "enter") {
+                let Some(edit) = &s.atlas.naming else { return };
+                let field = edit.input.read(cx);
+                let Some(save) = editor_decision(
+                    &e.keystroke.key,
+                    field.focus_handle().is_focused(w),
+                    field.is_composing(),
+                ) else {
                     return;
-                }
+                };
                 cx.stop_propagation();
-                if !e.is_held
-                    && !s
-                        .atlas
-                        .naming
-                        .as_ref()
-                        .is_some_and(|x| x.input.read(cx).is_composing())
-                {
-                    s.finish_naming(key == "enter", false, w, cx);
+                if !e.is_held {
+                    s.finish_naming(save, false, w, cx);
                 }
             }))
             .into_any_element()
@@ -341,6 +355,19 @@ impl AppState {
 mod tests {
     use super::*;
 
+    #[test]
+    fn map_editor_leaves_buttons_and_ime_in_charge_of_enter() {
+        assert_eq!(editor_decision("enter", true, false), Some(true));
+        assert_eq!(editor_decision("enter", false, false), None);
+        assert_eq!(editor_decision("space", false, false), None);
+        for focused in [false, true] {
+            assert_eq!(editor_decision("escape", focused, false), Some(false));
+            for key in ["enter", "escape"] {
+                assert_eq!(editor_decision(key, focused, true), None);
+            }
+        }
+    }
+
     fn world(ids: &[&[u64]]) -> World {
         World {
             regions: ids
@@ -348,6 +375,8 @@ mod tests {
                 .enumerate()
                 .map(|(i, group)| Region {
                     name: format!("远岛{i}"),
+                    default_en: None,
+                    source_count: None,
                     color: i,
                     center: [0., 0.],
                     axes: [0., 0.],

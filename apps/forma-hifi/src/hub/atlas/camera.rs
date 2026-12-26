@@ -240,8 +240,10 @@ impl AppState {
     ) {
         cx.stop_propagation();
         if !self.atlas.open
+            || self.atlas.crossing()
             || self.atlas.drag.is_some()
             || self.atlas.naming.is_some()
+            || self.atlas.tagging.is_some()
             || self.editor.visible()
             || self.immersive.sheet_open
             || self.search_open
@@ -279,52 +281,29 @@ impl AppState {
         cx.notify();
     }
 
-    pub(super) fn atlas_nav(&self, forward: bool, cx: &Context<Self>) -> AnyElement {
-        let p = self.palette();
-        let enabled = self.atlas.can_travel(forward);
-        let id = if forward {
-            "atlas:next-view"
+    pub(super) fn atlas_nav(&self, forward: bool, cx: &mut Context<Self>) -> AnyElement {
+        let tool = if forward {
+            MapTool::Forward
         } else {
-            "atlas:last-view"
+            MapTool::Back
         };
-        div()
-            .id(id)
-            .role(gpui::Role::Button)
-            .aria_label(if forward {
-                "前进到下一个视野 Alt+Right"
-            } else {
-                "回到上一个视野 Alt+Left"
-            })
-            .size(px(26.))
-            .flex_none()
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .opacity(if enabled { 1. } else { 0.29 })
-            .when(enabled, |d| {
-                d.tab_index(0)
-                    .cursor_pointer()
-                    .hover(move |b| b.bg(rgba(p.elevation().well_hover)))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        cx.stop_propagation();
-                        s.atlas.travel(forward);
-                        cx.notify();
-                    }))
-            })
-            .child(
-                Icon::builtin(
-                    if forward {
-                        IconKind::ChevronRight
-                    } else {
-                        IconKind::ChevronLeft
-                    },
-                    14.,
-                    p.text,
-                )
-                .into_element(),
-            )
-            .into_any_element()
+        self.atlas_tool(
+            tool,
+            self.atlas.can_travel(forward),
+            move |a| a.travel(forward),
+            cx,
+        )
+    }
+
+    pub(super) fn atlas_zoom(&self, increase: bool, cx: &mut Context<Self>) -> AnyElement {
+        let view = self.atlas.flight.map_or(self.atlas.view, |f| f.to);
+        let (tool, by) = if increase {
+            (MapTool::ZoomIn, 1.5)
+        } else {
+            (MapTool::ZoomOut, 1. / 1.5)
+        };
+        let enabled = View::new(view.center, view.zoom * by).zoom != view.zoom;
+        self.atlas_tool(tool, enabled, move |a| a.zoom(by), cx)
     }
 }
 #[cfg(test)]

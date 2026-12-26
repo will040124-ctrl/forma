@@ -411,7 +411,7 @@ impl AppState {
     pub(crate) fn begin_artwork_frame(&mut self, window: &mut Window) {
         let cache = self.local_artwork.get_mut();
         cache.evict(|image| { let _ = window.drop_image(image); });
-        if let Some(index) = self.selected {
+        if let Some(index) = self.selected.or_else(|| self.playing_download_index()) {
             self.song_palette = match self.local_cover_status(index, true) {
                 CoverStatus::Ready(artwork) => artwork.palette,
                 _ => NEUTRAL_ART_LIGHT,

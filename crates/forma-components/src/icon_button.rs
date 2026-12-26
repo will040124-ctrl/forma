@@ -69,6 +69,15 @@ impl IconButton {
         }
     }
 
+    pub fn into_animated_element(
+        self,
+        palette: ControlPalette,
+        metrics: ControlMetrics,
+        reduced: bool,
+    ) -> Stateful<Div> {
+        self.inner.into_animated_element(palette, metrics, reduced)
+    }
+
     pub fn into_element(self, palette: ControlPalette, metrics: ControlMetrics) -> Stateful<Div> {
         self.inner.into_element(palette, metrics)
     }

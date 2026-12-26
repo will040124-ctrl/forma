@@ -94,14 +94,16 @@ impl AppState {
             .any(|s| Some(s.provider.as_str()) == provider && s.id == id)
     }
     pub(crate) fn toggle_saved_song(&mut self, song: OnlineSong, cx: &mut Context<Self>) {
-        match self.collection.toggle(song) {
+        match self.collection.toggle(song.clone()) {
             Ok(liked) => {
+                self.date_favorite(&QueueTrack::Online(song), liked);
+                self.studio.favorites_changed();
                 self.like_pop_gen = self.like_pop_gen.wrapping_add(1);
                 self.show_toast(
                     if liked {
-                        "已加入本机收藏"
+                        crate::i18n::text("已加入本机收藏", "Saved to Liked Songs")
                     } else {
-                        "已从本机收藏移除"
+                        crate::i18n::text("已从本机收藏移除", "Removed from Liked Songs")
                     },
                     if liked {
                         0xe35e63
@@ -112,26 +114,11 @@ impl AppState {
                 );
             }
             Err(_) => self.show_toast(
-                "收藏文件不可读或无法写入，已保留原文件",
+                crate::i18n::text("收藏文件不可读或无法写入，已保留原文件", "Couldn’t read or write favorites. The original file was kept."),
                 self.palette().error,
                 cx,
             ),
         }
-    }
-    pub(crate) fn mixed_collection(&self) -> Vec<QueueTrack> {
-        let mut saved = Vec::new();
-        let mut local = self
-            .resolved_favorite_indices()
-            .into_iter()
-            .filter_map(|i| self.tracks.get(i))
-            .map(|song| QueueTrack::Local(song.path.clone(), song.cue_start));
-        let mut online = self.saved_online().iter().cloned().map(QueueTrack::Online);
-        while let Some(item) = online.next() {
-            saved.push(item);
-            saved.extend(local.next());
-        }
-        saved.extend(local);
-        saved
     }
     pub(crate) fn toggle_like_current(&mut self, cx: &mut Context<Self>) {
         if self.now_online.is_some() {

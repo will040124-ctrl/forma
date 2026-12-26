@@ -1,6 +1,5 @@
 //! Motion follows the player's own clock and rests when all surfaces settle.
 use super::*;
-use forma_ui::MotionPreset;
 
 pub(super) struct Motion {
     pub page: MotionValue,
@@ -12,7 +11,7 @@ pub(super) struct Motion {
 }
 
 fn spring() -> MotionValue {
-    MotionValue::new(0., MotionPreset::Precision).with_bounded_spring()
+    crate::hub::navigation::transition(0.)
 }
 impl Default for Motion {
     fn default() -> Self {
@@ -66,12 +65,28 @@ impl Atlas {
         } else {
             None
         };
+        let mut active = self.layers.tick(
+            self.cloud.is_some(),
+            self.sheet.is_some(),
+            dt,
+            reduced || !self.open,
+        );
+        if self.layers.blend_complete() || reduced || !self.open {
+            self.finish_blend();
+        }
+        if !self.changing_layer()
+            && let Some(old) = self.layers.other.as_mut()
+        {
+            old.finish_blend();
+            self.retired.append(&mut old.retired);
+        }
         let m = &mut self.motion;
-        let mut active = tick(&mut m.page, self.open, dt * 1.26, reduced);
+        active |= tick(&mut m.page, self.open, dt * 1.26, reduced);
         active |= tick(&mut m.drawer, self.catalog && self.open, dt * 1.20, reduced);
         active |= tick(
             &mut m.ink,
-            self.open && self.sheet.is_some(),
+            self.open
+                && (self.sheet.is_some() || self.layers.waiting || self.layers.outgoing.is_some()),
             dt * 1.07,
             reduced,
         );
@@ -108,13 +123,19 @@ mod tests {
             assert!(a.tick(1. / 60., false));
         }
         let halfway = a.motion.drawer.value();
+        let speed = a.motion.drawer.velocity();
         assert!(halfway > 0. && halfway < 1.);
         a.catalog = false;
         a.hover = Some(7);
         a.over = None;
         a.tick(1. / 60., false);
-        assert!(a.motion.drawer.value() < halfway);
+        assert!(a.motion.drawer.velocity() < speed);
         assert!(a.motion.lift(3) > 0. && a.motion.lift(7) > 0.);
+        for _ in 0..4 {
+            a.tick(1. / 60., false);
+        }
+        assert!(a.motion.drawer.velocity() < 0.);
+        assert!(a.motion.drawer.value() < halfway);
         for _ in 0..80 {
             a.tick(1. / 60., false);
         }

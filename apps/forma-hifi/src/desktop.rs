@@ -41,6 +41,7 @@ fn file() -> Option<PathBuf> {
 struct Desktop {
     main: WindowHandle<AppState>,
     mini: Option<mini::Mode>,
+    settings_enabled: bool,
     settings: Option<WindowHandle<preferences::Panel>>,
     shell: Option<WinShell>,
     prefs: Preferences,
@@ -50,6 +51,19 @@ struct Desktop {
 impl Global for Desktop {}
 
 impl Desktop {
+    fn window_only(main: WindowHandle<AppState>) -> Self {
+        Self {
+            main,
+            mini: None,
+            settings_enabled: false,
+            settings: None,
+            shell: None,
+            prefs: Preferences::default(),
+            failures: Vec::new(),
+            warning: None,
+        }
+    }
+
     fn apply_keys(&mut self) {
         self.failures.clear();
         let Some(shell) = &self.shell else { return };
@@ -59,7 +73,7 @@ impl Desktop {
             Vec::new()
         };
         if !shell.set_hotkeys(keys) {
-            self.warning = Some("快捷键服务不可用，请重启播放器".into());
+            self.warning = Some(crate::i18n::text("快捷键服务不可用，请重启播放器", "Shortcuts unavailable. Restart Forma.").into());
         }
     }
 
@@ -74,11 +88,16 @@ impl Desktop {
             Ok(())
         };
         if write().is_err() {
-            self.warning = Some("桌面设置写入失败，本次更改仅在当前会话生效".into());
+            self.warning = Some(crate::i18n::text("桌面设置写入失败，本次更改仅在当前会话生效", "Can’t save desktop settings. Changes apply to this session only.").into());
         } else if self.shell.is_some() {
             self.warning = None;
         }
     }
+}
+
+// Auditions can shrink their own window without registering any desktop services.
+pub(crate) fn attach_preview(main: WindowHandle<AppState>, cx: &mut App) {
+    cx.set_global(Desktop::window_only(main));
 }
 
 pub(crate) fn attach(main: WindowHandle<AppState>, shell: Result<WinShell, String>, cx: &mut App) {
@@ -87,13 +106,11 @@ pub(crate) fn attach(main: WindowHandle<AppState>, shell: Result<WinShell, Strin
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
     let mut desk = Desktop {
-        main,
-        mini: None,
-        settings: None,
+        settings_enabled: true,
         prefs,
         warning: shell.as_ref().err().cloned(),
         shell: shell.ok(),
-        failures: Vec::new(),
+        ..Desktop::window_only(main)
     };
     let mut events = desk.shell.as_mut().and_then(WinShell::take_events);
     if let Some(service) = &desk.shell {
@@ -141,12 +158,12 @@ pub(crate) fn attach(main: WindowHandle<AppState>, shell: Result<WinShell, Strin
                                 win_shell::show_main(window);
                             }
                             cx.global_mut::<Desktop>().warning = (!available)
-                                .then(|| "系统托盘不可用，关闭窗口将退出播放器".to_string());
+                                .then(|| crate::i18n::text("系统托盘不可用，关闭窗口将退出播放器", "Tray unavailable. Closing the window will quit Forma.").to_string());
                         }
                         ShellEvent::HotkeyResults(errors) => {
                             if !errors.is_empty() {
                                 state.show_toast(
-                                    "部分全局快捷键不可用，请在桌面设置中检查",
+                                    crate::i18n::text("部分全局快捷键不可用，请在桌面设置中检查", "Some global shortcuts are unavailable. Check Desktop settings."),
                                     state.palette().error,
                                     cx,
                                 );
@@ -199,7 +216,10 @@ fn run(action: ShellAction, state: &mut AppState, window: &mut Window, cx: &mut 
     }
 }
 
-pub(crate) fn available(cx: &App) -> bool {
+pub(crate) fn settings_available(cx: &App) -> bool {
+    cx.try_global::<Desktop>().is_some_and(|d| d.settings_enabled)
+}
+pub(crate) fn mini_available(cx: &App) -> bool {
     cx.try_global::<Desktop>().is_some()
 }
 pub(crate) fn mini_open(cx: &App) -> bool {

@@ -4,10 +4,11 @@
 
 use std::{marker::PhantomData, rc::Rc};
 
+use crate::{feedback::Travel, list::{data_well, row_feedback}};
 use forma_theme::{ControlMetrics, ControlPalette};
 use gpui::{
-    AnimationExt, Context, Div, ElementId, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    Role, SpringAnimation, SpringConfig, Stateful, Window, div, prelude::*, px, rgb,
+    Context, Div, ElementId, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Role,
+    Stateful, Window, div, prelude::*, px, rgb, rgba,
 };
 
 /// Header row height.
@@ -39,6 +40,7 @@ pub struct Table<V> {
     selected: Option<usize>,
     focus: FocusHandle,
     row_height: f32,
+    reduced: bool,
     on_select: Option<Rc<dyn Fn(&mut V, usize, &mut Window, &mut Context<V>)>>,
     _view: PhantomData<fn(&mut V)>,
 }
@@ -58,6 +60,7 @@ impl<V: 'static> Table<V> {
             selected,
             focus: focus.clone(),
             row_height: DEFAULT_ROW_HEIGHT,
+            reduced: false,
             on_select: None,
             _view: PhantomData,
         }
@@ -65,6 +68,11 @@ impl<V: 'static> Table<V> {
 
     pub fn row_height(mut self, row_height: f32) -> Self {
         self.row_height = row_height.max(16.0);
+        self
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced = reduced;
         self
     }
 
@@ -84,7 +92,8 @@ impl<V: 'static> Table<V> {
     ) -> Stateful<Div> {
         let focus = self.focus.clone();
         let table_key = format!("{:?}", self.id);
-        let selected = self.selected;
+        let selected = self.selected.filter(|&i| i < self.rows.len());
+        let reduced = self.reduced || cx.reduce_motion();
         let select = self.on_select.clone();
         let columns = self.columns;
         let rows = self.rows;
@@ -95,16 +104,17 @@ impl<V: 'static> Table<V> {
             .id(self.id)
             .role(Role::Table)
             .aria_label("表格")
+            .relative()
             .flex()
             .flex_col()
             .rounded(px(metrics.card_radius))
-            .bg(rgb(palette.card))
             .border_1()
-            .border_color(rgb(palette.border))
+            .border_color(rgba(0))
             .overflow_hidden()
             .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
-            .track_focus(&focus)
+            .track_focus(&focus.clone().tab_stop(true))
             .tab_index(0)
+            .child(data_well(palette, metrics.card_radius, &focus))
             .on_mouse_down(MouseButton::Left, {
                 let focus = focus.clone();
                 cx.listener(
@@ -160,9 +170,8 @@ impl<V: 'static> Table<V> {
             .flex_row()
             .items_center()
             .h(px(HEADER_HEIGHT))
-            .bg(rgb(palette.surface))
             .border_b_1()
-            .border_color(rgb(palette.border))
+            .border_color(rgb(palette.text).opacity(0.09))
             .text_size(px(metrics.meta_size))
             .text_color(rgb(palette.text_muted));
         for column in &columns {
@@ -179,51 +188,34 @@ impl<V: 'static> Table<V> {
 
         for (index, row) in rows.iter().enumerate() {
             let is_selected = selected == Some(index);
-            let background = if index % 2 == 1 {
-                palette.surface
-            } else {
-                palette.card
-            };
             let row_label = row.first().cloned().unwrap_or_default();
             let mut row_element = div()
-                .id(ElementId::Name(format!("{table_key}:row:{index}").into()))
+                .id(ElementId::Name(format!("{table_key}:row:{index}:{row_label}").into()))
                 .relative()
                 .role(Role::Row)
                 .aria_label(row_label)
                 .aria_selected(is_selected)
+                .when(is_selected, |row| row.aria_active_descendant())
                 .flex()
                 .flex_row()
                 .items_center()
                 .h(px(row_height))
-                .bg(rgb(background))
+                .when(index % 2 == 1, |row| {
+                    row.bg(rgb(palette.text).opacity(if palette.is_dark() { 0.032 } else { 0.022 }))
+                })
+                .when(index + 1 == row_count, |row| row.rounded(px(metrics.control_radius)))
                 .text_size(px(metrics.body_size))
                 .text_color(rgb(if is_selected {
                     palette.text
                 } else {
                     palette.text_muted
-                }))
-                .cursor_pointer()
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(0.0))
-                        .left(px(0.0))
-                        .right(px(0.0))
-                        .bottom(px(0.0))
-                        .bg(rgb(palette.surface_hover))
-                        .with_spring(
-                            ElementId::Name(format!("{table_key}:row:{index}:sel").into()),
-                            SpringAnimation::new(SpringConfig::new(420.0, 34.0, 1.0))
-                                .to(if is_selected { 1.0 } else { 0.0 })
-                                .with_epsilon(0.02),
-                            |overlay, opacity| overlay.opacity(opacity),
-                        ),
-                );
-            if index + 1 < row_count {
-                row_element = row_element.border_b_1().border_color(rgb(palette.border));
-            }
+                }));
+            let ink = Travel::default();
+            row_element = row_feedback(
+                row_element, palette, metrics.control_radius, is_selected, select.is_some(), reduced, &ink,
+            );
             for (column, cell) in columns.iter().zip(row.iter()) {
-                row_element = row_element.child(
+                row_element = row_element.child(ink.wrap(
                     div()
                         .relative()
                         .w(px(column.width))
@@ -231,7 +223,7 @@ impl<V: 'static> Table<V> {
                         .px(px(CELL_PADDING))
                         .truncate()
                         .child(cell.clone()),
-                );
+                ));
             }
             row_element = row_element.on_mouse_down(MouseButton::Left, {
                 let focus = focus.clone();

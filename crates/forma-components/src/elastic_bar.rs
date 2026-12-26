@@ -3,11 +3,14 @@ use std::rc::Rc;
 use forma_layout::{ElasticItem, ElasticLayout, ObjectId};
 use forma_theme::{ControlMetrics, ControlPalette};
 use gpui::{
-    ClickEvent, Context, Div, ElementId, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    Role, Stateful, Window, div, prelude::*, px, rgb, rgba,
+    ClickEvent, Context, Div, ElementId, FocusHandle, KeyDownEvent, MouseButton, Role, Stateful,
+    Window, div, prelude::*, px, rgb, rgba,
 };
 
-use crate::material_state::MaterialState;
+use crate::{
+    ControlFeedback, ReliefKind, ReliefMotion, material_state::MaterialState,
+    morph_stage::press_observer, relief::Cap,
+};
 
 #[derive(Clone)]
 pub struct ElasticBarItem {
@@ -29,10 +32,7 @@ impl ElasticBarItem {
 }
 
 /// Layout solution for an elastic bar, including x positions.
-pub fn elastic_positions(
-    elastic: &ElasticLayout,
-    total: f32,
-) -> Vec<(f32, f32)> {
+pub fn elastic_positions(elastic: &ElasticLayout, total: f32) -> Vec<(f32, f32)> {
     let widths = elastic.solve(total);
     let mut x = 0.0;
     widths
@@ -59,6 +59,7 @@ pub struct ElasticBar<V> {
     gap: f32,
     width: f32,
     height: f32,
+    reduced_motion: bool,
     focus_handle: FocusHandle,
     morph: Option<forma_layout::MorphLayout>,
     material: Option<MaterialState>,
@@ -90,6 +91,7 @@ impl<V: 'static> ElasticBar<V> {
             focus_handle: focus_handle.clone(),
             morph: None,
             material: None,
+            reduced_motion: false,
             on_focus: None,
             on_activate: None,
             on_hover: None,
@@ -166,13 +168,24 @@ impl<V: 'static> ElasticBar<V> {
         self
     }
 
+    /// Snap shared geometry and tactile feedback to their rest positions.
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+
     pub fn into_element(
-        self,
+        mut self,
         palette: ControlPalette,
         metrics: ControlMetrics,
         cx: &mut Context<V>,
     ) -> Stateful<Div> {
-        let ids: Vec<ObjectId> = (0..self.items.len()).map(|i| i as ObjectId).collect();
+        let reduced = self.reduced_motion || cx.reduce_motion();
+        if reduced && let Some(morph) = &mut self.morph {
+            morph.finish();
+        }
+        let count = self.items.len();
+        let focus = self.focus.filter(|i| *i < count);
         let elastic = ElasticLayout {
             items: self
                 .items
@@ -180,24 +193,16 @@ impl<V: 'static> ElasticBar<V> {
                 .map(|item| ElasticItem::new(item.min, item.max, item.weight))
                 .collect(),
             gap: self.gap,
-            focus: self.focus,
+            focus,
             focus_boost: self.focus_boost,
             compact_at: 100.0,
             detail_at: 230.0,
         };
         let solved = elastic_positions(&elastic, self.width);
-        let on_focus = self.on_focus.clone();
-        let on_activate = self.on_activate.clone();
-        let on_hover = self.on_hover.clone();
-        let on_press = self.on_press.clone();
-        let focus_handle = self.focus_handle.clone();
-        let focus = self.focus;
-        let count = self.items.len();
-
         let mut root = div()
             .id(self.id.clone())
             .role(Role::Toolbar)
-            .aria_label("弹性栏")
+            .aria_label(crate::control_text("弹性栏", "Elastic toolbar"))
             .relative()
             .w(px(self.width))
             .h(px(self.height))
@@ -205,21 +210,23 @@ impl<V: 'static> ElasticBar<V> {
             .border_1()
             .border_color(rgba(0x00000000))
             .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
-            .tab_index(0)
-            .track_focus(&self.focus_handle)
+            .when(count > 0, |root| root.tab_index(0))
+            .track_focus(&self.focus_handle.clone().tab_stop(count > 0))
             .on_key_down(cx.listener({
-                let on_focus = on_focus.clone();
-                let on_activate = on_activate.clone();
+                let on_focus = self.on_focus.clone();
+                let on_activate = self.on_activate.clone();
                 move |view: &mut V,
                       event: &KeyDownEvent,
                       window: &mut Window,
                       cx: &mut Context<V>| {
-                    if count == 0 {
+                    if count == 0 || event.keystroke.modifiers.modified() {
                         return;
                     }
                     if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                         cx.stop_propagation();
-                        if let (Some(index), Some(handler)) = (focus, on_activate.as_ref()) {
+                        if !event.is_held
+                            && let (Some(index), Some(handler)) = (focus, on_activate.as_ref())
+                        {
                             handler(view, index, window, cx);
                         }
                         return;
@@ -245,7 +252,7 @@ impl<V: 'static> ElasticBar<V> {
             let (x, width) = self
                 .morph
                 .as_ref()
-                .and_then(|morph| morph.element(ids[index]))
+                .and_then(|morph| morph.element(index as ObjectId))
                 .map(|element| {
                     let rect = element.rect();
                     (rect.x, rect.w)
@@ -254,15 +261,21 @@ impl<V: 'static> ElasticBar<V> {
             let selected = focus == Some(index);
             let hovered = self.hover == Some(index);
             let pressed = self.pressed == Some(index);
-            let fill = if pressed {
-                palette.surface_pressed
-            } else if hovered || selected {
-                palette.surface_hover
+            if width < 1.0 {
+                continue;
+            }
+            let ink = if selected {
+                palette.text
             } else {
-                palette.card
+                palette.text_muted
             };
+            let motion = ReliefMotion::default();
+            let face = motion.clone();
+            let focus_handle = self.focus_handle.clone();
             let mut segment = div()
-                .id(ElementId::Name(format!("{:?}:segment:{index}", self.id).into()))
+                .id(ElementId::Name(
+                    format!("{:?}:segment:{index}", self.id).into(),
+                ))
                 .absolute()
                 .left(px(x))
                 .top(px(0.0))
@@ -271,108 +284,91 @@ impl<V: 'static> ElasticBar<V> {
                 .role(Role::Button)
                 .aria_label(item.label.clone())
                 .aria_selected(selected)
-                .overflow_hidden()
+                .when(selected, |el| el.aria_active_descendant())
                 .rounded(px(metrics.control_radius))
-                .bg(rgb(fill))
                 .flex()
-                .flex_col()
                 .justify_center()
-                .px(px(10.0))
+                .items_center()
                 .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener({
-                        let on_focus = on_focus.clone();
-                        let press_down = on_press.clone();
-                        let focus_handle = focus_handle.clone();
-                        move |view: &mut V,
-                              _: &MouseDownEvent,
-                              window: &mut Window,
-                              cx: &mut Context<V>| {
-                            focus_handle.focus(window, cx);
-                            if let Some(handler) = on_focus.as_ref() {
-                                handler(view, Some(index), window, cx);
-                            }
-                            if let Some(handler) = press_down.as_ref() {
-                                handler(view, Some(index), window, cx);
-                            }
-                        }
-                    }),
-                )
-                .on_hover(cx.listener({
-                    let on_hover = on_hover.clone();
-                    move |view: &mut V, hovered_now: &bool, window: &mut Window, cx: &mut Context<V>| {
-                        if let Some(handler) = on_hover.as_ref() {
-                            handler(
-                                view,
-                                if *hovered_now { Some(index) } else { None },
-                                window,
-                                cx,
-                            );
-                        }
-                    }
-                }))
+                .block_mouse_except_scroll()
+                .on_mouse_down(MouseButton::Left, move |_, w, cx| focus_handle.focus(w, cx))
                 .on_click(cx.listener({
-                    let activate = on_activate.clone();
+                    let focus = self.on_focus.clone();
+                    let activate = self.on_activate.clone();
                     move |view: &mut V, _: &ClickEvent, window: &mut Window, cx: &mut Context<V>| {
-                        if let Some(handler) = activate.as_ref() {
+                        // Retarget on commit. Moving the pressed segment on
+                        // mouse-down can put release over a different button.
+                        if let Some(handler) = &focus {
+                            handler(view, Some(index), window, cx);
+                        }
+                        if let Some(handler) = &activate {
                             handler(view, index, window, cx);
                         }
                     }
                 }))
-                .on_mouse_up(MouseButton::Left, {
-                    let on_press = on_press.clone();
-                    cx.listener(move |view: &mut V, _: &gpui::MouseUpEvent, window: &mut Window, cx: &mut Context<V>| {
-                        if let Some(handler) = on_press.as_ref() {
-                            handler(view, None, window, cx);
-                        }
-                    })
-                })
-                .on_mouse_up_out(MouseButton::Left, {
-                    let on_press = on_press.clone();
-                    cx.listener(move |view: &mut V, _: &gpui::MouseUpEvent, window: &mut Window, cx: &mut Context<V>| {
-                        if let Some(handler) = on_press.as_ref() {
-                            handler(view, None, window, cx);
-                        }
-                    })
-                });
-            if selected {
-                if let Some(material) = &self.material {
-                    segment = segment.child(material.layer(metrics.control_radius));
-                }
+                .relief_feedback(
+                    palette,
+                    selected,
+                    reduced,
+                    ReliefKind::Inscription,
+                    motion.clone(),
+                )
+                .child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |bounds, _, w, _| {
+                            let pose = face.pose();
+                            let mut cap = Cap::neutral(palette);
+                            cap.hover = if hovered { 1. } else { pose.hover };
+                            cap.pressure = if pressed { 1. } else { pose.depth };
+                            cap.paint(bounds, metrics.control_radius, w);
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                );
+            if let Some(press) = self.on_press.clone() {
+                segment = segment.child(press_observer(cx.listener(
+                    move |view, down: &bool, w, cx| {
+                        press(view, down.then_some(index), w, cx);
+                    },
+                )));
             }
-            segment = segment.child(
-                div()
-                    .relative()
-                    .text_size(px(metrics.body_size))
-                    .text_color(rgb(if selected {
-                        palette.text
-                    } else {
-                        palette.text_muted
-                    }))
-                    .truncate()
-                    .child(item.label.clone()),
-            );
-            if self.show_detail {
-                let detail_t = ((width - 140.0) / 80.0).clamp(0.0, 1.0);
-                let detail = detail_t * detail_t * (3.0 - 2.0 * detail_t);
-                // An invisible detail row must not consume layout space, or the
-                // label sits above the vertical centre.
-                if detail > 0.01 {
-                    segment = segment.child(
-                        div()
-                            .relative()
-                            .text_size(px(metrics.meta_size))
-                            .text_color(rgb(palette.text_muted))
-                            .opacity(detail)
-                            .child(format!(
-                                "{:.0}/{:.0} · w{:.1}",
-                                item.min, item.max, item.weight
-                            )),
-                    );
-                }
+            if let Some(hover) = self.on_hover.clone() {
+                segment = segment.on_hover(cx.listener(move |view, over: &bool, w, cx| {
+                    hover(view, over.then_some(index), w, cx);
+                }));
             }
-            root = root.child(segment);
+            if selected && let Some(material) = &self.material {
+                segment = segment.child(material.layer(metrics.control_radius));
+            }
+            let mut legend = div()
+                .relative()
+                .flex()
+                .flex_col()
+                .items_center()
+                .max_w(px((width - 16.).max(0.)))
+                .min_w_0()
+                .text_size(px(metrics.body_size))
+                .text_color(rgb(ink))
+                .child(motion.lettering(item.label.clone(), ink, palette));
+            if self.show_detail && self.height >= 44. && width > 140. {
+                // Move the legend continuously as the secondary line becomes
+                // visible. An invisible detail must reserve no vertical space.
+                let t = ((width - 140.) / 80.).clamp(0., 1.);
+                let reveal = t * t * (3. - 2. * t);
+                legend = legend.child(
+                    div()
+                        .h(px((metrics.meta_size + 5.) * reveal))
+                        .text_size(px(metrics.meta_size))
+                        .line_height(px(metrics.meta_size + 5.))
+                        .text_color(rgb(palette.text_muted))
+                        .opacity(reveal)
+                        .overflow_hidden()
+                        .child(format!("{width:.0} {}", crate::control_text("像素", "px"))),
+                );
+            }
+            root = root.child(segment.child(motion.wrap(legend)));
         }
         root
     }

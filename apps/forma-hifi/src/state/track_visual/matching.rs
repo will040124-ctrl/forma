@@ -9,11 +9,15 @@ type Scene = (LyricStyle, StageBackdropMode);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Suggestion {
     pub(crate) style: LyricStyle,
-    pub(crate) reason: &'static str,
+    reason: (&'static str, &'static str),
     backdrop: StageBackdropMode,
 }
 
 impl Suggestion {
+    pub(crate) fn reason(self) -> &'static str {
+        crate::i18n::text(self.reason.0, self.reason.1)
+    }
+
     fn scene(self) -> Scene {
         (self.style, self.backdrop)
     }
@@ -43,27 +47,27 @@ fn suggest(p: Profile, palette: Option<[u32; 3]>, global: Scene) -> Option<Sugge
     // Strong audio cues take precedence. Cover colors and the listener's
     // default break ties in the middle range, never substitute for audio.
     let (style, reason) = if p.attacks >= 0.60 && p.energy >= 0.62 {
-        (Mad, "起音密集，能量高")
+        (Mad, ("起音密集，能量高", "Strong attacks and high energy"))
     } else if p.pulse >= 0.72 && p.bpm >= 104.0 {
-        (Coast, "节拍清晰，速度轻快")
+        (Coast, ("节拍清晰，速度轻快", "Clear, brisk pulse"))
     } else if p.attacks < 0.28 && p.energy < 0.40 {
         if cool {
-            (Nebbia, "起音稀疏，封面偏冷")
+            (Nebbia, ("起音稀疏，封面偏冷", "Sparse attacks and cool artwork"))
         } else if matches!(global.0, Scroll | Nebbia) {
-            (global.0, "声音轻缓，沿用偏好")
+            (global.0, ("声音轻缓，沿用偏好", "Gentle sound, using your preference"))
         } else {
-            (Monet, "起音稀疏，声音轻缓")
+            (Monet, ("起音稀疏，声音轻缓", "Soft and spacious"))
         }
     } else if p.dynamics >= 0.50 {
-        (Roma, "段落能量起伏明显")
+        (Roma, ("段落能量起伏明显", "Strong dynamic contrasts"))
     } else if vivid {
-        (Album, "起伏适中，封面色彩鲜明")
+        (Album, ("起伏适中，封面色彩鲜明", "Moderate dynamics and vivid artwork"))
     } else if cool && p.pulse >= 0.45 {
-        (Coast, "节拍稳定，封面偏冷")
+        (Coast, ("节拍稳定，封面偏冷", "Steady pulse and cool artwork"))
     } else if p.quiet >= 0.20 {
-        (Monet, "停顿多，适合留白")
+        (Monet, ("停顿多，适合留白", "Frequent pauses"))
     } else {
-        (global.0, "起伏平稳，沿用偏好")
+        (global.0, ("起伏平稳，沿用偏好", "Even dynamics, using your preference"))
     };
     let backdrop = if style == global.0 {
         global.1

@@ -1,11 +1,15 @@
 use std::{marker::PhantomData, rc::Rc};
 
-use gpui::{Role, Toggled, 
-    ClickEvent, Context, Div, ElementId, FocusHandle, Stateful, Window, div, prelude::*,
-    px, rgb,
-    rgba,
-};
+#[cfg(test)]
+mod interaction;
+mod mark;
+use crate::{ControlFeedback, ReliefKind, ReliefMotion};
 use forma_theme::{ControlMetrics, ControlPalette};
+use gpui::{
+    Context, Div, ElementId, FocusHandle, MouseButton, Role, Stateful, Toggled, Window, div,
+    prelude::*, px, rgb, rgba,
+};
+pub(crate) use mark::Mark;
 
 /// Checkbox row: a square mark plus a label. The caller owns the checked state
 /// and replaces it from the callback.
@@ -14,6 +18,7 @@ pub struct Checkbox<V> {
     label: String,
     checked: bool,
     enabled: bool,
+    reduced_motion: bool,
     error: bool,
     focus: FocusHandle,
     on_toggle: Option<Rc<dyn Fn(&mut V, bool, &mut Window, &mut Context<V>)>>,
@@ -32,11 +37,17 @@ impl<V: 'static> Checkbox<V> {
             label: label.into(),
             checked,
             enabled: true,
+            reduced_motion: false,
             error: false,
             focus: focus.clone(),
             on_toggle: None,
             _view: PhantomData,
         }
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -57,109 +68,91 @@ impl<V: 'static> Checkbox<V> {
         self
     }
 
+    /// Paint just the checkbox on an existing interactive row. The parent
+    /// owns focus, the accessible role, the click and the relief sample.
+    pub fn mark(
+        palette: ControlPalette,
+        motion: ReliefMotion,
+        checked: bool,
+    ) -> gpui::Canvas<()> {
+        Mark::Square.element(palette, motion, checked, true)
+    }
+
     pub fn into_element(
         self,
         palette: ControlPalette,
         metrics: ControlMetrics,
         cx: &mut Context<V>,
     ) -> Stateful<Div> {
-        let id = self.id;
         let checked = self.checked;
-        let label_text = self.label.clone();
         let enabled = self.enabled;
-        let on_toggle = self.on_toggle.clone();
-        // Group names are resolved innermost-first, so each instance needs its
-        // own name or hovering one row would light up every checkbox.
-        let group = format!("checkbox:{id:?}");
-
-        let box_bg = if checked {
-            palette.accent
-        } else {
-            palette.surface_pressed
-        };
-        let box_hover = if checked {
-            palette.accent_hover
-        } else {
-            palette.surface_hover
-        };
-
-        let mut mark = div()
-            .w(px(20.0))
-            .h(px(20.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(5.0))
-            .bg(rgb(box_bg));
-        if checked {
-            mark = mark.child(
-                div()
-                    .w(px(10.0))
-                    .h(px(10.0))
-                    .rounded(px(2.0))
-                    .bg(rgb(palette.on_accent)),
-            );
-        }
-        if enabled {
-            mark = mark.group_hover(group.clone(), move |style| style.bg(rgb(box_hover)));
-        }
-
-        let label = div()
-            .text_size(px(metrics.body_size))
-            .text_color(rgb(if checked {
-                palette.text
-            } else {
-                palette.text_muted
-            }))
-            .child(self.label);
-
+        let toggle = self.on_toggle;
+        let motion = ReliefMotion::default();
         let mut row = div()
-            .id(id)
+            .id(self.id)
+            .relative()
             .flex()
-            .flex_row()
             .items_center()
-            .gap(px(8.0))
-            .px(px(4.0))
-            .py(px(3.0))
+            .min_w_0()
+            .gap(px(8.))
+            .px(px(4.))
+            .py(px(3.))
+            .text_size(px(metrics.body_size))
+            .line_height(px(20.))
             .rounded(px(metrics.control_radius))
             .role(Role::CheckBox)
-            .aria_label(label_text)
-            .aria_description(if self.error { "输入有误" } else { "" })
-            .aria_toggled(if checked { Toggled::True } else { Toggled::False })
+            .aria_label(self.label.clone())
+            .aria_description(if self.error {
+                crate::control_text("输入有误", "Invalid input")
+            } else if !enabled {
+                crate::control_text("已禁用", "Disabled")
+            } else {
+                ""
+            })
+            .aria_toggled(if checked {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
             .border_1()
             .border_color(if self.error {
                 rgb(palette.error)
             } else {
-                rgba(0x00000000)
-            });
+                rgba(0)
+            })
+            .block_mouse_except_scroll();
 
         if enabled {
-            let focus = self.focus.clone();
+            let focus = self.focus;
             row = row
-                .group(group)
-                .hover(move |style| {
-                    style
-                        .bg(rgb(palette.surface_hover))
-                        .text_color(rgb(palette.text))
-                })
                 .cursor_pointer()
                 .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
                 .tab_index(0)
-                .track_focus(&focus)
-                .on_click(cx.listener(
-                    move |view: &mut V,
-                          _: &ClickEvent,
-                          window: &mut Window,
-                          cx: &mut Context<V>| {
-                        if let Some(handler) = on_toggle.as_ref() {
-                            handler(view, !checked, window, cx);
-                        }
-                    },
-                ))
-
+                .track_focus(&focus.clone().tab_stop(true))
+                .relief_feedback_with_focus(
+                    palette,
+                    checked,
+                    self.reduced_motion,
+                    ReliefKind::Inscription,
+                    motion.clone(),
+                    &focus,
+                )
+                .on_mouse_down(MouseButton::Left, move |_, w, cx| focus.focus(w, cx))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    if let Some(handler) = &toggle {
+                        handler(view, !checked, window, cx);
+                    }
+                }));
+        } else {
+            row = row.opacity(0.48);
         }
-
-        row = row.child(mark).child(label);
-        if enabled { row } else { row.opacity(0.45) }
+        let ink = if checked {
+            palette.text
+        } else {
+            palette.text_muted
+        };
+        row.text_color(rgb(ink))
+            .child(Mark::Square.element(palette, motion.clone(), checked, enabled))
+            .child(motion.wrap(motion.lettering(self.label, ink, palette)))
     }
 }

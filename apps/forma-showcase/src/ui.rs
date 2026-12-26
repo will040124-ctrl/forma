@@ -40,7 +40,7 @@ pub fn meta(palette: ControlPalette, metrics: ControlMetrics, text: impl Into<St
         .child(text.into())
 }
 
-/// A content section: one flat card surface, a title and a one-line note.
+/// The whole group shares one ceramic face. Labels and values sit directly on it.
 pub fn section(
     palette: ControlPalette,
     metrics: ControlMetrics,
@@ -49,8 +49,8 @@ pub fn section(
 ) -> Div {
     column(12.0)
         .p(px(metrics.card_padding))
-        .rounded(px(metrics.card_radius))
-        .bg(rgb(palette.card))
+        .relative()
+        .child(forma_ui::control_panel(palette, metrics.card_radius))
         .child(
             column(2.0)
                 .child(section_title(palette, metrics, title))
@@ -63,8 +63,7 @@ pub fn readout(palette: ControlPalette, metrics: ControlMetrics, text: impl Into
     div()
         .px(px(8.0))
         .py(px(6.0))
-        .rounded(px(metrics.control_radius))
-        .bg(rgb(palette.surface))
+
         .text_size(px(metrics.meta_size))
         .text_color(rgb(palette.text_muted))
         .child(text.into())

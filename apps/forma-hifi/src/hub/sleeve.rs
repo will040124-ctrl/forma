@@ -3,6 +3,8 @@
 //! generated in the artwork store, and no metadata is printed on the pane.
 use super::*;
 use gpui::{Bounds, PathBuilder, point};
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 const INKS: [[u32; 4]; 6] = [
@@ -75,9 +77,12 @@ impl AppState {
     }
     pub(crate) fn glass_cover(glass: Sleeve, side: f32) -> gpui::Div {
         div().relative().size(px(side)).flex_none().child(
-            canvas(|_, _, _| (), move |b, _, w, _| paint_sleeve(w, b, glass))
-                .absolute()
-                .inset_0(),
+            canvas(
+                |_, _, _| (),
+                move |b, _, w, cx| paint_sleeve(w, b, glass, cx),
+            )
+            .absolute()
+            .inset_0(),
         )
     }
     pub(super) fn shelf_sleeve(
@@ -140,7 +145,67 @@ fn facets(seed: u32) -> [Curve; 2] {
     }
     curves
 }
-pub(super) fn paint_sleeve(w: &mut Window, b: Bounds<gpui::Pixels>, sleeve: Sleeve) {
+// Cache only the four immutable curves, never cover images, controls or
+// track strings. The window supplies fresh colour, opacity and clip on replay.
+const PRINT_LIMIT: usize = 128;
+#[derive(Clone, Copy, Hash, Eq, PartialEq)]
+struct PrintKey([u32; 5]);
+
+impl PrintKey {
+    fn new(seed: u32, [x, y]: [f32; 2], side: f32, dpi: f32) -> Self {
+        Self([
+            seed,
+            x.to_bits(),
+            y.to_bits(),
+            side.to_bits(),
+            dpi.to_bits(),
+        ])
+    }
+}
+
+#[derive(Default)]
+struct PrintPaths {
+    facets: [gpui::CachedPath; 2],
+    edges: [gpui::CachedPath; 2],
+}
+
+#[derive(Default)]
+struct Prints {
+    shapes: HashMap<PrintKey, Box<PrintPaths>>,
+    order: VecDeque<PrintKey>,
+}
+
+impl Prints {
+    fn get(&mut self, key: PrintKey) -> &mut PrintPaths {
+        if !self.shapes.contains_key(&key) {
+            if self.order.len() == PRINT_LIMIT
+                && let Some(oldest) = self.order.pop_front()
+            {
+                self.shapes.remove(&oldest);
+            }
+            self.order.push_back(key);
+        }
+        self.shapes.entry(key).or_default()
+    }
+}
+
+#[derive(Default)]
+struct PrintStore(RefCell<Prints>);
+impl gpui::Global for PrintStore {}
+
+#[cfg(test)]
+pub(super) fn clear_prints(cx: &mut gpui::App) {
+    if let Some(store) = cx.try_global::<PrintStore>() {
+        *store.0.borrow_mut() = Prints::default();
+    }
+}
+
+pub(super) fn paint_sleeve(
+    w: &mut Window,
+    b: Bounds<gpui::Pixels>,
+    sleeve: Sleeve,
+    cx: &mut gpui::App,
+) {
     if !w.content_mask().bounds.intersects(&b) {
         return;
     }
@@ -195,6 +260,22 @@ pub(super) fn paint_sleeve(w: &mut Window, b: Bounds<gpui::Pixels>, sleeve: Slee
         0.46,
     );
     if side >= 12. {
+        if !cx.has_global::<PrintStore>() {
+            cx.set_global(PrintStore::default());
+        }
+        let mut store = cx.global::<PrintStore>().0.borrow_mut();
+        let key = PrintKey::new(
+            seed,
+            [b.origin.x.into(), b.origin.y.into()],
+            side,
+            w.scale_factor(),
+        );
+        let mut large = PrintPaths::default();
+        let paths = if side * w.scale_factor() <= 600. {
+            store.get(key)
+        } else {
+            &mut large
+        };
         let pad = (hair * 0.65 / side).min(0.08);
         let local = |[x, y]: [f32; 2]| {
             point(
@@ -208,45 +289,43 @@ pub(super) fn paint_sleeve(w: &mut Window, b: Bounds<gpui::Pixels>, sleeve: Slee
             // Narrow tapered glass refraction adjoining the bright edge.
             if side > 46. {
                 let bend = px(side * (if i == 0 { 0.110 } else { -0.076 }));
-                let mut facet = PathBuilder::fill();
-                facet.move_to(p);
-                facet.cubic_bezier_to(q, a, c);
-                facet.cubic_bezier_to(
-                    p,
-                    point(c.x + bend, c.y + bend * 0.48),
-                    point(a.x + bend * 0.55, a.y + bend),
-                );
-                facet.close();
-                if let Ok(path) = facet.build() {
-                    let tint = if i == 0 {
-                        0xffffff
-                    } else if dark {
-                        light
-                    } else {
-                        ink
-                    };
-                    w.paint_path(
-                        path,
-                        linear_gradient(
-                            152. + 110. * i as f32,
-                            linear_color_stop(color_alpha(tint, if i == 0 { 47 } else { 23 }), 0.),
-                            linear_color_stop(color_alpha(tint, 0), 1.),
-                        ),
-                    );
-                }
-            }
-            let mut edge = PathBuilder::stroke(px(weight));
-            edge.move_to(p);
-            edge.cubic_bezier_to(q, a, c);
-            if let Ok(path) = edge.build() {
-                let (tint, alpha) = match (dark, i) {
-                    (true, 0) => (0xffffff, 141),
-                    (true, _) => (ice, 78),
-                    (false, 0) => (0xffffff, 235),
-                    (false, _) => (ink, 83),
+                let tint = if i == 0 {
+                    0xffffff
+                } else if dark {
+                    light
+                } else {
+                    ink
                 };
-                w.paint_path(path, color_alpha(tint, alpha));
+                let gradient = linear_gradient(
+                    152. + 110. * i as f32,
+                    linear_color_stop(color_alpha(tint, if i == 0 { 47 } else { 23 }), 0.),
+                    linear_color_stop(color_alpha(tint, 0), 1.),
+                );
+                w.paint_cached_path(&mut paths.facets[i], gradient, || {
+                    let mut facet = PathBuilder::fill();
+                    facet.move_to(p);
+                    facet.cubic_bezier_to(q, a, c);
+                    facet.cubic_bezier_to(
+                        p,
+                        point(c.x + bend, c.y + bend * 0.48),
+                        point(a.x + bend * 0.55, a.y + bend),
+                    );
+                    facet.close();
+                    facet.build().ok()
+                });
             }
+            let (tint, alpha) = match (dark, i) {
+                (true, 0) => (0xffffff, 141),
+                (true, _) => (ice, 78),
+                (false, 0) => (0xffffff, 235),
+                (false, _) => (ink, 83),
+            };
+            w.paint_cached_path(&mut paths.edges[i], color_alpha(tint, alpha), || {
+                let mut edge = PathBuilder::stroke(px(weight));
+                edge.move_to(p);
+                edge.cubic_bezier_to(q, a, c);
+                edge.build().ok()
+            });
         }
     }
     forma_ui::paint_squircle_border(
@@ -261,6 +340,25 @@ pub(super) fn paint_sleeve(w: &mut Window, b: Bounds<gpui::Pixels>, sleeve: Slee
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sleeve_geometry_is_bounded_and_only_depends_on_shape() {
+        let mut cache = Prints::default();
+        let key = |x: f32, dpi: f32| PrintKey::new(91, [x, 7.], 129., dpi);
+        let first = key(0., 1.);
+        cache.get(first);
+        cache.get(first);
+        assert_eq!(cache.shapes.len(), 1);
+        cache.get(key(0., 1.25));
+        cache.get(key(0.1, 1.));
+        assert_eq!(cache.shapes.len(), 3);
+        for n in 1..PRINT_LIMIT * 5 {
+            cache.get(key(n as f32, 1.));
+        }
+        assert_eq!(cache.shapes.len(), PRINT_LIMIT);
+        assert_eq!(cache.order.len(), PRINT_LIMIT);
+        assert!(!cache.shapes.contains_key(&first));
+    }
+
     #[test]
     fn sleeves_have_a_stable_album_key() {
         let a = Sleeve::new("风铃", "Overture", false);

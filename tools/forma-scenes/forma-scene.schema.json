@@ -1,0 +1,207 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Forma Scene · 主题格式 2",
+  "description": "主题使用 UTF-8 JSON，单个文件最多 256 KiB。播放器按歌曲进度采样镜头，检查时间顺序、构件边界和关键帧总数。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "name", "surface", "duration", "shots"],
+  "properties": {
+    "$schema": {
+      "description": "本地编辑器格式说明。将本文件和主题放在同一目录时使用 forma-scene.schema.json。",
+      "enum": ["forma-scene.schema.json", "../theme.schema.json"],
+      "default": "forma-scene.schema.json"
+    },
+    "version": { "const": 2, "description": "主题格式版本。" },
+    "name": {
+      "description": "设置里显示的名称，最多 60 个可见字符。",
+      "type": "string", "minLength": 1, "maxLength": 60,
+      "pattern": "\\S", "not": { "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]" }
+    },
+    "surface": {
+      "$ref": "#/$defs/surface",
+      "description": "默认表面。wall 墙面与 space 空间可以同场切换，rain 雨窗独立使用。"
+    },
+    "duration": {
+      "description": "主题时间轴长度，单位为秒。播放时按整首歌曲的时长缩放。",
+      "type": "number", "minimum": 0.1, "maximum": 900
+    },
+    "director": {
+      "description": "场景导演。strength 调节分段对光照和镜头的影响。sync 将镜头切点贴合附近的歌曲段落。",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "strength": {"type": "number", "minimum": 0, "maximum": 1, "default": 1},
+        "sync": {"type": "boolean", "default": true}
+      }
+    },
+    "seed": {
+      "description": "控制程序纹理和天气的初始分布，同一主题的镜头共享该值。",
+      "type": "number", "minimum": 0, "maximum": 100, "default": 0
+    },
+    "blocks": {
+      "description": "空间镜头共享的长方体构件，最多 64 个。",
+      "type": "array", "maxItems": 64,
+      "items": { "$ref": "#/$defs/block" }
+    },
+    "shots": {
+      "description": "按开始时间排列的镜头。首个镜头从 0 秒开始，不能设置入场转场。每个镜头至少持续 0.05 秒。",
+      "type": "array", "minItems": 1, "maxItems": 64,
+      "items": { "$ref": "#/$defs/shot" },
+      "allOf": [{
+        "prefixItems": [{ "properties": { "at": { "const": 0 }, "transition": false } }]
+      }]
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "surface": { "const": "rain" } }, "required": ["surface"] },
+      "then": { "properties": { "shots": { "items": { "properties": { "surface": { "const": "rain" } } } } } },
+      "else": { "properties": { "shots": { "items": { "properties": { "surface": { "enum": ["wall", "space"] } } } } } }
+    },
+    {
+      "if": { "properties": { "surface": { "const": "space" } }, "required": ["surface"] },
+      "then": {
+        "properties": {
+          "shots": {
+            "items": {
+              "if": { "not": { "required": ["surface"] } },
+              "then": { "$ref": "#/$defs/spaceCamera" }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "surface": { "enum": ["wall", "space", "rain"] },
+    "unit": { "type": "number", "minimum": 0, "maximum": 1 },
+    "coordinate": { "type": "number", "minimum": -256, "maximum": 256 },
+    "point": {
+      "type": "array", "minItems": 3, "maxItems": 3,
+      "items": { "$ref": "#/$defs/coordinate" }
+    },
+    "block": {
+      "type": "object", "additionalProperties": false,
+      "required": ["min", "max", "material"],
+      "properties": {
+        "min": { "$ref": "#/$defs/point", "description": "构件的最小坐标 [x, y, z]，每一项都要小于 max 对应项。" },
+        "max": { "$ref": "#/$defs/point", "description": "构件的最大坐标 [x, y, z]。" },
+        "material": {
+          "description": "构件材质，可选板材、金属、混凝土、栏杆、玄武岩或灯。",
+          "enum": ["slab", "metal", "concrete", "rail", "basalt", "lamp"]
+        },
+        "lift": { "description": "是否随关键帧的 lift 沿 y 轴升降。", "type": "boolean", "default": false }
+      }
+    },
+    "shot": {
+      "type": "object", "additionalProperties": false,
+      "required": ["at", "keys"],
+      "properties": {
+        "at": { "description": "镜头在主题时间轴上的开始秒数。", "type": "number", "minimum": 0, "maximum": 899.95 },
+        "surface": { "$ref": "#/$defs/surface", "description": "覆盖本镜头的表面，省略时使用主题默认值。" },
+        "material": {
+          "description": "表面材质，可选混凝土、玄武岩、铜或陶瓷。",
+          "enum": ["concrete", "basalt", "copper", "ceramic"], "default": "concrete"
+        },
+        "horizon": { "description": "空间远景，可选城市或山脉。", "enum": ["city", "mountains"], "default": "city" },
+        "floor": { "description": "空间地表，可选石面或水面。", "enum": ["stone", "ocean"], "default": "stone" },
+        "rig": { "description": "gate 启用配套的闸板、灯光与缆线。", "enum": ["none", "gate"], "default": "none" },
+        "projections": { "$ref": "#/$defs/projections" },
+        "ink": { "$ref": "#/$defs/ink" },
+        "transition": { "$ref": "#/$defs/transition" },
+        "keys": {
+          "description": "关键帧时间相对于本镜头。每组从 0 秒开始，相邻帧至少间隔 0.05 秒，所有镜头合计最多 256 帧。",
+          "type": "array", "minItems": 1, "maxItems": 256,
+          "items": { "$ref": "#/$defs/key" },
+          "allOf": [{ "prefixItems": [{ "properties": { "at": { "const": 0 } } }] }]
+        }
+      },
+      "if": { "properties": { "surface": { "const": "space" } }, "required": ["surface"] },
+      "then": { "$ref": "#/$defs/spaceCamera" }
+    },
+    "spaceCamera": {
+      "description": "空间相机须位于远景之前，z 坐标小于 23.9。",
+      "properties": {
+        "keys": {
+          "items": {
+            "properties": {
+              "eye": { "prefixItems": [true, true, { "exclusiveMaximum": 23.9 }] }
+            }
+          }
+        }
+      }
+    },
+    "projections": {
+      "description": "墙面投影强度，范围 0 到 1。省略的效果保持关闭。",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "clock": { "$ref": "#/$defs/unit", "description": "钟面投影。" },
+        "flock": { "$ref": "#/$defs/unit", "description": "飞鸟掠影。" },
+        "train": { "$ref": "#/$defs/unit", "description": "列车投影。" },
+        "eclipse": { "$ref": "#/$defs/unit", "description": "日食遮光。" },
+        "extinction": { "$ref": "#/$defs/unit", "description": "余晖、断电和残光的强度。" }
+      }
+    },
+    "ink": {
+      "description": "本镜头的歌词材质。省略时空间使用发光字，墙面与雨窗使用各自原有的笔迹。",
+      "type": "object", "additionalProperties": false,
+      "required": ["finish"],
+      "properties": {
+        "finish": { "description": "native 原生笔迹、ink 着色墨迹、glow 发光字。", "enum": ["native", "ink", "glow"] },
+        "color": {
+          "description": "笔迹颜色 [红, 绿, 蓝]，各通道范围 0 到 1。",
+          "type": "array", "minItems": 3, "maxItems": 3,
+          "items": { "$ref": "#/$defs/unit" }, "default": [1, 0.91, 0.74]
+        },
+        "strength": { "description": "笔迹强度。", "type": "number", "minimum": 0.2, "maximum": 2, "default": 1 }
+      }
+    },
+    "transition": {
+      "description": "为新镜头设置入场转场。省略时直接切换。",
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "duration"],
+      "properties": {
+        "kind": { "description": "mix 淡化、wipe 斜向扫过、iris 从中心展开。", "enum": ["mix", "wipe", "iris"] },
+        "duration": { "description": "转场秒数，须在新镜头内完成。", "type": "number", "minimum": 0.05, "maximum": 899.95 }
+      }
+    },
+    "key": {
+      "description": "同一镜头内省略的相机、环境和光学参数沿用上一帧。每个镜头从各自表面默认值开始。",
+      "type": "object", "additionalProperties": false,
+      "required": ["at"],
+      "properties": {
+        "at": { "description": "相对镜头起点的秒数，不得超过本镜头时长。", "type": "number", "minimum": 0, "maximum": 900 },
+        "ease": { "description": "到下一关键帧的插值方式，可选平滑或线性。", "enum": ["smooth", "linear"], "default": "smooth" },
+        "eye": {
+          "description": "相机位置 [x, y, z]。y 须大于 0.05，空间镜头的 z 须小于 23.9。",
+          "$ref": "#/$defs/point", "prefixItems": [true, { "exclusiveMinimum": 0.05 }, true]
+        },
+        "lens": { "description": "镜头焦距倍率。", "type": "number", "minimum": 0.45, "maximum": 2.5 },
+        "sun": {
+          "description": "主光方向 [x, y]，每轴范围 −1 到 1。",
+          "type": "array", "minItems": 2, "maxItems": 2,
+          "items": { "type": "number", "minimum": -1, "maximum": 1 }
+        },
+        "lift": { "description": "启用升降的构件在 y 轴上的偏移量。", "type": "number", "minimum": -60, "maximum": 60 },
+        "exposure": { "description": "曝光倍率。", "type": "number", "minimum": 0.03, "maximum": 4 },
+        "tint": {
+          "description": "线性调色倍率 [红, 绿, 蓝]，各通道范围 0 到 4。",
+          "type": "array", "minItems": 3, "maxItems": 3,
+          "items": { "type": "number", "minimum": 0, "maximum": 4 }
+        },
+        "cloud": { "$ref": "#/$defs/unit", "description": "云层覆盖程度。" },
+        "wind": { "description": "风速倍率。", "type": "number", "minimum": 0, "maximum": 4 },
+        "wet": { "$ref": "#/$defs/unit", "description": "表面湿润程度。" },
+        "fog": { "$ref": "#/$defs/unit", "description": "环境雾浓度。" },
+        "fog_color": {
+          "description": "环境雾颜色 [红, 绿, 蓝]，各通道范围 0 到 2。",
+          "type": "array", "minItems": 3, "maxItems": 3,
+          "items": { "type": "number", "minimum": 0, "maximum": 2 }
+        },
+        "dust": { "description": "悬浮尘埃强度。", "type": "number", "minimum": 0, "maximum": 3 },
+        "softness": { "description": "阴影边缘或雨窗散射的柔和程度。", "type": "number", "minimum": 0.2, "maximum": 3 },
+        "reflection": { "description": "反射强度。", "type": "number", "minimum": 0, "maximum": 2 },
+        "refraction": { "description": "折射强度。", "type": "number", "minimum": 0, "maximum": 2 }
+      }
+    }
+  }
+}

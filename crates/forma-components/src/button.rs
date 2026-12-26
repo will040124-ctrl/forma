@@ -2,12 +2,16 @@ use std::rc::Rc;
 
 use forma_theme::{ControlMetrics, ControlPalette, RadiusScale};
 use gpui::{
-    AnyElement, App, Background, ClickEvent, Div, ElementId, FocusHandle, FontWeight, MouseButton,
-    MouseDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb, rgba,
+    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, MouseButton,
+    MouseDownEvent, Role, Stateful, Window, canvas, div, prelude::*, px, rgb, rgba,
 };
 
 use crate::icon::{Icon, IconSource};
-use crate::support::{cap_finish, well_finish};
+use crate::{
+    ControlFeedback, ReliefKind, ReliefMotion,
+    feedback::{Travel, button_interaction},
+    relief::Cap,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonVariant {
@@ -19,21 +23,16 @@ pub enum ButtonVariant {
     Recessed,
 }
 
-fn content_for(icon: &Option<(IconSource, f32)>, label: &str, color: u32) -> AnyElement {
-    match icon {
-        Some((source, size)) => Icon::new(source.clone(), *size, color).into_element(),
-        None => label.to_string().into_any_element(),
-    }
-}
-
 pub struct Button {
     id: ElementId,
     label: String,
     variant: ButtonVariant,
+    choice: Option<bool>,
     enabled: bool,
     error: bool,
     square: bool,
     square_size: f32,
+    ceramic_size: Option<(f32, f32)>,
     pill: bool,
     icon: Option<(IconSource, f32)>,
     leading_icon: Option<(IconSource, f32)>,
@@ -49,10 +48,12 @@ impl Button {
             id,
             label: label.into(),
             variant: ButtonVariant::Secondary,
+            choice: None,
             enabled: true,
             error: false,
             square: false,
             square_size: 36.0,
+            ceramic_size: None,
             pill: false,
             icon: None,
             leading_icon: None,
@@ -82,8 +83,23 @@ impl Button {
         self
     }
 
+    /// A retained choice. Command emphasis alone must never imply selection.
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.choice = Some(selected);
+        self
+    }
+
     pub fn pill(mut self) -> Self {
         self.pill = true;
+        self
+    }
+
+    /// A fixed-size ceramic command key. When unavailable the key stays
+    /// raised and only its printed label and icons are dimmed.
+    pub fn ceramic_size(mut self, width: f32, height: f32) -> Self {
+        if width.is_finite() && width > 0. && height.is_finite() && height > 0. {
+            self.ceramic_size = Some((width, height));
+        }
         self
     }
 
@@ -139,189 +155,216 @@ impl Button {
     }
 
     pub fn into_element(self, palette: ControlPalette, metrics: ControlMetrics) -> Stateful<Div> {
-        let elevation = palette.elevation();
-        let accent = rgb(palette.accent);
-        let (bg, hover, active, text) = match self.variant {
-            ButtonVariant::Primary => (
-                Some(accent),
-                rgb(palette.accent_hover),
-                rgb(palette.accent_pressed),
-                palette.on_accent,
-            ),
-            ButtonVariant::Secondary => (
-                Some(rgb(palette.card)),
-                rgb(palette.card_hover),
-                rgb(palette.surface_pressed),
-                palette.text,
-            ),
-            ButtonVariant::Ghost => (
-                None,
-                rgb(palette.card_hover),
-                rgb(palette.surface_pressed),
-                palette.text,
-            ),
-            ButtonVariant::Tinted => (
-                Some(accent.opacity(0.14)),
-                accent.opacity(0.20),
-                accent.opacity(0.24),
-                palette.text,
-            ),
-            ButtonVariant::Elevated => (
-                Some(rgba(elevation.cap_bg)),
-                rgba(elevation.cap_hover),
-                rgb(palette.surface_pressed),
-                palette.text,
-            ),
-            ButtonVariant::Recessed => (
-                Some(rgba(elevation.well_bg)),
-                rgba(elevation.well_hover),
-                rgba(elevation.well_hover),
-                palette.text,
-            ),
+        self.into_animated_element(palette, metrics, false)
+    }
+
+    pub fn into_animated_element(
+        self,
+        palette: ControlPalette,
+        metrics: ControlMetrics,
+        reduced: bool,
+    ) -> Stateful<Div> {
+        // Only the main action and explicitly elevated keys occupy a raised
+        // surface at rest. Keep the same geometry in all interaction states.
+        let primary = self.variant == ButtonVariant::Primary;
+        let ceramic = self.ceramic_size.is_some();
+        let choice = self.choice;
+        let raised =
+            choice.is_none() && (ceramic || primary || self.variant == ButtonVariant::Elevated);
+        let tinted = self.variant == ButtonVariant::Tinted;
+        let text = match self.variant {
+            _ if self.error => palette.error,
+            ButtonVariant::Primary => palette.text,
+            ButtonVariant::Tinted => palette.accent,
+            ButtonVariant::Ghost if self.icon.is_none() => palette.text_muted,
+            _ => palette.text,
         };
-
-        let icon = self.icon.clone();
-        let label = self.label.clone();
-
-        let tactile = matches!(
-            self.variant,
-            ButtonVariant::Primary
-                | ButtonVariant::Tinted
-                | ButtonVariant::Elevated
-                | ButtonVariant::Recessed
-        );
-        let group = format!("button:{:?}", self.id);
+        let radius = if ceramic || self.pill || (self.square && !raised) {
+            RadiusScale::PILL
+        } else if raised {
+            14.
+        } else {
+            metrics.control_radius.max(8.)
+        };
         let mut element = div()
             .id(self.id)
-            .group(group.clone())
+            .relative()
             .flex()
+            .min_w_0()
             .items_center()
             .justify_center()
-            .rounded(px(if self.pill {
-                RadiusScale::PILL
-            } else if tactile {
-                RadiusScale::CONTROL
-            } else {
-                metrics.control_radius
-            }))
+            .rounded(px(radius))
             .border_1()
-            .border_color(if self.error {
-                rgb(palette.error)
-            } else {
-                match self.variant {
-                    ButtonVariant::Elevated => rgba(elevation.cap_border),
-                    ButtonVariant::Secondary | ButtonVariant::Recessed => rgba(elevation.hairline),
-                    ButtonVariant::Tinted => rgba((palette.accent << 8) | 0x38),
-                    ButtonVariant::Primary | ButtonVariant::Ghost => rgba(0x00000000),
-                }
-            })
+            .border_color(rgba(0))
             .text_size(px(metrics.body_size))
+            .line_height(px(18.))
             .text_color(rgb(text))
             .role(Role::Button)
-            .aria_label(label.clone())
-            .aria_description(if self.error { "操作有误" } else { "" })
-            .font_weight(if matches!(self.variant, ButtonVariant::Primary | ButtonVariant::Tinted) {
+            .aria_label(self.label.clone())
+            .aria_description(if self.error {
+                crate::control_text("操作有误", "Action failed")
+            } else {
+                ""
+            })
+            .when_some(choice, |d, active| {
+                d.aria_toggled(if active {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+            })
+            .font_weight(if choice == Some(true) {
+                FontWeight::SEMIBOLD
+            } else if ceramic {
+                FontWeight::NORMAL
+            } else if primary {
+                FontWeight::SEMIBOLD
+            } else if tinted || raised {
                 FontWeight::MEDIUM
             } else {
                 FontWeight::NORMAL
             });
-        if self.square {
-            element = element.w(px(self.square_size)).h(px(self.square_size));
+        if let Some((width, height)) = self.ceramic_size {
+            element = element
+                .w(px(width))
+                .h(px(height))
+                .flex_none()
+                .px(px(8.))
+                .text_size(px(Travel::key_font_size(height)))
+                .line_height(px(20.));
+        } else if self.square {
+            element = element.size(px(self.square_size)).flex_none();
         } else {
-            let h_pad = if self.leading_icon.is_some() { 13.0 } else { 15.0 };
-            element = element.px(px(h_pad)).py(px(7.0));
+            element = element.px(px(if raised { 13. } else { 9. })).py(px(6.));
         }
-
-        let variant = self.variant;
-        let finish = move |color, pressure| -> Background {
-            match variant {
-                ButtonVariant::Primary | ButtonVariant::Elevated => cap_finish(color, pressure),
-                ButtonVariant::Recessed => well_finish(color, false),
-                _ => color.into(),
+        let legend = Travel::default();
+        let motion = (self.enabled && !raised).then(ReliefMotion::default);
+        // On a porcelain key the legend already travels with the cap. Only
+        // share the pressure with its ink, never add a second translation.
+        let has_icon = self.icon.is_some() || self.leading_icon.is_some() || self.trailing_icon.is_some();
+        let cap_ink = (self.enabled && raised && has_icon).then(ReliefMotion::default);
+        let kind = ReliefKind::Inscription;
+        if self.enabled {
+            element = element
+                .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
+                .tab_index(0)
+                .cursor_pointer();
+            let key_focus = self.focus.as_ref().filter(|_| self.on_click.is_some());
+            if let Some(focus) = self.focus.clone() {
+                element = element
+                    .track_focus(&focus.clone().tab_stop(true))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+                            focus.focus(window, cx);
+                        },
+                    );
             }
-        };
-        if let Some(background) = bg {
-            element = element.bg(finish(background, 0.0));
-        }
-        if matches!(self.variant, ButtonVariant::Elevated | ButtonVariant::Primary) {
-            element = element.shadow(crate::support::cap_shadow(palette));
-        }
-
-        if !self.enabled {
-            let content = content_for(&icon, &label, palette.text_muted);
-            return element
-                .opacity(0.45)
-                .text_color(rgb(palette.text_muted))
-                .when_some(self.leading_icon, |el, (src, sz)| {
-                    el.gap(px(6.0))
-                        .child(Icon::new(src, sz, palette.text_muted).into_element())
-                })
-                .child(content);
-        }
-
-        let keep_borderless_hover =
-            !self.error && matches!(self.variant, ButtonVariant::Primary | ButtonVariant::Ghost);
-        let hover_border = if keep_borderless_hover {
-            rgba(0x00000000)
-        } else {
-            rgba(elevation.cap_border)
-        };
-        element = element
-            .hover(move |style| style.bg(finish(hover, 0.0)).border_color(hover_border))
-            .active(move |style| {
-                let style = style.bg(finish(active, 1.0));
-                if matches!(variant, ButtonVariant::Primary | ButtonVariant::Elevated) {
-                    style.shadow(Vec::new())
+            if let Some(handler) = self.on_click {
+                element = element
+                    .block_mouse_except_scroll()
+                    .on_click(move |event, window, cx| handler(event, window, cx));
+            }
+            if let Some(motion) = &motion {
+                let selected = choice.unwrap_or(false);
+                element = if let Some(focus) = key_focus {
+                    element.relief_feedback_with_focus(
+                        palette,
+                        selected,
+                        reduced,
+                        kind,
+                        motion.clone(),
+                        focus,
+                    )
                 } else {
-                    style
-                }
-            })
-            .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
-            .tab_index(0)
-            .cursor_pointer();
-
-        if let Some(focus) = self.focus.clone() {
-            element = element.track_focus(&focus).on_mouse_down(
-                MouseButton::Left,
-                move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
-                    focus.focus(window, cx);
-                },
+                    element.relief_feedback(palette, selected, reduced, kind, motion.clone())
+                };
+            } else {
+                let travel = legend.clone();
+                let ink = cap_ink.clone();
+                element = button_interaction(
+                    element,
+                    key_focus,
+                    false,
+                    reduced,
+                    move |bounds, state, w| {
+                        if let Some(ink) = ink {
+                            ink.update_pose(state);
+                        }
+                        travel.set(if state.reduced {
+                            0.
+                        } else {
+                            1.12 * state.press
+                        });
+                        let mut cap = Cap::neutral(palette);
+                        cap.pressure = state.press;
+                        cap.hover = state.hover;
+                        cap.paint(bounds, radius, w);
+                    },
+                );
+            }
+        } else if choice.is_some() {
+            element = element.block_mouse_except_scroll().opacity(0.48);
+        } else if ceramic {
+            // Paint the same resting surface without any press listeners,
+            // focus handle or key binding.
+            element = element.block_mouse_except_scroll().child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, w, _| Cap::neutral(palette).paint(bounds, radius, w),
+                )
+                .absolute()
+                .inset_0(),
             );
+        } else {
+            element = element.opacity(0.48);
+            if raised {
+                element = element.bg(Cap::neutral(palette).base);
+            }
         }
-        if let Some(handler) = self.on_click {
-            element = element.on_click(move |event, window, cx| handler(event, window, cx));
-        }
-
         let mut content = div()
-            .id("face")
-            .relative()
+            .min_w_0()
+            .when(ceramic && !self.enabled && choice.is_none(), |d| {
+                d.opacity(0.48)
+            })
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(6.0));
-        if icon.is_none()
-            && let Some((lead_src, lead_size)) = self.leading_icon
+            .gap(px(6.));
+        let icon = |source, size| -> AnyElement {
+            let icon = Icon::new(source, size, text);
+            match motion.as_ref().or(cap_ink.as_ref()) {
+                Some(m) => icon.relief(m.clone(), palette).into_element(),
+                None => icon.into_element(),
+            }
+        };
+        if self.icon.is_none()
+            && let Some((src, size)) = self.leading_icon
         {
-            content = content.child(Icon::new(lead_src, lead_size, text).alpha(0.92).into_element());
+            content = content.child(icon(src, size));
         }
-        content = content.child(content_for(&icon, &label, text));
-        if tactile {
-            content = content.group_active(group, |style| style.top(px(0.5)).opacity(0.84));
-        }
-        if let Some(icon) = self.trailing_icon {
-            content = content.child(Icon::new(icon, 12.0, text).into_element());
+        content = if let Some((src, size)) = self.icon {
+            content.child(icon(src, size))
+        } else if let Some(m) = &motion {
+            content.child(crate::tabs::relief_label(self.label, text, palette, m.clone()))
+        } else {
+            content.child(div().min_w_0().truncate().child(self.label))
+        };
+        if let Some(src) = self.trailing_icon {
+            content = content.child(icon(src, 12.0));
         }
         if let Some(badge) = self.badge {
             content = content.child(
                 div()
-                    .rounded(px(RadiusScale::CHIP))
-                    .px(px(4.0))
-                    .border_1()
-                    .border_color(rgba(elevation.hairline))
+                    .flex_none()
                     .text_size(px(metrics.meta_size))
+                    .opacity(0.82)
                     .child(badge),
             );
         }
-        element.child(content)
+        match motion {
+            Some(m) => element.child(m.wrap(content)),
+            None => element.child(legend.wrap(content)),
+        }
     }
 }

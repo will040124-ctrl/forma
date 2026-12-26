@@ -492,53 +492,67 @@ impl AppState {
         cx.notify();
     }
 
-    pub(super) fn atlas_chart(&self, dims: Pt, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn chart_layer(
+        &self,
+        atlas: &Atlas,
+        dims: Pt,
+        plane: layers::Plane,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let [w, h] = dims;
         let day = self.theme_light;
-        let Some(sheet) = self.atlas.sheet.as_ref().cloned() else {
-            let loading = self.atlas.working || self.sonic.busy();
+        let Some(sheet) = atlas.sheet.as_ref().cloned() else {
+            let loading = atlas.working || self.sonic.busy();
+            let filtered_empty = atlas.filters.scope.as_ref().is_some_and(|scope| scope.is_empty());
             return div()
                 .w(px(w))
                 .h(px(h))
                 .flex()
+                .flex_col()
+                .gap(px(8.))
                 .items_center()
                 .justify_center()
                 .rounded(px(15.))
                 .bg(rgba(if day { 0xc3dadd88 } else { 0x0c223bbc }))
                 .text_color(rgb(self.palette().text))
-                .child(if self.sonic.paused() && !loading {
-                    "已暂停 · 恢复分析以生成地图"
+                .child(if filtered_empty {
+                    t("没有同时匹配这些标签的歌曲", "No tracks match these tags")
+                } else if self.sonic.paused() && !loading {
+                    t("已暂停 · 恢复分析以生成地图", "Paused · Resume analysis to build the map")
                 } else if loading || self.scan_rx.is_some() {
-                    "正在绘制曲库地图…"
+                    t("正在绘制曲库地图…", "Mapping your library…")
                 } else {
-                    "还没有可用的声音分析，请打开搜索曲库重试"
+                    t("还没有可用的声音分析，请打开搜索曲库重试", "No analysis yet. Open Search to retry.")
                 })
+                .when(filtered_empty, |d| d.child(self.atlas_button(
+                    "atlas:clear-empty", t("清空筛选", "Clear filters"), ButtonVariant::Tinted,
+                    |s, _, _| s.atlas.clear_filters(), cx,
+                )))
                 .into_any_element();
         };
         #[cfg(test)]
-        self.atlas.dimensions.set(dims);
-        let v = self.atlas.view;
+        atlas.dimensions.set(dims);
+        let v = plane.camera(atlas.view, w);
         let compact = h < 210. || w < 680.;
-        let overview = v.zoom < 1.52;
+        let overview = atlas.view.zoom < 1.52;
         let mut hits = Hits::new();
         let mut labels = Vec::<AnyElement>::new();
         let mut dots = Vec::new();
         let mut occupied = Vec::<[f32; 4]>::new();
         let map = &sheet.world;
+        let vocabulary = atlas.cloud.as_ref().map(|c| c.tags()).or(atlas.filters.index.as_deref());
         let ink = if day { 0x102b32 } else { 0xfff7d9 };
-        let current = self.atlas_current();
-        let chosen: BTreeSet<_> = self.atlas.choice.iter().copied().collect();
-        let marquee = self
-            .atlas
-            .drag
+        let current = self.layer_current(atlas);
+        let chosen: BTreeSet<_> = atlas.choice.iter().copied().collect();
+        let marquee = atlas.drag
             .filter(|d| d.moved() && d.box_mode)
             .map(Drag::rect);
-        let hover = self.atlas.motion.hover();
-        let spotlight = self.atlas.spotlight();
+        let hover = atlas.motion.hover();
+        let spotlight = atlas.spotlight();
         let zoom_mix = if self.reduced {
             if overview { 0. } else { 1. }
         } else {
-            smooth_progress(v.zoom, 1.28, 1.77)
+            smooth_progress(atlas.view.zoom, 1.28, 1.77)
         };
         let paper = self.atlas.motion.ink.value();
         let drawn = if self.reduced {
@@ -548,6 +562,11 @@ impl AppState {
         };
         let mut regions = Vec::new();
         if zoom_mix < 1. {
+            // A word belongs to the island only if all of it fits. Use the
+            // same font as the caption, including localized fallback glyphs.
+            let mut caption_font = gpui::TextStyle::default().font();
+            caption_font.weight = FontWeight::SEMIBOLD;
+            let mut measure = cx.text_system().line_wrapper(caption_font, px(12.));
             let brush = crate::lyrics_page::display_family(
                 cx.text_system(),
                 crate::lyrics_page::LyricStyle::Monet,
@@ -562,8 +581,33 @@ impl AppState {
                 }
                 let hot = hover[k];
                 let show_art = !compact && w > 705. && h > 245. && r.axes[1] * h * v.zoom > 52.;
+                let mut fits = |text: &str| {
+                    measure
+                        .should_truncate_line(text, px(width - 5.), "", gpui::TruncateFrom::End)
+                        .is_none()
+                };
+                let mut traits = String::new();
+                if show_art && h >= 330. && width >= 108.
+                    && let Some(index) = vocabulary
+                    && let Some(terms) = sheet.captions.get(k)
+                {
+                    for id in terms {
+                        let Some(tag) = index.tags.get(*id) else { continue };
+                        if tag.label() == atlas.names.title(r) { continue; }
+                        let keep = traits.len();
+                        if keep > 0 { traits.push_str("  "); }
+                        traits.push('#');
+                        traits.push_str(tag.label());
+                        if !fits(&traits) {
+                            traits.truncate(keep);
+                        } else if keep > 0 || width < 150. {
+                            break;
+                        }
+                    }
+                }
+                let third_line = !traits.is_empty();
                 let height = if show_art {
-                    94.
+                    if third_line { 113. } else { 94. }
                 } else if compact {
                     40.
                 } else {
@@ -574,15 +618,17 @@ impl AppState {
                     occupied.push(rect);
                     hits.push((rect, Hit::Land(k)));
                 }
-                let editing = self.atlas.naming.as_ref().filter(|edit| edit.index == k);
+                let editing = atlas.naming.as_ref().filter(|edit| edit.index == k);
                 let name = editing
                     .and_then(|edit| {
                         let value = edit.input.read(cx).value().trim();
                         (!value.is_empty() && value.len() <= 256).then_some(value)
                     })
-                    .unwrap_or_else(|| self.atlas.names.title(r));
+                    .unwrap_or_else(|| atlas.names.title(r));
                 let latin = name.is_ascii();
-                let face = if latin && cfg!(windows) {
+                let face = if atlas.filters.tagged {
+                    "Microsoft YaHei UI"
+                } else if latin && cfg!(windows) {
                     "Segoe Script"
                 } else {
                     brush
@@ -594,34 +640,40 @@ impl AppState {
                 } else {
                     24.
                 };
+                let playing = current.filter(|&i| map.locate(i).is_some_and(|(g, _)| g == k));
+                let prefix = if !show_art && playing.is_some() { 1. } else { 0. };
                 let units = name
                     .chars()
                     .map(|c| if c.is_ascii() { 0.67 } else { 1. })
                     .sum::<f32>();
                 let size =
                     scale
-                        .min((width - 5.) / units.max(1.))
-                        .max(if compact { 12. } else { 15. });
+                        .min((width - 5.) / (units + prefix).max(1.))
+                        .max(if compact && latin { 10. } else if compact || latin { 12. } else { 15. });
                 let count = r.members.len();
-                let playing = current.filter(|&i| map.locate(i).is_some_and(|(g, _)| g == k));
                 let picked = if chosen.is_empty() {
                     0
                 } else {
                     r.members.iter().filter(|i| chosen.contains(i)).count()
                 };
+                let tracks = crate::i18n::tracks(count);
                 let description = if picked > 0 {
-                    format!("已选 {picked} / {count}")
-                } else if let Some(bpm) = r.bpm.filter(|_| width > 142. && !compact) {
-                    format!("{count} 首  ·  {bpm} BPM")
+                    let selected = crate::ui_format!("已选 {picked} / {count}", "{picked} / {count} selected");
+                    if fits(&selected) { selected } else { format!("✓ {picked}/{count}") }
+                } else if let Some(bpm) = r.bpm.filter(|_| !compact) {
+                    let tempo = format!("{tracks}  ·  {bpm} BPM");
+                    if fits(&tempo) { tempo } else { tracks }
                 } else {
-                    format!("{count} 首")
+                    tracks
                 };
                 let reveal = if self.reduced {
                     1.
                 } else {
                     smooth_progress(paper, 0.10 + 0.028 * k as f32, 0.80 + 0.025 * k as f32)
                 };
-                let rise = 9. * (1. - reveal) - 3.0 * hot - 8. * zoom_mix;
+                let handoff = smooth_progress(plane.ink, 0.025 * k as f32, 0.84 + 0.02 * k as f32);
+                let rise = 9. * (1. - reveal) - 3.0 * hot - 8. * zoom_mix
+                    + 5. * (1. - handoff);
                 let plate = div()
                     .absolute()
                     .left(px(rect[0]))
@@ -633,7 +685,7 @@ impl AppState {
                     .justify_center()
                     .items_center()
                     .gap(px(if compact { 0. } else { 1. }))
-                    .opacity((1. - zoom_mix) * reveal)
+                    .opacity((1. - zoom_mix) * reveal * handoff)
                     .text_color(rgb(ink))
                     .when(show_art, |d| {
                         // Foreground sleeve follows the hovered search result or playing
@@ -646,12 +698,12 @@ impl AppState {
                         let mut ids: Vec<usize> = Vec::new();
                         for i in std::iter::once(lead).chain(r.members.iter().copied().take(7)) {
                             if ids.contains(&i)
-                                || ids.iter().any(|&j|self.same_sleeve(i,j))
+                                || ids.iter().any(|&j|self.layer_same_sleeve(atlas, i, j))
                             {
                                 continue;
                             }
                             ids.push(i);
-                            let cover = self.atlas_cover(i);
+                            let cover = self.layer_cover(atlas, i);
                             if i == lead || cover.is_some() {
                                 covers.push(cover);
                             }
@@ -724,6 +776,11 @@ impl AppState {
                                 name.to_owned()
                             }),
                     )
+                    .when(third_line, |d| d.child(
+                        div().max_w_full().truncate().text_size(px(12.))
+                            .line_height(px(16.)).font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color_alpha(ink, 224)).child(traits)
+                    ))
                     .child(
                         div()
                             .max_w_full()
@@ -736,12 +793,12 @@ impl AppState {
                 regions.push(plate.into_any_element());
             }
         }
-        let inset = locator(dims, v.zoom).filter(|_| !self.atlas.select_box && marquee.is_none());
+        let inset = locator(dims, v.zoom).filter(|_| !atlas.select_box && marquee.is_none());
         if let Some(rect) = inset {
             occupied.push(rect);
         }
         let selection_count = marquee.map(|rect| {
-            let additive = self.atlas.drag.is_some_and(|d| d.add);
+            let additive = atlas.drag.is_some_and(|d| d.add);
             let inside_count = map
                 .points
                 .iter()
@@ -778,7 +835,7 @@ impl AppState {
                 continue;
             }
             let i = pin.song;
-            let hot = pin.highlighted || self.atlas.pack.is_some_and(|(song, _)| song == i);
+            let hot = pin.highlighted || atlas.pack.is_some_and(|(song, _)| song == i);
             let pack = pin.count > 1;
             let r = if overview {
                 if hot { 4.2 } else { 2.7 }
@@ -796,11 +853,11 @@ impl AppState {
             nodes.push(frame);
             let art = if !overview && !pack && sleeves < 26 {
                 sleeves += 1;
-                self.atlas_cover(i)
+                self.layer_cover(atlas, i)
             } else {
                 None
             };
-            let lift = self.atlas.motion.lift(i);
+            let lift = atlas.motion.lift(i);
             let radius = if overview {
                 r
             } else {
@@ -823,7 +880,7 @@ impl AppState {
                         .left(px(x - r))
                         .top(px(y - r))
                         .size(px(r * 2.))
-                        .opacity(zoom_mix)
+                        .opacity(zoom_mix * plane.ink)
                         .flex()
                         .items_center()
                         .justify_center()
@@ -841,9 +898,11 @@ impl AppState {
             }
         }
         for (i, x, y, r) in taken {
-            let Some(song)=self.atlas_label(i) else {continue;};
+            let Some(song)=self.layer_label(atlas, i) else {continue;};
             let title = song.title;
-            let subtitle = if !song.artist.trim().is_empty()
+            let subtitle = if let Some(tags) = vocabulary && !tags.row(i).is_empty() {
+                format!("{} · {}", tags.labels(i, 2), song.artist)
+            } else if !song.artist.trim().is_empty()
                 && !song.album.trim().is_empty()
                 && song.artist != song.album
             {
@@ -899,9 +958,9 @@ impl AppState {
                     .absolute()
                     .left(px(rect[0]))
                     .top(px(
-                        rect[1] + (1. - zoom_mix) * 6. - self.atlas.motion.lift(i) * 2.
+                        rect[1] + (1. - zoom_mix) * 6. - atlas.motion.lift(i) * 2.
                     ))
-                    .opacity(zoom_mix)
+                    .opacity(zoom_mix * plane.ink)
                     .w(px(wid))
                     .h(px(ht))
                     .rounded(px(if card { 10. } else { 6. }))
@@ -941,14 +1000,14 @@ impl AppState {
             );
         }
         let hits = Rc::new(hits);
-        let moving = self.atlas.flight.is_some();
+        let moving = plane.interactive && atlas.flight.is_some();
         let progress = if self.snap.duration > 0. && self.snapshot_matches_track(&self.snap) {
             Some((self.snap.position / self.snap.duration).clamp(0., 1.) as f32)
         } else {
             None
         };
         #[cfg(windows)]
-        let gpu = self.atlas.gpu.clone();
+        let gpu = atlas.gpu.clone();
         #[cfg(windows)]
         let detail = {
             let live = current
@@ -962,19 +1021,23 @@ impl AppState {
                 live.map_or(-1., |i| i as f32),
             ]
         };
-        let origin = self.atlas.origin.clone();
+        let origin = atlas.origin.clone();
         let mouse = hits.clone();
         let up = hits.clone();
         let rename = hits.clone();
         div()
-            .id("atlas:land")
+            .id(if plane.interactive { "atlas:land" } else if atlas.cloud.is_some() {
+                "atlas:online-paper"
+            } else {
+                "atlas:local-paper"
+            })
             .opacity(drawn)
             .relative()
             .w(px(w))
             .h(px(h))
             .overflow_hidden()
             .flex_none()
-            .cursor(
+            .when(plane.interactive, |d| d.cursor(
                 if self.atlas.select_box || self.atlas.drag.is_some_and(|d| d.box_mode) {
                     gpui::CursorStyle::Crosshair
                 } else if self.atlas.drag.is_some() {
@@ -1088,9 +1151,13 @@ impl AppState {
                 cx.listener(move |s, e: &MouseUpEvent, _, cx| {
                     s.release_atlas(e.position, dims, &hits, true, cx)
                 }),
-            )
+            ))
             .child(
-                canvas(
+                {
+                    let sheet = sheet.clone();
+                    #[cfg(windows)]
+                    let gpu = gpu.clone();
+                    canvas(
                     move |b, _, _| origin.set([b.origin.x.into(), b.origin.y.into()]),
                     move |b, _, win, _| {
                         if let Some((img, _)) = &sheet.print {
@@ -1112,6 +1179,16 @@ impl AppState {
                             gpu.paint(win, b, &sheet, v, detail, 16., hover);
                         }
                         draw_passages(win, b, &sheet, v, dims, day);
+                    },
+                    )
+                    .absolute()
+                    .inset_0()
+                },
+            )
+            .child(
+                div().absolute().inset_0().opacity(plane.ink).child(canvas(
+                    |_, _, _| (),
+                    move |b, _, win, _| {
                         for (pos, r, hot, art, pack, active) in dots {
                             if pack && !overview {
                                 let area = Bounds::new(
@@ -1161,7 +1238,7 @@ impl AppState {
                     },
                 )
                 .absolute()
-                .inset_0(),
+                .inset_0()),
             )
             .children(regions)
             .children(labels)
@@ -1191,7 +1268,7 @@ impl AppState {
                         .line_height(px(24.))
                         .text_color(rgb(0xfff7da))
                         .text_center()
-                        .child(format!("{} 首", selection_count.unwrap_or(0))),
+                        .child(crate::i18n::tracks(selection_count.unwrap_or(0))),
                 )
             })
             .into_any_element()
@@ -1273,9 +1350,13 @@ mod tests {
         let world = world(500);
         let sheet = Sheet {
             coast: terrain::Shore::new(&world),
+            captions: vec![],
             world,
             print: None,
             revision: 1,
+            tag_revision: 0,
+            analyzed: 0,
+            tagged: false,
         };
         let mut atlas = Atlas {
             sheet: Some(Rc::new(sheet)),

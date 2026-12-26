@@ -63,6 +63,12 @@ pub struct LocalPlaylist {
     pub id: String,
     pub name: String,
     #[serde(default)]
+    pub folder: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub cover: Option<PathBuf>,
+    #[serde(default)]
     pub tracks: Vec<TrackKey>,
     #[serde(default)]
     pub created_ms: i64,
@@ -128,6 +134,9 @@ impl PlaylistStore {
         self.playlists.push(LocalPlaylist {
             id: id.clone(),
             name,
+            description: String::new(),
+            folder: String::new(),
+            cover: None,
             tracks: Vec::new(),
             created_ms: ts,
             updated_ms: ts,

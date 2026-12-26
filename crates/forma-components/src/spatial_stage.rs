@@ -34,6 +34,7 @@ pub struct SpatialStage {
     id: ElementId,
     canvas: SpatialCanvas,
     ticker: SpatialTicker,
+    reduced: bool,
     semantic: SemanticZoom,
     items: Vec<SpatialItem>,
     selected: Option<u64>,
@@ -63,6 +64,7 @@ impl SpatialStage {
             id,
             canvas,
             ticker: SpatialTicker::new(),
+            reduced: false,
             semantic,
             items,
             selected: None,
@@ -85,10 +87,47 @@ impl SpatialStage {
         self
     }
 
+    /// Resize the camera and its hit target together. Preserve the visible
+    /// horizontal span and world-space centre after a user pan or zoom.
+    pub fn set_viewport(&mut self, width: f32, height: f32, cx: &mut Context<Self>) {
+        if !width.is_finite() || !height.is_finite() { return; }
+        let size = [width.max(100.), height.max(100.)];
+        if size == [self.width, self.height] && size == self.canvas.viewport { return; }
+        let ratio = size[0] / self.canvas.viewport[0].max(1.);
+        [self.width, self.height] = size;
+        self.canvas.viewport = size;
+        self.canvas.zoom_to(self.canvas.zoom.target * ratio);
+        self.settle_camera();
+        cx.notify();
+    }
+
     pub fn semantic_zoom(mut self, thresholds: [f32; 3], band: f32) -> Self {
         self.semantic = SemanticZoom::new(thresholds, band);
         self.semantic.update(self.canvas.camera().zoom);
         self
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced = reduced;
+        if reduced {
+            self.settle_camera();
+        }
+        self
+    }
+
+    fn settle_camera(&mut self) {
+        self.canvas.settle_to_target();
+        self.semantic.update(self.canvas.camera().zoom);
+    }
+
+    pub fn set_reduced_motion(&mut self, reduced: bool, cx: &mut Context<Self>) {
+        if self.reduced != reduced {
+            self.reduced = reduced;
+            if reduced || cx.reduce_motion() {
+                self.settle_camera();
+            }
+            cx.notify();
+        }
     }
 
     pub fn follow_selection(mut self, zoom: f32) -> Self {
@@ -171,6 +210,9 @@ impl SpatialStage {
         );
         self.canvas.focus(rect.center(), zoom);
         self.semantic.update(zoom);
+        if self.reduced || cx.reduce_motion() {
+            self.settle_camera();
+        }
         cx.notify();
     }
 
@@ -183,15 +225,23 @@ impl SpatialStage {
     /// presets and tests; interaction normally drives this through `on_canvas`.
     pub fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         self.canvas.zoom_to(zoom);
-        self.semantic.update(zoom);
+        self.semantic.update(self.canvas.zoom.target);
+        if self.reduced || cx.reduce_motion() {
+            self.settle_camera();
+        }
         cx.notify();
     }
 }
 
 impl Render for SpatialStage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.ticker.tick(&mut self.canvas, window);
-        self.semantic.update(self.canvas.camera().zoom);
+        let reduced = self.reduced || cx.reduce_motion();
+        if reduced {
+            self.settle_camera();
+        } else {
+            self.ticker.tick(&mut self.canvas, window);
+            self.semantic.update(self.canvas.camera().zoom);
+        }
 
         let detail = self.detail.clone();
         let on_select = self.on_select.clone();
@@ -202,11 +252,16 @@ impl Render for SpatialStage {
             self.items.clone(),
             &self.focus,
             |this, next, _, cx| {
+                if this.canvas == next {
+                    return;
+                }
                 this.canvas = next;
+                this.semantic.update(next.camera().zoom);
                 cx.notify();
             },
         )
         .size(self.width, self.height)
+        .reduced_motion(reduced)
         .level(self.semantic.level())
         .selection_scale(self.selection_scale)
         .transparent_background(self.transparent_bg)
@@ -228,12 +283,12 @@ impl Render for SpatialStage {
                     handler(cx, id);
                 }
                 cx.notify();
-            })
-            .on_activate(move |_, id, _, cx| {
-                if let Some(handler) = on_activate.as_ref() {
-                    handler(cx, id);
-                }
             });
+        let viewport = if let Some(handler) = on_activate {
+            viewport.on_activate(move |_, id, _, cx| handler(cx, id))
+        } else {
+            viewport
+        };
 
         div()
             .flex()
@@ -254,6 +309,60 @@ mod tests {
 
     fn items() -> Vec<SpatialItem> {
         vec![SpatialItem::new(1, MorphRect::new(40.0, 40.0, 120.0, 80.0)).label("一")]
+    }
+
+    #[gpui::test]
+    fn a_pan_cannot_activate_and_an_enlarged_item_is_clickable_to_its_edge(cx: &mut TestAppContext) {
+        use gpui::{MouseButton, point, px};
+        use std::cell::Cell;
+
+        let selections = Rc::new(Cell::new(0));
+        let activations = Rc::new(Cell::new(0));
+        let (_, window) = cx.add_window_view(|_, cx| {
+            let choose = selections.clone();
+            let open = activations.clone();
+            SpatialStage::new(cx, "stage".into(), canvas(1.), items(), ControlPalette::LIGHT)
+                .size(400., 240.)
+                .selection_scale(1.25)
+                .reduced_motion(true)
+                .on_select(move |_, _| choose.set(choose.get() + 1))
+                .on_activate(move |_, _| open.set(open.get() + 1))
+        });
+        let center = point(px(100.), px(80.));
+        window.simulate_click(center, Default::default());
+        assert_eq!(selections.get(), 1);
+        let left = MouseButton::Left;
+        window.simulate_mouse_down(center, left, Default::default());
+        window.simulate_mouse_move(point(px(116.), px(80.)), left, Default::default());
+        window.simulate_mouse_move(center, left, Default::default());
+        window.simulate_mouse_up(center, left, Default::default());
+        assert_eq!(activations.get(), 0);
+        window.simulate_click(point(px(170.), px(80.)), Default::default());
+        assert_eq!(activations.get(), 1);
+        window.simulate_keystrokes("enter");
+        assert_eq!(activations.get(), 2);
+        assert_eq!(selections.get(), 1);
+    }
+
+    #[gpui::test]
+    fn motion_switch_stops_zoom_and_center_without_losing_target(cx: &mut TestAppContext) {
+        let stage = cx.new(|cx| {
+            SpatialStage::new(cx, "stage".into(), canvas(1.), items(), ControlPalette::DARK)
+        });
+        stage.update(cx, |stage, cx| {
+            let rect = stage.items[0].rect;
+            stage.focus_rect(rect, 20., cx);
+            assert_ne!(stage.zoom(), stage.zoom_target());
+            stage.set_reduced_motion(true, cx);
+            assert_eq!(stage.zoom(), stage.zoom_target());
+            assert_eq!(stage.canvas.center_now(), rect.center());
+            assert!(!stage.canvas.step(1. / 60.));
+            stage.set_zoom(1.35, cx);
+            assert_eq!(stage.zoom(), 1.35);
+            stage.set_reduced_motion(false, cx);
+            stage.set_zoom(2., cx);
+            assert!(stage.canvas.step(1. / 60.));
+        });
     }
 
     #[gpui::test]

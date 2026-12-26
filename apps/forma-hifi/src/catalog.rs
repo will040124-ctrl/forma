@@ -1,5 +1,6 @@
 //! A platform ID identifies one release. Titles/credits identify candidates
 //! for the version menu only. Automatic playback uses a much stricter test.
+use crate::i18n::text as tr;
 use crate::netease::{OnlineSong, Quality};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -102,38 +103,54 @@ fn base_title(text: &str) -> &str {
     value
 }
 pub(crate) fn family(title: &str, artist: &str) -> Option<Identity> {
-    let title = normalize(base_title(title));
+    recording_key(base_title(title), artist)
+}
+// Retain arrangement qualifiers for automatic choices. The broader family
+// above is only for presenting related versions together.
+pub(crate) fn recording_key(title: &str, artist: &str) -> Option<Identity> {
+    let title = normalize(title);
     let artist = credits(artist);
     if title.is_empty()
-        || artist.is_empty()
-        || matches!(
-            artist.as_str(),
-            "variousartists" | "未知" | "未知艺术家" | "群星" | "unknown" | "unknownartist"
-        )
+        || artist.split('/').any(|name| {
+            matches!(
+                name,
+                "" | "variousartists"
+                    | "未知"
+                    | "未知艺术家"
+                    | "未知艺人"
+                    | "未知歌手"
+                    | "群星"
+                    | "unknown"
+                    | "unknownartist"
+            )
+        })
     {
         return None;
     }
     Some((title, artist))
 }
+pub(crate) fn matching_duration(a: f64, b: f64) -> bool {
+    a.is_finite()
+        && b.is_finite()
+        && a > 0.
+        && b > 0.
+        && (a - b).abs() <= 2.0_f64.min(a.min(b) * 0.035)
+}
 pub(crate) fn same_recording(a: &OnlineSong, b: &OnlineSong) -> bool {
-    a.duration.is_finite()
-        && b.duration.is_finite()
-        && a.duration > 0.
-        && b.duration > 0.
-        && (a.duration - b.duration).abs() <= 2.0_f64.min(a.duration.min(b.duration) * 0.035)
-        && normalize(&a.title) == normalize(&b.title)
-        && family(&a.title, &a.artist).is_some_and(|key| Some(key) == family(&b.title, &b.artist))
+    matching_duration(a.duration, b.duration)
+        && recording_key(&a.title, &a.artist)
+            .is_some_and(|key| Some(key) == recording_key(&b.title, &b.artist))
 }
 pub(crate) fn short(id: &str) -> &'static str {
-    crate::music_sources::find(id).map_or("在线", |p| p.short)
+    crate::music_sources::find(id).map_or(tr("在线", "Online"), |p| p.display_short())
 }
 pub(crate) fn quality_name(q: Quality) -> &'static str {
     match q {
         Quality::Hires => "Hi-Res",
-        Quality::Lossless => "无损",
-        Quality::Ultra => "极高",
-        Quality::High => "高",
-        Quality::Standard => "标准",
+        Quality::Lossless => tr("无损", "Lossless"),
+        Quality::Ultra => tr("极高", "Ultra"),
+        Quality::High => tr("高", "High"),
+        Quality::Standard => tr("标准", "Standard"),
     }
 }
 #[derive(Default)]
@@ -168,12 +185,23 @@ impl Results {
             ..Self::default()
         };
     }
+    #[cfg(test)]
     pub fn accept(
         &mut self,
         provider: String,
         levels: Vec<Quality>,
         result: Result<Vec<OnlineSong>, String>,
         query: &str,
+    ) -> bool {
+        self.accept_with_splits(provider, levels, result, query, |_| false)
+    }
+    pub fn accept_with_splits(
+        &mut self,
+        provider: String,
+        levels: Vec<Quality>,
+        result: Result<Vec<OnlineSong>, String>,
+        query: &str,
+        split: impl Fn(&OnlineSong) -> bool,
     ) -> bool {
         if !self.providers.contains(&provider) || self.pages.contains_key(&provider) {
             return false;
@@ -188,6 +216,10 @@ impl Results {
             }
         };
         self.pages.insert(provider, page);
+        self.regroup(query, split);
+        true
+    }
+    pub fn regroup(&mut self, query: &str, split: impl Fn(&OnlineSong) -> bool) {
         let needle = normalize(query);
         let mut all = Vec::new();
         let mut seen = HashSet::new();
@@ -227,7 +259,9 @@ impl Results {
         let mut lookup: HashMap<Identity, usize> = HashMap::new();
         for (i, g) in groups.iter().enumerate() {
             let s = g.chosen();
-            if let Some(key) = family(&s.title, &s.artist) {
+            if !split(s)
+                && let Some(key) = family(&s.title, &s.artist)
+            {
                 lookup.insert(key, i);
             }
             assigned.extend(g.versions.iter().map(identity));
@@ -236,7 +270,9 @@ impl Results {
             if !assigned.insert(identity(s)) {
                 continue;
             }
-            let index = if let Some(key) = family(&s.title, &s.artist) {
+            let index = if !split(s)
+                && let Some(key) = family(&s.title, &s.artist)
+            {
                 *lookup.entry(key).or_insert(groups.len())
             } else {
                 groups.len()
@@ -247,7 +283,34 @@ impl Results {
             groups[index].versions.push(s.clone());
         }
         self.groups = groups;
-        true
+    }
+    pub fn apply_preferences(&mut self, preferred: impl Fn(&OnlineSong) -> bool) {
+        // Once the user is interacting with these rows, late responses can
+        // add versions but must not change what a click or Enter would play.
+        if self.pinned {
+            return;
+        }
+        for group in &mut self.groups {
+            if group.versions.len() < 2 {
+                continue;
+            }
+            let default = &group.versions[0];
+            group.picked = group
+                .versions
+                .iter()
+                .enumerate()
+                .filter(|(i, song)| *i == 0 || same_recording(default, song))
+                .min_by_key(|(_, song)| {
+                    (
+                        !preferred(song),
+                        self.providers
+                            .iter()
+                            .position(|id| id == &song.provider)
+                            .unwrap_or(usize::MAX),
+                    )
+                })
+                .map_or(0, |(i, _)| i);
+        }
     }
     pub fn failure(&self, provider: &str) -> Option<&str> {
         self.failed
@@ -266,9 +329,9 @@ impl Results {
         let reason = if self.failed.iter().all(|(_, e)| e == first) {
             first.as_str()
         } else {
-            "连接异常"
+            tr("连接异常", "Connection error")
         };
-        Some(format!("{} · {reason}", names.join("、")))
+        Some(format!("{} · {reason}", names.join(tr("、", ", "))))
     }
     pub fn toggle(&mut self, index: usize) {
         if index < self.groups.len() {
@@ -357,6 +420,35 @@ pub(crate) fn fixture(
 mod tests {
     use super::*;
     #[test]
+    fn priority_can_override_page_rank_but_never_rejoins_a_split_version() {
+        let mut r = Results {
+            providers: vec!["qq".into(), "netease".into(), "kugou".into()],
+            ..Default::default()
+        };
+        let song = |p| fixture(p, "1", "星火", "山", 200.);
+        assert!(r.accept("netease".into(), vec![], Ok(vec![song("netease")]), "星火"));
+        let other = fixture("qq", "2", "另一首", "山", 180.);
+        assert!(r.accept("qq".into(), vec![], Ok(vec![other, song("qq")]), "星火"));
+        r.apply_preferences(|_| false);
+        assert_eq!(r.chosen()[0].provider, "qq");
+        let split = |s: &OnlineSong| s.provider == "qq";
+        r.regroup("星火", split);
+        assert_eq!(r.groups.len(), 3);
+        r.toggle(1);
+        assert!(r.accept_with_splits(
+            "kugou".into(),
+            vec![],
+            Ok(vec![song("kugou")]),
+            "星火",
+            split
+        ));
+        assert_eq!(r.groups[1].versions.len(), 1);
+        assert_eq!(r.groups[0].versions.len(), 2);
+        r.pinned = false;
+        r.regroup("星火", |_| false);
+        assert_eq!(r.groups[0].versions.len(), 3);
+    }
+    #[test]
     fn merging_does_not_imply_safe_substitution() {
         let a = fixture("qq", "1", "星火", "海 / 山", 228.);
         let mut b = fixture("kugou", "1", "星 火", "山、海", 228.45);
@@ -383,6 +475,104 @@ mod tests {
         }
         assert_eq!(family("雾", "未知艺术家"), None);
         assert_eq!(family("()", ""), None);
+    }
+    #[test]
+    fn recording_keys_keep_arrangements_and_require_known_credits_and_duration() {
+        assert_eq!(
+            recording_key("星 火 (LIVE)", "山 / 海 / 山"),
+            recording_key("星火（Live）", "海、山")
+        );
+        assert_ne!(
+            recording_key("星火 (Live)", "山"),
+            recording_key("星火", "山")
+        );
+        for credit in [
+            "",
+            " / ",
+            "未知艺术家",
+            "未知歌手",
+            "群星",
+            "Unknown Artist",
+        ] {
+            assert_eq!(recording_key("星火", credit), None);
+        }
+        assert_eq!(recording_key("…", "山"), None);
+        assert!(matching_duration(200., 202.));
+        assert!(!matching_duration(202.01, 200.));
+        assert!(matching_duration(20., 20.69));
+        assert!(!matching_duration(20.71, 20.));
+        for invalid in [0., -1., f64::INFINITY, f64::NAN] {
+            assert!(!matching_duration(invalid, invalid));
+        }
+    }
+    #[test]
+    fn preference_requires_an_actual_matching_release_in_either_response_order() {
+        for order in [["qq", "netease"], ["netease", "qq"]] {
+            let mut r = Results {
+                providers: vec!["qq".into(), "netease".into()],
+                ..Default::default()
+            };
+            for provider in order {
+                let mut songs = vec![fixture(provider, "1", "星火", "山", 200.)];
+                if provider == "netease" {
+                    songs.push(fixture(provider, "2", "星 火", "山", 201.));
+                }
+                assert!(r.accept(provider.into(), vec![], Ok(songs), "星火"));
+                r.apply_preferences(|s| s.provider == "netease" && s.id == "2");
+                assert_eq!(r.groups.len(), 1);
+                let chosen = r.groups[0].chosen();
+                if r.finished() || provider == "netease" {
+                    assert_eq!(
+                        (chosen.provider.as_str(), chosen.id.as_str()),
+                        ("netease", "2")
+                    );
+                } else {
+                    assert_eq!(chosen.provider, "qq");
+                }
+            }
+        }
+    }
+    #[test]
+    fn preference_cannot_turn_a_studio_recording_into_another_arrangement() {
+        let mut r = Results {
+            providers: vec!["qq".into(), "netease".into()],
+            ..Default::default()
+        };
+        let studio = fixture("qq", "1", "星火", "山", 200.);
+        let others = vec![
+            fixture("netease", "1", "星火 (Live)", "山", 200.),
+            fixture("netease", "2", "星火（伴奏）", "山", 200.),
+            fixture("netease", "3", "星火", "山", 203.),
+            fixture("netease", "4", "星火", "山", 0.),
+        ];
+        assert!(r.accept("qq".into(), vec![], Ok(vec![studio]), "星火"));
+        assert!(r.accept("netease".into(), vec![], Ok(others), "星火"));
+        assert_eq!(r.groups[0].versions.len(), 5);
+        r.apply_preferences(|s| s.provider == "netease");
+        assert_eq!(r.groups[0].chosen().provider, "qq");
+    }
+    #[test]
+    fn late_preference_respects_expansion_and_temporary_selection() {
+        let mut r = Results {
+            providers: vec!["qq".into(), "netease".into(), "kugou".into()],
+            ..Default::default()
+        };
+        let songs = vec![
+            fixture("qq", "1", "星火", "山", 200.),
+            fixture("qq", "2", "星火", "山", 201.),
+        ];
+        assert!(r.accept("qq".into(), vec![], Ok(songs), "星火"));
+        r.toggle(0);
+        let preferred = fixture("netease", "1", "星火", "山", 200.);
+        assert!(r.accept("netease".into(), vec![], Ok(vec![preferred]), "星火"));
+        r.apply_preferences(|s| s.provider == "netease");
+        assert_eq!(r.groups[0].picked, 0);
+        assert_eq!(r.groups[0].versions.len(), 3);
+        assert_eq!(r.select(0, 1).unwrap().id, "2");
+        r.toggle(0);
+        assert!(r.accept("kugou".into(), vec![], Ok(vec![]), "星火"));
+        r.apply_preferences(|s| s.provider == "netease");
+        assert_eq!(r.groups[0].chosen().id, "2");
     }
     #[test]
     fn slow_results_merge_without_retargeting_an_expanded_row() {

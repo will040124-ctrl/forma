@@ -8,6 +8,7 @@ mod desktop;
 mod win_shell;
 mod desktop_lyrics;
 mod hub;
+mod i18n;
 mod immersive;
 mod library_mgr;
 mod local_artwork;
@@ -19,14 +20,18 @@ mod lyrics_page;
 mod media_controls;
 mod music_map;
 mod sonic;
+mod lyric_ink;
 mod nebbia_ink;
 mod netease;
 mod music_sources;
 mod catalog;
 mod source_plugins;
+mod downloads;
+mod offline;
 mod online_audio;
 mod playback_motion;
 mod seek_preview;
+mod scene_engine;
 mod state;
 mod surface_preferences;
 mod timing;
@@ -52,7 +57,7 @@ fn audition_style(args: &[String]) -> lyrics_page::LyricStyle {
         .and_then(|pair| {
             // Nebbia writes directly onto the rainy glass, outside the reel renderer.
             LyricStyle::CURATED.into_iter().find(|style| {
-                style.id() == pair[1] && (style.has_performance() || *style == LyricStyle::Nebbia)
+                style.id() == pair[1] && (style.has_performance() || matches!(style, LyricStyle::Nebbia | LyricStyle::Doom))
             })
         })
         .unwrap_or(LyricStyle::Monet)
@@ -67,8 +72,13 @@ fn main() {
     let preview_style = audition_style(&args);
     #[cfg(windows)]
     let atlas_preview = args.iter().any(|a| a == "--preview-atlas");
+    let relief_preview = args.iter().any(|a| a == "--preview-relief");
+    let material_preview = relief_preview || args.iter().any(|a| a == "--preview-materials");
+    let controls_preview = cfg!(windows)
+        && (material_preview || args.iter().any(|a| a == "--preview-controls"))
+        && !args.iter().any(|a| matches!(a.as_str(), "--preview-lyrics" | "--preview-atlas"));
     #[cfg(windows)]
-    let space_preview = !atlas_preview && !args.iter().any(|a| a == "--preview-lyrics")
+    let space_preview = !atlas_preview && !controls_preview && !args.iter().any(|a| a == "--preview-lyrics")
         && args.iter().any(|a| a == "--preview-space");
     #[cfg(not(windows))]
     let space_preview = false;
@@ -88,8 +98,9 @@ fn main() {
         }
     }
     #[cfg(windows)]
-    let (preview, _profile) = if atlas_preview {
-        let Ok(profile) = tempfile::Builder::new().prefix("forma-atlas-").tempdir() else {
+    let (preview, isolated_profile) = if atlas_preview || controls_preview {
+        let prefix = if controls_preview { "forma-controls-" } else { "forma-atlas-" };
+        let Ok(profile) = tempfile::Builder::new().prefix(prefix).tempdir() else {
             return;
         };
         // Isolated audition. Never read or write the normal player profile.
@@ -133,7 +144,13 @@ fn main() {
     // Auditions run in an isolated profile and never take the regular
     // player's tray, keyboard shortcuts or activation endpoint.
     #[cfg(windows)]
-    let service = if !atlas_preview && preview.is_none() && !args.iter().any(|s| s == "--capture-desktop-lyrics") {
+    let audition = isolated_profile.is_some();
+    #[cfg(windows)]
+    let relief_directory = isolated_profile.as_ref()
+        .filter(|_| controls_preview && relief_preview)
+        .map(|profile| profile.path().join("controls"));
+    #[cfg(windows)]
+    let service = if !audition && !args.iter().any(|s| s == "--capture-desktop-lyrics") {
         match win_shell::WinShell::start(space_preview) {
             Ok(win_shell::WinShellStartup::ActivatedExisting) => return,
             Ok(win_shell::WinShellStartup::Primary(shell)) => Some(Ok(shell)),
@@ -157,7 +174,10 @@ fn main() {
         .find(|pair| pair[0] == "--timing")
         .map(|pair| PathBuf::from(&pair[1]));
     let mut library_dirs: Vec<PathBuf> = Vec::new();
-    if let Some(i) = args.iter().position(|a| a == "--library") {
+    if controls_preview {
+        // Preview controls against an empty library, even with --library.
+        library_dirs.push(dir.clone());
+    } else if let Some(i) = args.iter().position(|a| a == "--library") {
         if let Some(v) = args.get(i + 1) {
             library_dirs.push(PathBuf::from(v));
         }
@@ -208,14 +228,28 @@ fn main() {
                 window_bounds: Some(WindowBounds::Maximized(restore)),
                 window_min_size: Some(size(px(640.0), px(420.0))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some(if space_preview { concat!("Forma · v", env!("CARGO_PKG_VERSION"), " 试听") } else { "forma" }.into()),
+                    title: Some(if controls_preview && relief_preview {
+                        "Forma · 按键体验"
+                    } else if controls_preview && material_preview {
+                        "Forma · 虹彩材质预览"
+                    } else if controls_preview {
+                        "Forma · 陶瓷控件预览"
+                    } else if space_preview {
+                        concat!("Forma · v", env!("CARGO_PKG_VERSION"), " 试听")
+                    } else {
+                        "forma"
+                    }.into()),
                     appears_transparent: cfg!(target_os = "windows"),
                     ..Default::default()
                 }),
                 ..Default::default()
             },
             |_, cx| cx.new(|cx| {
-                let mut state = AppState::new_with_dirs(cx, library_dirs.clone());
+                let mut state = if controls_preview && relief_preview {
+                    AppState::new_silent_review(cx, library_dirs[0].clone())
+                } else {
+                    AppState::new_with_dirs(cx, library_dirs.clone())
+                };
                 if let Some(path) = timing_path {
                     state.enable_timing(timing::Timing::open(path, started));
                 }
@@ -226,6 +260,8 @@ fn main() {
         #[cfg(windows)]
         if let Some(service) = service {
             desktop::attach(entity, service, cx);
+        } else if audition {
+            desktop::attach_preview(entity, cx);
         }
         cx.on_window_closed(move |cx, closed| {
             if closed == entity.window_id() {
@@ -247,11 +283,20 @@ fn main() {
         let _ = entity.update(cx, |s, window, cx| {
             s.timing_event("window_open");
             s.hub_focus.focus(window, cx);
+            cx.on_focus_lost(window, |_, w, cx| {
+                #[cfg(windows)]
+                if crate::desktop::mini_open(cx) { return; }
+                // A focused key can be removed when an operation finishes
+                // or a dependent setting closes. Keep Tab in its own panel.
+                if let Some(parent) = w.focus_lost_restore_target(cx) {
+                    parent.focus(w, cx);
+                }
+            }).detach();
             if open_desktop_lyrics {
                 s.toggle_desktop_lyrics(window, cx);
             }
             #[cfg(target_os = "windows")]
-            {
+            if !controls_preview {
                 let owner_mc = cx.weak_entity();
                 window.on_next_frame(move |window, cx| {
                     let _ = owner_mc.update(cx, |state, cx| {
@@ -293,6 +338,21 @@ fn main() {
             });
             let app = cx.entity();
             #[cfg(windows)]
+            if controls_preview {
+                if material_preview {
+                    if let Some(directory) = &relief_directory {
+                        s.prepare_preview(true, true, window, cx);
+                        if let Err(error) = s.preview_relief_tracks(directory, cx) {
+                            eprintln!("Could not prepare silent preview clips: {error}");
+                        }
+                    } else {
+                        s.preview_materials(true, window, cx);
+                    }
+                } else {
+                    s.preview_controls(window, cx);
+                }
+            }
+            #[cfg(windows)]
             if atlas_preview {
                 s.set_auto_scene(true, cx);
                 s.open_atlas(cx);
@@ -319,6 +379,10 @@ fn nebbia_audition_uses_rainy_night_and_preserves_existing_previews() {
     use lyrics_page::LyricStyle;
 
     let parse = |id: &str| audition_style(&["--preview-style".into(), id.into()]);
+    let relief = parse("doom");
+    assert_eq!(relief.id(), "doom");
+    assert_eq!(relief.paired_backdrop().id(), "relief");
+    assert!(relief.hides_side_cover() && !relief.is_scrolling());
     let rain = parse("nebbia");
     assert_eq!(rain, LyricStyle::Nebbia);
     assert_eq!(rain.paired_backdrop(), StageBackdropMode::NebbiaNight);

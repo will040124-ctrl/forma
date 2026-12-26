@@ -259,6 +259,29 @@ fn rapid_skips_share_request_and_stale_fm_cannot_take_over_daily(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn repeat_one_does_not_prefetch_or_consume_an_online_insertion(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let app = cx.new(|cx| AppState::new(cx, dir.path().to_owned()));
+    app.update(cx, |s, cx| {
+        let m = Mock::attach(s);
+        s.browsing_fm = false;
+        s.play_online(song(1), cx);
+        m.next_play(1);
+        s.queue_track(QueueTrack::Online(song(9)), QueuePlacement::Next, cx);
+        assert_eq!(s.online_prefetch_target(&song(1)).unwrap().id, "9");
+        s.repeat = RepeatMode::One;
+        s.refresh_playback_successor();
+        assert!(s.online_prefetch_target(&song(1)).is_none());
+        finish(s, cx);
+        m.next_play(1);
+        assert_eq!(s.manual_queue.len(), 3);
+        s.step_playback(1, cx);
+        m.next_play(9);
+        assert_eq!(s.manual_queue.len(), 2);
+    });
+}
+
+#[gpui::test]
 fn repeat_and_sleep_take_priority_over_fm(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let app = cx.new(|cx| AppState::new(cx, dir.path().to_owned()));

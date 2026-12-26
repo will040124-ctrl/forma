@@ -1,11 +1,13 @@
 // Audio URL prefetch and progressive disk downloads shared by native and LX sources.
 
-use crate::{AudioSource, Omni, OmniError, audio_ranges::RangeResource, cached_file, resolve_quality};
+mod partial;
+
+use crate::{AudioEntity, AudioPrefix, AudioSource, Omni, OmniError, audio_ranges::RangeResource, cached_file, resolve_quality};
 use folia_core::{AudioInput, AudioQuality, Download, Queue, Repeat, Track};
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -81,17 +83,51 @@ type SharedEntry = Arc<tokio::sync::Mutex<Entry>>;
 #[derive(Default)]
 struct DownloadDemand {
     listeners: usize,
+    playing: usize,
     finish: bool,
     stopping: bool,
 }
 
 /// Keeps a progressive download alive while a playback request still needs it.
 #[must_use = "keep the lease alive for the lifetime of the playback request"]
-pub struct PlaybackDownload(watch::Sender<DownloadDemand>);
+pub struct PlaybackDownload {
+    playing: bool,
+    demand: watch::Sender<DownloadDemand>,
+    progress: watch::Receiver<()>,
+    entity: Option<AudioEntity>,
+    restored: u64,
+}
+
+impl PlaybackDownload {
+    /// Drop an offline lease and wait for its private writer to close. If a
+    /// player owns or acquires this transfer, its writer belongs to the player.
+    pub async fn release(self) {
+        let mut progress = self.progress.clone();
+        let mut demand = self.demand.subscribe();
+        drop(self);
+        tokio::select! {
+            _ = demand.wait_for(|state| state.listeners > 0 || state.finish) => {}
+            _ = async { while progress.changed().await.is_ok() {} } => {}
+        }
+    }
+
+    /// A rewindable representation with a known size and a strong validator.
+    pub fn resume_entity(&self) -> Option<&AudioEntity> {
+        self.entity.as_ref()
+    }
+
+    /// Number of verified bytes that predated this HTTP transfer.
+    pub fn resumed_bytes(&self) -> u64 {
+        self.restored
+    }
+}
 
 impl Drop for PlaybackDownload {
     fn drop(&mut self) {
-        self.0.send_modify(|demand| demand.listeners -= 1);
+        self.demand.send_modify(|demand| {
+            demand.listeners -= 1;
+            demand.playing -= usize::from(self.playing);
+        });
     }
 }
 
@@ -100,18 +136,27 @@ struct AudioTransfer {
     input: AudioInput,
     demand: watch::Sender<DownloadDemand>,
     progress: watch::Receiver<()>,
+    entity: Option<AudioEntity>,
+    restored: u64,
 }
 
 impl AudioTransfer {
-    fn acquire(&self, load: Load) -> Option<PlaybackDownload> {
+    fn acquire(&self, load: Load<'_>) -> Option<PlaybackDownload> {
         match load {
-            Load::ScopedStream => self.demand.send_if_modified(|demand| {
+            Load::ScopedStream | Load::Archive(..) => self.demand.send_if_modified(|demand| {
                 if demand.stopping {
                     return false;
                 }
                 demand.listeners += 1;
+                demand.playing += usize::from(load.is_stream());
                 true
-            }).then(|| PlaybackDownload(self.demand.clone())),
+            }).then(|| PlaybackDownload {
+                playing: load.is_stream(),
+                demand: self.demand.clone(),
+                progress: self.progress.clone(),
+                entity: self.entity.clone(),
+                restored: self.restored,
+            }),
             Load::Stream | Load::Complete => {
                 // Existing playback callers and explicit downloads own this transfer until EOF.
                 self.demand.send_if_modified(|demand| {
@@ -284,6 +329,29 @@ impl Omni {
         self.read_track_input(track, preference, Load::ScopedStream, &[]).await
     }
 
+    /// Explicit download jobs can observe the writer before the decoder has
+    /// buffered its first frame. Ordinary playback always waits for its prefix.
+    pub async fn prepare_download_audio(
+        &self,
+        track: &Track,
+        preference: AudioQuality,
+        prefix: Option<&AudioPrefix>,
+    ) -> Result<(AudioInput, Option<PlaybackDownload>), OmniError> {
+        self.read_track_input(track, preference, Load::Archive(prefix, None), &[]).await
+    }
+
+    /// Share a live bandwidth budget across offline jobs. When a player
+    /// joins the same transfer, the playback buffer takes priority.
+    pub async fn prepare_limited_download_audio(
+        &self,
+        track: &Track,
+        preference: AudioQuality,
+        prefix: Option<&AudioPrefix>,
+        rate: &Arc<ArchiveRate>,
+    ) -> Result<(AudioInput, Option<PlaybackDownload>), OmniError> {
+        self.read_track_input(track, preference, Load::Archive(prefix, Some(rate)), &[]).await
+    }
+
     /// Compatibility for callers that need the complete file, including platform downloads.
     pub async fn fetch_track_audio(&self, track: &Track, preference: AudioQuality) -> Result<PathBuf, OmniError> {
         Ok(self.read_track_input(track, preference, Load::Complete, &[]).await?.0.path)
@@ -293,7 +361,7 @@ impl Omni {
         &self,
         track: &Track,
         quality: AudioQuality,
-        load: Load,
+        load: Load<'_>,
         failed: &[PathBuf],
     ) -> Result<LoadedAudio, OmniError> {
         loop {
@@ -314,7 +382,7 @@ impl Omni {
         &self,
         track: &Track,
         preference: AudioQuality,
-        load: Load,
+        load: Load<'_>,
         failed: &[PathBuf],
     ) -> Result<LoadedAudio, OmniError> {
         let song = track.online.as_ref().ok_or(OmniError::Unavailable)?;
@@ -349,7 +417,7 @@ impl Omni {
         &self,
         song: &folia_core::OnlineId,
         preference: AudioQuality,
-        load: Load,
+        load: Load<'_>,
         failed: &[PathBuf],
     ) -> Result<LoadedAudio, OmniError> {
         let provider = self.provider(&song.provider)?;
@@ -364,7 +432,7 @@ impl Omni {
             return Ok((path.into(), None));
         }
         if let Some(file) = provider.audio_file(song, level) {
-            if load == Load::Prefetch {
+            if matches!(load, Load::Prefetch) {
                 return Ok((PathBuf::new().into(), None));
             }
             let entry = self.audio_cache.entry(&key);
@@ -389,7 +457,7 @@ impl Omni {
         &self,
         key: &str,
         resolve: impl FnOnce() -> F,
-        load: Load,
+        load: Load<'_>,
     ) -> Result<LoadedAudio, OmniError> {
         let started = Instant::now();
         let dir = self.cache.path().join("audio");
@@ -433,10 +501,10 @@ impl Omni {
         tracing::debug!(
             song = key,
             resolve_ms = started.elapsed().as_secs_f64() * 1000.0,
-            prefetch = load == Load::Prefetch,
+            prefetch = matches!(load, Load::Prefetch),
             "playback address ready"
         );
-        if load == Load::Prefetch {
+        if matches!(load, Load::Prefetch) {
             return Ok((PathBuf::new().into(), None));
         }
         let (transfer, lease) = match self.download(key, source, started, load, &shared).await {
@@ -466,7 +534,7 @@ impl Omni {
         key: &str,
         source: &AudioSource,
         started: Instant,
-        load: Load,
+        load: Load<'_>,
         shared: &SharedEntry,
     ) -> Result<(AudioTransfer, Option<PlaybackDownload>), OmniError> {
         validate_extension(&source.extension)?;
@@ -477,44 +545,26 @@ impl Omni {
         let io_err = |source| OmniError::Io { path: path.clone(), source };
         std::fs::create_dir_all(&dir).map_err(io_err)?;
         let deadline = tokio::time::Instant::now() + DOWNLOAD_TIMEOUT;
-        let response = tokio::time::timeout_at(
-            deadline,
-            self.http.get(&source.url).header(reqwest::header::ACCEPT_ENCODING, "identity").send(),
-        )
-        .await
-        .map_err(|_| OmniError::AudioTimeout("response headers"))?
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|err| OmniError::Http(err.without_url()))?;
-        if response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
-            return Err(OmniError::Response("audio server returned an unsolicited partial response".into()));
+        let (prefix, rate) = match load {
+            Load::Archive(prefix, rate) => (prefix, rate.cloned()),
+            _ => (None, None),
+        };
+        let partial::Incoming { response, partial, writer, reader, resource, restored, total } =
+            partial::Incoming::open(&self.http, key, &name, source, &path, prefix, deadline).await?;
+        tracing::debug!(song = key, restored, headers_ms = started.elapsed().as_secs_f64() * 1000.0, "playback download started");
+        let entity = resource.as_ref().and_then(|resource| AudioEntity::identify(key, source, resource));
+        let download = Download::new(reader, total);
+        if restored > 0 {
+            download.publish(restored);
         }
-        tracing::debug!(song = key, headers_ms = started.elapsed().as_secs_f64() * 1000.0, "playback download started");
-        // Each writer owns its partial file, including when a second player shares this cache.
-        let (partial, writer) = loop {
-            let id = NEXT_PARTIAL_ID.fetch_add(1, Ordering::Relaxed);
-            let partial = dir.join(format!("{name}.{}.{id}.part", std::process::id()));
-            match File::create_new(&partial) {
-                Ok(file) => break (partial, file),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(io_err(error)),
-            }
-        };
-        let reader = match File::open(&partial) {
-            Ok(file) => file,
-            Err(error) => {
-                drop(writer);
-                let _ = std::fs::remove_file(&partial);
-                return Err(io_err(error));
-            }
-        };
-        let download = Download::new(reader, response.content_length());
-        let resource = RangeResource::from_response(self.http.clone(), &response);
         let ranges = resource.clone().map(|resource| resource.start(partial.clone(), download.clone()));
         let (progress, progress_signal) = watch::channel(());
         let transfer = AudioTransfer {
             input: AudioInput { path: path.clone(), download: Some(download.clone()) },
             demand: watch::Sender::new(DownloadDemand::default()),
             progress: progress_signal,
+            entity,
+            restored,
         };
         let lease = transfer.acquire(load);
         let demand = transfer.demand.clone();
@@ -526,7 +576,7 @@ impl Omni {
                 biased;
                 _ = access.changed.changed() => Err(OmniError::CacheMoving),
                 () = wait_until_unused(demand.clone()) => Err(OmniError::AudioCancelled),
-                result = write_download(response, writer, &download, &key, &path, started, deadline, resource.as_ref(), &progress) => result,
+                result = write_download(response, writer, &download, &key, &path, started, deadline, resource.as_ref(), &progress, rate.as_deref(), &demand) => result,
             };
             if let Some(ranges) = ranges {
                 ranges.abort();
@@ -584,15 +634,16 @@ fn failed_key(failed: &[PathBuf], key: &str) -> bool {
     })
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Load {
+#[derive(Clone, Copy)]
+enum Load<'a> {
     Prefetch,
     Stream,
     ScopedStream,
+    Archive(Option<&'a AudioPrefix>, Option<&'a Arc<ArchiveRate>>),
     Complete,
 }
 
-impl Load {
+impl Load<'_> {
     fn is_stream(self) -> bool {
         matches!(self, Self::Stream | Self::ScopedStream)
     }
@@ -607,7 +658,7 @@ fn playable_prefix(path: &std::path::Path) -> u64 {
     }
 }
 
-async fn ready(transfer: &AudioTransfer, load: Load) -> Result<AudioInput, OmniError> {
+async fn ready(transfer: &AudioTransfer, load: Load<'_>) -> Result<AudioInput, OmniError> {
     let input = &transfer.input;
     if let Some(download) = &input.download {
         let mut progress = transfer.progress.clone();
@@ -618,7 +669,7 @@ async fn ready(transfer: &AudioTransfer, load: Load) -> Result<AudioInput, OmniE
             if let Some(error) = error {
                 return Err(OmniError::Response(error));
             }
-            if done || load == Load::Prefetch || (load.is_stream() && bytes >= prefix) {
+            if done || matches!(load, Load::Prefetch | Load::Archive(..)) || (load.is_stream() && bytes >= prefix) {
                 break;
             }
             if closed {
@@ -628,6 +679,45 @@ async fn ready(transfer: &AudioTransfer, load: Load) -> Result<AudioInput, OmniE
         }
     }
     Ok(input.clone())
+}
+
+/// FIFO pacing on the response reader, independent of checkpoint bytes.
+/// The shared clock absorbs timer granularity but can't accrue idle credit.
+#[derive(Default)]
+pub struct ArchiveRate {
+    kib_per_second: AtomicU64,
+    next: tokio::sync::Mutex<Option<tokio::time::Instant>>,
+}
+
+impl ArchiveRate {
+    /// Zero disables pacing. Changes also apply to transfers already running.
+    pub fn set_kib_per_second(&self, kib: u64) {
+        self.kib_per_second.store(kib, Ordering::Relaxed);
+    }
+
+    async fn pace(&self, bytes: usize, demand: &watch::Sender<DownloadDemand>) {
+        let playing = || {
+            let state = demand.borrow();
+            state.playing > 0 || state.finish
+        };
+        if self.kib_per_second.load(Ordering::Relaxed) == 0 || playing() {
+            return;
+        }
+        // One bounded slice per turn keeps cancellation and the other
+        // readers responsive. A cancelled waiter reserves no future slots.
+        let mut next = self.next.lock().await;
+        let kib = self.kib_per_second.load(Ordering::Relaxed);
+        if kib == 0 || playing() {
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        let start = next.unwrap_or(now).max(now - Duration::from_millis(10));
+        let end = start + Duration::from_secs_f64(bytes as f64 / (kib as f64 * 1024.0));
+        if end > now {
+            tokio::time::sleep_until(end).await;
+        }
+        *next = Some(end);
+    }
 }
 
 async fn write_download(
@@ -640,10 +730,14 @@ async fn write_download(
     mut deadline: tokio::time::Instant,
     resource: Option<&RangeResource>,
     progress: &watch::Sender<()>,
+    rate: Option<&ArchiveRate>,
+    demand: &watch::Sender<DownloadDemand>,
 ) -> Result<(), OmniError> {
-    let expected = response.content_length();
+    // A 206 response advertises the suffix length. The decoder and the
+    // writer must both use the original whole-file size.
+    let expected = download.reader(Default::default()).content_len();
     let io_err = |source| OmniError::Io { path: path.to_owned(), source };
-    let mut bytes = 0_u64;
+    let mut bytes = file.stream_position().map_err(io_err)?;
     let prefix = playable_prefix(path);
     let mut retries = RECONNECT_ATTEMPTS;
     loop {
@@ -659,15 +753,21 @@ async fn write_download(
                 if bytes == 0 {
                     tracing::debug!(song = key, first_ms = started.elapsed().as_secs_f64() * 1000.0, "playback first audio bytes");
                 }
-                file.write_all(&chunk).map_err(io_err)?;
-                let reached_prefix = bytes < prefix && end >= prefix;
-                bytes = end;
-                download.publish(bytes);
-                if reached_prefix {
-                    progress.send_replace(());
-                }
-                if bytes >= prefix {
-                    deadline = tokio::time::Instant::now() + DOWNLOAD_TIMEOUT;
+                let budget = rate.filter(|r| r.kib_per_second.load(Ordering::Relaxed) > 0);
+                for slice in chunk.chunks(if budget.is_some() { 16 * 1024 } else { chunk.len() }) {
+                    if let Some(rate) = budget {
+                        rate.pace(slice.len(), demand).await;
+                    }
+                    file.write_all(slice).map_err(io_err)?;
+                    let reached_prefix = bytes < prefix && bytes + slice.len() as u64 >= prefix;
+                    bytes += slice.len() as u64;
+                    download.publish(bytes);
+                    if reached_prefix {
+                        progress.send_replace(());
+                    }
+                    if bytes >= prefix || budget.is_some() {
+                        deadline = tokio::time::Instant::now() + DOWNLOAD_TIMEOUT;
+                    }
                 }
                 continue;
             }

@@ -2,8 +2,8 @@
 //! all live here in the caller, exactly as `docs/library-usage.md` §3 requires.
 
 use forma_ui::{
-    ControlMetrics, ListControl, ListItem, MotionClock, ScrollModel, Table,
-    TableColumn, Tree, TreeRow, VirtualList,
+    ControlMetrics, ListControl, ListItem, MotionClock, ScrollModel, Table, TableColumn, Tree,
+    TreeRow, VirtualList,
 };
 use gpui::{AnyElement, Context, ElementId, Window, prelude::*};
 
@@ -15,30 +15,30 @@ const ROW_H: f32 = 44.0;
 const ROW_GAP: f32 = 4.0;
 const ROWS: usize = 200;
 
-const TABLE_COLUMNS: [(&str, f32); 3] = [("组件", 150.0), ("层", 70.0), ("键盘", 190.0)];
+const TABLE_COLUMNS: [(&str, f32); 3] = [("控件", 105.0), ("用途", 104.0), ("键盘操作", 202.0)];
 const TABLE_ROWS: [[&str; 3]; 8] = [
-    ["Button", "L2", "Space / Enter"],
-    ["Toggle", "L2", "Space / Enter"],
-    ["RadioGroup", "L2", "方向键 / Home / End"],
-    ["Slider", "L2", "方向键 / Home / End"],
-    ["Select", "L2", "Space / Esc / 方向键"],
-    ["Table", "L2", "方向键 / Home / End"],
-    ["Tree", "L2", "左右展开 / 上下移动"],
-    ["SpatialViewport", "L3", "点击 / 方向键 / Enter"],
+    ["按钮", "执行操作", "空格键或回车键"],
+    ["开关", "打开或关闭", "空格键或回车键"],
+    ["单选框", "选择一项", "方向键、Home、End"],
+    ["滑块", "调整数值", "方向键、Home、End"],
+    ["下拉框", "选择一项", "空格键、方向键、Esc"],
+    ["表格", "选择一行", "方向键、Home、End"],
+    ["树形目录", "展开与收起", "左右展开，上下移动"],
+    ["空间视图", "浏览卡片", "方向键、回车键"],
 ];
 
 /// `(label, depth, leaf)`. Depth-1 rows belong to the nearest preceding branch.
 const NODES: [(&str, usize, bool); 10] = [
-    ("crates", 0, false),
-    ("forma-core", 1, true),
-    ("forma-components", 1, true),
-    ("forma-ui", 1, true),
-    ("apps", 0, false),
-    ("forma-showcase", 1, true),
-    ("forma-studio", 1, true),
-    ("docs", 0, false),
-    ("library-usage.md", 1, true),
-    ("design-usage.md", 1, true),
+    ("播放列表", 0, false),
+    ("最近播放", 1, true),
+    ("我的收藏", 1, true),
+    ("稍后再听", 1, true),
+    ("本地音乐", 0, false),
+    ("已下载", 1, true),
+    ("已导入", 1, true),
+    ("主题歌单", 0, false),
+    ("清晨", 1, true),
+    ("夜晚", 1, true),
 ];
 
 pub struct DataState {
@@ -53,7 +53,10 @@ pub struct DataState {
 impl DataState {
     pub fn new(_cx: &mut Context<Showcase>) -> Self {
         Self {
-            scroll: ScrollModel::new(LIST_H, ROWS as f32 * (ROW_H + ROW_GAP)),
+            scroll: ScrollModel::new(
+                LIST_H,
+                VirtualList::new(ROWS, ROW_H, ROW_GAP).total_extent(),
+            ),
             clock: MotionClock::new(),
             list_selected: Some(0),
             table_selected: Some(0),
@@ -81,7 +84,15 @@ impl DataState {
 
     fn reveal(&mut self, index: usize) {
         let list = VirtualList::new(ROWS, ROW_H, ROW_GAP);
-        self.scroll.scroll_to(list.scroll_to_item(index, LIST_H));
+        let top = list.offset_for(index);
+        let bottom = top + ROW_H;
+        // Keep a fully visible choice under the pointer. Only move enough
+        // to bring a clipped row into view during keyboard navigation.
+        if top < self.scroll.offset {
+            self.scroll.scroll_to(top);
+        } else if bottom > self.scroll.offset + self.scroll.viewport {
+            self.scroll.scroll_to(bottom - self.scroll.viewport);
+        }
     }
 }
 
@@ -112,8 +123,8 @@ impl Showcase {
         let list = ui::section(
             palette,
             metrics,
-            "ListControl · 200 行虚拟滚动",
-            "只构建可见行；滚轮、拖拽滚动条与方向键都写回调用方的 ScrollModel",
+            "样本列表",
+            "滚动或拖动右侧滑块浏览 200 个样本。",
         )
         .child(
             ListControl::<Self>::new(
@@ -128,7 +139,7 @@ impl Showcase {
                 |this, index, _, cx| {
                     this.data.list_selected = Some(index);
                     this.data.reveal(index);
-                    this.say(format!("List::on_select · 第 {} 行", index + 1));
+                    this.say(format!("已选第 {} 个样本", index + 1));
                     cx.notify();
                 },
                 |this, event, _, cx| {
@@ -141,38 +152,43 @@ impl Showcase {
                         _ => None,
                     };
                     if let Some(index) = next {
+                        cx.stop_propagation();
                         this.data.list_selected = Some(index);
                         this.data.reveal(index);
-                        this.say(format!("List 键盘 · 第 {} 行", index + 1));
+                        this.say(format!("已选第 {} 个样本", index + 1));
                         cx.notify();
                     }
                 },
-                |this, offset, _, cx| {
-                    this.data.scroll.scroll_to(offset);
+                |this, ratio, _, cx| {
+                    this.data
+                        .scroll
+                        .scroll_to(ratio * this.data.scroll.max_offset());
                     cx.notify();
                 },
             )
             .selected(list_selected)
-            .size(LIST_W, LIST_H)
+            .size(if self.bench_width(window) < 891. { (self.bench_width(window) - 2. * metrics.card_padding).max(180.) } else { LIST_W }, LIST_H)
             .row_height(ROW_H, ROW_GAP)
+            .reduced_motion(self.reduced)
             .into_element(palette, metrics, cx),
         )
         .child(ui::readout(
             palette,
             metrics,
             format!(
-                "offset {:.0} / {:.0} · 选中 {}",
-                scroll.offset,
-                scroll.max_offset(),
-                list_selected.map(|i| format!("第 {} 行", i + 1)).unwrap_or("无".into()),
+                "已滚动 {:.0}% · 选中{}",
+                scroll.offset / scroll.max_offset().max(1.) * 100.,
+                list_selected
+                    .map(|i| format!("第 {} 行", i + 1))
+                    .unwrap_or("无".into()),
             ),
         ));
 
         let table = ui::section(
             palette,
             metrics,
-            "Table · 行选择",
-            "方向键与 Home / End 由组件提供，选中索引由调用方保存",
+            "键盘速查",
+            "用 ↑ ↓ 选择一行，Home 和 End 跳到首尾。",
         )
         .child(
             Table::<Self>::new(
@@ -190,9 +206,10 @@ impl Showcase {
             )
             .on_select(|this, row, _, cx| {
                 this.data.table_selected = Some(row);
-                this.say(format!("Table::on_select · {}", TABLE_ROWS[row][0]));
+                this.say(format!("已选择{}", TABLE_ROWS[row][0]));
                 cx.notify();
             })
+            .reduced_motion(self.reduced)
             .into_element(palette, metrics, cx),
         )
         .child(ui::readout(
@@ -200,17 +217,15 @@ impl Showcase {
             metrics,
             format!(
                 "选中 {}",
-                table_selected
-                    .map(|row| TABLE_ROWS[row][0])
-                    .unwrap_or("无")
+                table_selected.map(|row| TABLE_ROWS[row][0]).unwrap_or("无")
             ),
         ));
 
         let tree = ui::section(
             palette,
             metrics,
-            "Tree · 展开与选中",
-            "左右方向键展开/折叠，展开状态由调用方维护后重建可见行",
+            "树形目录",
+            "用 → 展开、← 收起，↑ ↓ 移动选择。",
         )
         .child(
             Tree::<Self>::new(
@@ -227,27 +242,41 @@ impl Showcase {
                     .get(index)
                     .map(|(id, _)| NODES[*id].0)
                     .unwrap_or("未知");
-                this.say(format!("Tree::on_select · {label}"));
+                this.say(format!("已选择{label}"));
                 cx.notify();
             })
             .on_toggle(|this, index, _, cx| {
-                let ids: Vec<usize> = this.data.visible_nodes().iter().map(|(id, _)| *id).collect();
+                let ids: Vec<usize> = this
+                    .data
+                    .visible_nodes()
+                    .iter()
+                    .map(|(id, _)| *id)
+                    .collect();
                 if let Some(id) = ids.get(index) {
-                    let branch = NODES[..=*id].iter().filter(|(_, depth, _)| *depth == 0).count();
+                    let branch = NODES[..=*id]
+                        .iter()
+                        .filter(|(_, depth, _)| *depth == 0)
+                        .count();
                     if branch > 0 && branch <= this.data.expanded.len() {
                         this.data.expanded[branch - 1] = !this.data.expanded[branch - 1];
-                        this.say(format!("Tree::on_toggle · {}", NODES[*id].0));
+                        let action = if this.data.expanded[branch - 1] {
+                            "展开"
+                        } else {
+                            "收起"
+                        };
+                        this.say(format!("已{action}{}", NODES[*id].0));
                     }
                 }
                 cx.notify();
             })
+            .reduced_motion(self.reduced)
             .into_element(palette, metrics, cx),
         )
         .child(ui::readout(
             palette,
             metrics,
             format!(
-                "可见 {} 行 · 选中 {}",
+                "共 {} 行 · 选中 {}",
                 node_ids.len(),
                 tree_selected
                     .and_then(|index| node_ids.get(index))
@@ -256,10 +285,17 @@ impl Showcase {
             ),
         ));
 
+        let stacked = self.bench_width(window) < 891.;
         ui::row(16.0)
-            .items_start()
-            .child(ui::column(16.0).flex_none().child(list))
-            .child(ui::column(16.0).flex_1().child(table).child(tree))
+            .items_start().w_full()
+            .when(stacked, |r| r.flex_col())
+            .child(
+                ui::column(16.0)
+                    .w(gpui::px(LIST_W + 2. * metrics.card_padding))
+                    .flex_none().when(stacked, |c| c.w_full())
+                    .child(list),
+            )
+            .child(ui::column(16.0).flex_1().when(stacked, |c| c.flex_none().w_full()).child(table).child(tree))
             .into_any_element()
     }
 }

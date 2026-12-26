@@ -41,7 +41,7 @@ pub(super) struct Levels {
 impl Levels {
     pub fn from_lufs(lufs: [f32; 2]) -> Result<Self, &'static str> {
         if lufs.iter().any(|v| !v.is_finite() || *v < -70.) {
-            return Err("选段接近静音，请更换起点");
+            return Err(crate::i18n::text("选段接近静音，请更换起点", "Almost silent. Choose another start point."));
         }
         let target = lufs[0].min(lufs[1]);
         Ok(Self {
@@ -59,36 +59,36 @@ pub(super) fn measure(
     let mut levels = [0.; 2];
     for i in 0..2 {
         if cancel.load(AtomicOrdering::Relaxed) {
-            return Err("已取消");
+            return Err(crate::i18n::text("已取消", "Cancelled"));
         }
         let key = &keys[i];
         let start = pair.begins[i] + key.cue_us.unwrap_or_default() as f64 / 1_000_000.;
-        let mut decoder = Decoder::open(&key.path).map_err(|_| "无法读取音源，请检查曲目文件")?;
+        let mut decoder = Decoder::open(&key.path).map_err(|_| crate::i18n::text("无法读取音源，请检查曲目文件", "Can’t read the source. Check the track file."))?;
         let rate = decoder.spec().sample_rate;
         let channels = usize::from(decoder.spec().channels);
         if rate == 0 || !(1..=2).contains(&channels) {
-            return Err("选段响度匹配支持单声道及立体声");
+            return Err(crate::i18n::text("选段响度匹配支持单声道及立体声", "Loudness matching supports mono and stereo."));
         }
         let actual = if start > 0. {
             decoder
                 .seek_position(start)
-                .map_err(|_| "无法定位到选段，请更换起点")?
+                .map_err(|_| crate::i18n::text("无法定位到选段，请更换起点", "Can’t seek to this range. Choose another start point."))?
         } else {
             0.
         };
         let mut skip = ((start - actual).max(0.) * rate as f64).round() as usize;
         let frames = (pair.duration * rate as f64).round() as usize;
         if frames > 12_000_000 {
-            return Err("采样率较高，请缩短选段");
+            return Err(crate::i18n::text("采样率较高，请缩短选段", "High sample rate. Choose a shorter range."));
         }
         let mut samples = Vec::with_capacity(frames * channels);
         let mut chunk = vec![];
         while samples.len() < frames * channels {
             if cancel.load(AtomicOrdering::Relaxed) {
-                return Err("已取消");
+                return Err(crate::i18n::text("已取消", "Cancelled"));
             }
             chunk.clear();
-            if decoder.next_chunk(&mut chunk).map_err(|_| "选段解码失败")? {
+            if decoder.next_chunk(&mut chunk).map_err(|_| crate::i18n::text("选段解码失败", "Decoding failed."))? {
                 break;
             }
             let ignored = skip.min(chunk.len() / channels);
@@ -97,7 +97,7 @@ pub(super) fn measure(
             samples.extend_from_slice(&take[..take.len().min(frames * channels - samples.len())]);
         }
         if samples.len() < frames * channels * 95 / 100 {
-            return Err("选段过短，请调整起点");
+            return Err(crate::i18n::text("选段过短，请调整起点", "Clip too short. Adjust the start point."));
         }
         levels[i] = analyze_loudness_and_dr(&samples, channels, rate).lufs;
     }

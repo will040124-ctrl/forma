@@ -26,12 +26,12 @@ impl LyricFont {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Auto => "随主题",
-            Self::Sans => "黑体",
-            Self::Light => "细黑",
-            Self::Round => "圆体",
-            Self::Marker => "漫黑",
-            Self::Display => "黄油体",
+            Self::Auto => crate::i18n::text("随主题", "Auto"),
+            Self::Sans => crate::i18n::text("黑体", "Sans"),
+            Self::Light => crate::i18n::text("细黑", "Light"),
+            Self::Round => crate::i18n::text("圆体", "Round"),
+            Self::Marker => crate::i18n::text("漫黑", "Ink"),
+            Self::Display => crate::i18n::text("黄油体", "Display"),
         }
     }
     fn id(self) -> &'static str {
@@ -264,18 +264,15 @@ pub(crate) fn specimen(
     typeface(window, style, choice, true, &probe(line), line.is_ascii()).font()
 }
 
-pub(super) fn typeface(
-    window: &Window,
+fn preferred_family(
     style: LyricStyle,
     choice: LyricFont,
-    hero: bool,
-    probe: &gpui::SharedString,
+    cjk: &'static [&'static str],
+    probe: &str,
     latin: bool,
-) -> TextStyle {
-    let mut face = window.text_style();
-    let (cjk, weight) = east_asian_face(style, choice, hero);
+) -> &'static [&'static str] {
     let japanese = probe.chars().any(|c| matches!(c,'ぁ'..='ヿ'|'ｦ'..='ﾟ'));
-    let preferred = if choice == LyricFont::Auto
+    if choice == LyricFont::Auto
         && matches!(
             style,
             LyricStyle::Roma
@@ -306,7 +303,64 @@ pub(super) fn typeface(
         }
     } else {
         cjk
-    };
+    }
+}
+
+pub(crate) const SPECIMEN_LINES: [(&str, f32); 4] = [
+    ("沿着海风，写一封信", 25.),
+    ("風のゆくえ", 17.),
+    ("A letter on the tide", 20.),
+    ("바람의 편지", 16.),
+];
+
+/// Register only the faces used by the four-line settings specimen. DirectWrite
+/// also builds Unicode fallback maps on first use. Prime those on a worker
+/// using its own line cache and the app's shared font cache.
+#[cfg(windows)]
+pub(crate) fn prepare_specimen(style: LyricStyle, choice: LyricFont, cx: &gpui::App) {
+    if !style.is_kinetic() {
+        return;
+    }
+    let system = cx.text_system().clone();
+    cx.background_executor()
+        .spawn(async move {
+            let text = gpui::WindowTextSystem::new(system);
+            let fonts = SPECIMEN_LINES.map(|(line, _)| {
+                resolve_face(
+                    &text, TextStyle::default(), style, choice, true, &probe(line), line.is_ascii(),
+                ).font()
+            });
+            // Adding a face invalidates the font ID cache. Resolve after
+            // all four lines have registered their families.
+            for face in fonts {
+                text.resolve_font(&face);
+            }
+        })
+        .detach();
+}
+
+pub(super) fn typeface(
+    window: &Window,
+    style: LyricStyle,
+    choice: LyricFont,
+    hero: bool,
+    probe: &gpui::SharedString,
+    latin: bool,
+) -> TextStyle {
+    resolve_face(window.text_system(), window.text_style(), style, choice, hero, probe, latin)
+}
+
+fn resolve_face(
+    system: &gpui::WindowTextSystem,
+    mut face: TextStyle,
+    style: LyricStyle,
+    choice: LyricFont,
+    hero: bool,
+    probe: &gpui::SharedString,
+    latin: bool,
+) -> TextStyle {
+    let (cjk, weight) = east_asian_face(style, choice, hero);
+    let preferred = preferred_family(style, choice, cjk, probe, latin);
     face.font_weight = weight;
     let mut stack = Vec::new();
     let mut covered = latin || probe.is_empty();
@@ -317,7 +371,7 @@ pub(super) fn typeface(
         if covered && !stack.is_empty() && BUNDLED_NAMES.contains(&candidates) {
             continue;
         }
-        let Some(name) = resolve_family(window.text_system(), candidates) else {
+        let Some(name) = resolve_family(system, candidates) else {
             continue;
         };
         if stack.contains(&name) {
@@ -334,7 +388,7 @@ pub(super) fn typeface(
             let mut font = face.clone();
             font.font_family = name.to_owned().into();
             font.font_fallbacks = None;
-            let line = window.text_system().shape_line(
+            let line = system.shape_line(
                 probe.clone(),
                 gpui::px(32.),
                 &[font.to_run(probe.len())],

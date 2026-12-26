@@ -45,7 +45,7 @@ impl Format {
     /// The format a file extension names outright; `.lrc` and unknown extensions return `None` so the content decides.
     pub fn from_extension(extension: &str) -> Option<Format> {
         match extension.to_ascii_lowercase().as_str() {
-            "vtt" => Some(Format::Vtt),
+            "vtt" | "srt" => Some(Format::Vtt),
             "ttml" => Some(Format::Ttml),
             "yrc" => Some(Format::Yrc),
             "qrc" => Some(Format::Qrc),
@@ -78,7 +78,13 @@ pub fn parse(format: Format, content: &str, translation: &str, romanization: &st
         Format::Yrc => tagged::parse_yrc(content, translation, romanization),
         Format::Qrc => tagged::parse_qrc(content, translation, romanization),
         Format::Krc => tagged::parse_krc(content, translation, romanization),
-        Format::Ttml => ttml::parse(content),
+        Format::Ttml => {
+            let mut lyrics = ttml::parse(content);
+            if !translation.trim().is_empty() || !romanization.trim().is_empty() {
+                align::attach_readings(&mut lyrics.lines, &lrc::entries(translation), &lrc::entries(romanization));
+            }
+            lyrics
+        }
     }
 }
 

@@ -1,17 +1,25 @@
 //! The online layer is an immutable listening snapshot. Its indices belong
 //! only to this snapshot, never to the file library or the audio analyser.
 use super::*;
-use crate::catalog::{identity, normalize, short};
+use crate::catalog::{identity, normalize};
 use crate::netease::OnlineSong;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+
+mod metadata;
+mod regions;
 
 #[derive(Default)]
 pub(super) struct Cloud {
     pub songs: Vec<OnlineSong>,
     pub origins: Vec<&'static str>,
     pub covers: Vec<Option<usize>>,
+    tags: tags::Index,
+    // Only the leading category marks may create a district. Notes,
+    // decades and cached sound descriptors remain searchable per song.
+    categories: Vec<usize>,
+    search: Vec<String>,
 }
 pub(super) struct Label<'a> {
     pub title: &'a String,
@@ -25,42 +33,29 @@ fn digest(song: &OnlineSong) -> u64 {
 }
 
 impl Cloud {
+    pub(super) fn tags(&self) -> &tags::Index {
+        &self.tags
+    }
+    pub(super) fn labels(&self, song: usize, limit: usize) -> String {
+        self.tags().labels(song, limit)
+    }
+    pub(super) fn tagged_count(&self) -> usize {
+        self.tags.rows.len().saturating_sub(self.tags.untagged)
+    }
+
     pub(super) fn world(&self) -> World {
-        // Repeated artists have their own islands. Singleton artists keep
-        // the provenance of their tracks. This is not an acoustic analysis.
         if self.songs.is_empty() {
             return World::default();
         }
-        let mut counts = BTreeMap::<String, usize>::new();
-        for song in &self.songs {
-            let artist = normalize(&song.artist);
-            if !artist.is_empty() {
-                *counts.entry(artist).or_default() += 1;
-            }
-        }
-        let mut leaders = counts
-            .into_iter()
-            .filter(|(_, n)| *n >= 2)
-            .collect::<Vec<_>>();
-        leaders.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-        leaders.truncate(3);
-        let mut zones = BTreeMap::<(usize, String), Vec<usize>>::new();
-        for (i, song) in self.songs.iter().enumerate() {
-            let artist = normalize(&song.artist);
-            let key = if let Some(rank) = leaders.iter().position(|(name, _)| *name == artist) {
-                (rank, artist)
-            } else {
-                (4, self.origins[i].to_string())
-            };
-            zones.entry(key).or_default().push(i);
-        }
+        let zones = self.zones();
         let slots = world::anchors(zones.len());
         let mut map = World {
             count: self.songs.len(),
             points: vec![None; self.songs.len()],
             ..Default::default()
         };
-        for (k, ((rank, key), mut members)) in zones.into_iter().enumerate() {
+        for (k, zone) in zones.into_iter().enumerate() {
+            let mut members = zone.members;
             members.sort_by_cached_key(|&i| {
                 let s = &self.songs[i];
                 (
@@ -70,11 +65,6 @@ impl Cloud {
                     identity(s),
                 )
             });
-            let name = if rank == 4 {
-                key
-            } else {
-                self.songs[members[0]].artist.chars().take(12).collect()
-            };
             let center = slots[k];
             let span = match slots.len() {
                 1 => 0.32,
@@ -121,104 +111,103 @@ impl Cloud {
             map.regions.push(world::Region {
                 center,
                 axes,
-                name,
+                name: zone.title,
+                default_en: zone.en,
                 anchors,
                 members,
                 bpm: None,
-                color: [0, 1, 2, 3, 4, 2, 0, 1][k % 8],
-                genre: Some(if sources.len() == 1 {
-                    short(sources.into_iter().next().unwrap()).to_owned()
-                } else {
-                    format!("{} 个平台", sources.len())
-                }),
+                color: zone.color.unwrap_or([0, 1, 2, 3, 4, 2, 0, 1][k % 8]),
+                source_count: (sources.len() > 1).then_some(sources.len()),
+                genre: (sources.len() == 1).then(|| sources.into_iter().next().unwrap().to_owned()),
             });
         }
         map
     }
-    pub(super) fn matches(&self, q: &str) -> Vec<usize> {
-        let terms = q
-            .split_whitespace()
-            .map(normalize)
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>();
-        self.songs
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| {
-                let text = normalize(&format!(
-                    "{} {} {} {} {}",
-                    s.title,
-                    s.artist,
-                    s.album,
-                    short(&s.provider),
-                    self.origins[i]
-                ));
-                (!terms.is_empty() && terms.iter().all(|word| text.contains(word))).then_some(i)
-            })
-            .collect()
-    }
 }
 impl AppState {
+    fn online_entries<'a>(
+        &'a self,
+        current: Option<&'a OnlineSong>,
+    ) -> impl Iterator<Item = (&'a OnlineSong, &'static str)> + 'a {
+        let history = self.listening_log().filter_map(|(_, track)| match track {
+            QueueTrack::Online(s) => Some(s),
+            _ => None,
+        });
+        let daily = self
+            .online_home
+            .iter()
+            .flat_map(|h| h.daily.iter().chain(&h.fm));
+        self.saved_online()
+            .iter()
+            .map(|s| (s, "我的收藏"))
+            .chain(current.into_iter().chain(history).map(|s| (s, "聆听足迹")))
+            .chain(
+                self.online_songs
+                    .iter()
+                    .chain(&self.online_queue)
+                    .map(|s| (s, "歌单选曲")),
+            )
+            .chain(
+                self.studio
+                    .feed()
+                    .iter()
+                    .chain(daily)
+                    .map(|s| (s, "今日推荐")),
+            )
+            .filter(move |(s, _)| {
+                !s.id.trim().is_empty() && self.sources.selection.added.contains(&s.provider)
+            })
+    }
+
+    pub(super) fn has_online_points(&self) -> bool {
+        let current = self.current_online_song();
+        self.online_entries(current.as_ref()).next().is_some()
+    }
+
     pub(super) fn online_points(&self) -> Cloud {
         let mut cloud = Cloud::default();
-        let mut seen = HashSet::new();
-        let mut albums = BTreeMap::new();
-        for (i, t) in self.tracks.iter().enumerate() {
-            if !t.album.is_empty() && t.cover.is_some() {
-                albums.insert((&t.artist, &t.album), i);
+        let mut seen = HashMap::new();
+        let current = self.current_online_song();
+        for (s, label) in self.online_entries(current.as_ref()) {
+            let i = *seen.entry(identity(s)).or_insert(cloud.songs.len());
+            if i < cloud.songs.len() {
+                metadata::complete(&mut cloud.songs[i], s);
+                continue;
             }
-        }
-        let mut push = |s: &OnlineSong, label: &'static str| {
-            if !self.sources.selection.added.contains(&s.provider)
-                || s.id.is_empty()
-                || !seen.insert(identity(s))
-            {
-                return;
-            }
-            cloud
-                .covers
-                .push(albums.get(&(&s.artist, &s.album)).copied());
             cloud.songs.push(s.clone());
             cloud.origins.push(label);
-        };
-        for s in self.saved_online() {
-            push(s, "我的收藏");
         }
-        if let Some(s) = self.current_online_song() {
-            push(&s, "聆听足迹");
-        }
-        for (_, t) in self.listening_log() {
-            if let QueueTrack::Online(s) = t {
-                push(s, "聆听足迹");
-            }
-        }
-        for s in self.online_songs.iter().chain(&self.online_queue) {
-            push(s, "歌单选曲");
-        }
-        for s in self.studio.feed().iter().chain(
-            self.online_home
-                .iter()
-                .flat_map(|h| h.daily.iter().chain(&h.fm)),
-        ) {
-            push(s, "今日推荐");
-        }
+        self.index_online_points(&mut cloud);
         cloud
     }
     pub(in crate::hub) fn switch_atlas_layer(&mut self, online: bool, cx: &mut Context<Self>) {
-        let snapshot = online.then(|| self.online_points());
+        // Reversing to a parked surface preserves its song identities and
+        // camera. Use Refresh to request a new online listening snapshot.
+        let snapshot = online.then(|| {
+            self.atlas
+                .layers
+                .other
+                .as_ref()
+                .and_then(|a| a.cloud.clone())
+                .unwrap_or_else(|| Arc::new(self.online_points()))
+        });
         if snapshot.as_ref().is_some_and(|s| s.songs.is_empty()) {
             self.show_toast(
-                "先收藏或播放在线歌曲，也可以在今日推荐获取曲目",
+                t(
+                    "先收藏或播放在线歌曲，也可以在今日推荐获取曲目",
+                    "Like or play a song online, or get tracks from Daily picks",
+                ),
                 self.palette().text_muted,
                 cx,
             );
             return;
         }
-        self.atlas.reset_library();
-        self.atlas.cloud = snapshot.map(Arc::new);
+        self.atlas.switch_layer(snapshot, self.reduced);
         if let Some(cloud) = &self.atlas.cloud {
+            self.sonic.stop_classifier();
             self.known.observe(&cloud.songs);
         } else {
+            self.prepare_tag_map();
             self.prepare_atlas(cx);
         }
         self.hub_focus_pending = true;
@@ -231,7 +220,10 @@ impl AppState {
             .map_or(self.tracks.len(), |c| c.songs.len())
     }
     pub(super) fn atlas_label(&self, i: usize) -> Option<Label<'_>> {
-        if let Some(c) = &self.atlas.cloud {
+        self.layer_label(&self.atlas, i)
+    }
+    pub(super) fn layer_label<'a>(&'a self, atlas: &'a Atlas, i: usize) -> Option<Label<'a>> {
+        if let Some(c) = &atlas.cloud {
             let t = c.songs.get(i)?;
             Some(Label {
                 title: &t.title,
@@ -248,7 +240,10 @@ impl AppState {
         }
     }
     pub(super) fn atlas_cover(&self, i: usize) -> Option<Arc<gpui::RenderImage>> {
-        if let Some(c) = &self.atlas.cloud {
+        self.layer_cover(&self.atlas, i)
+    }
+    pub(super) fn layer_cover(&self, atlas: &Atlas, i: usize) -> Option<Arc<gpui::RenderImage>> {
+        if let Some(c) = &atlas.cloud {
             let song = c.songs.get(i)?;
             if self.now_online.as_ref().is_some_and(|s| {
                 s.provider.as_ref() == Some(&song.provider) && s.id.as_ref() == Some(&song.id)
@@ -262,15 +257,21 @@ impl AppState {
                     return Some(art);
                 }
             }
-            return self.song_thumbnail(song, i < 80);
+            return self.song_thumbnail(song, i < 80 && std::ptr::eq(atlas, &self.atlas));
         }
         self.cover_of(i)
     }
-    pub(super) fn same_sleeve(&self, i: usize, j: usize) -> bool {
-        if self.atlas.cloud.is_none() && self.tracks[i].path == self.tracks[j].path {
+    pub(super) fn layer_same_sleeve(&self, atlas: &Atlas, i: usize, j: usize) -> bool {
+        if atlas.cloud.is_none()
+            && self
+                .tracks
+                .get(i)
+                .zip(self.tracks.get(j))
+                .is_some_and(|(a, b)| a.path == b.path)
+        {
             return true;
         }
-        matches!((self.atlas_label(i),self.atlas_label(j)),(Some(a),Some(b))if !a.album.is_empty()&&a.album==b.album&&a.artist==b.artist)
+        matches!((self.layer_label(atlas, i),self.layer_label(atlas, j)),(Some(a),Some(b))if !a.album.is_empty()&&a.album==b.album&&a.artist==b.artist)
     }
     pub(super) fn online_route(&self, ids: &[usize]) -> Vec<OnlineSong> {
         let Some(cloud) = &self.atlas.cloud else {

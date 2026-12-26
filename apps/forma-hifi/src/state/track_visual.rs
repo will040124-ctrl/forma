@@ -146,8 +146,8 @@ impl AppState {
                 .and_then(|l| l.lyrics.active(self.lyric_time()))
                 .unwrap_or(0);
             self.lyric_scroll_spring.jump_to(active as f32);
-            if style == LyricStyle::Nebbia {
-                crate::nebbia_ink::warm_strokes();
+            if matches!(style, LyricStyle::Nebbia | LyricStyle::Doom) {
+                crate::lyric_ink::strokes::warm_strokes();
             }
         }
         self.lyric_style = style;

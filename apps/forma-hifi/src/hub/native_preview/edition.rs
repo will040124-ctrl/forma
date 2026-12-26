@@ -33,7 +33,7 @@ fn songs() -> Vec<netease::OnlineSong> {
     })
     .collect()
 }
-fn seed(s: &mut AppState, cx: &mut Context<AppState>) {
+pub(super) fn seed(s: &mut AppState, cx: &mut Context<AppState>) {
     s.tracks = (0..24)
         .map(|i| {
             let (album, artist, genre) = [
@@ -127,7 +127,7 @@ fn seed(s: &mut AppState, cx: &mut Context<AppState>) {
             enabled: true,
         });
 }
-fn populate_search(s: &mut AppState, cx: &mut Context<AppState>) {
+pub(super) fn populate_search(s: &mut AppState, cx: &mut Context<AppState>) {
     s.open_search(cx);
     s.search_scope = crate::state::SearchScope::Online;
     s.search = "海岸公路".into();

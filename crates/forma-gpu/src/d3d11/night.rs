@@ -1,8 +1,22 @@
 //! Side-window rain drawn on the GPUI device. The worker owns the physical
-//! simulation. Only contact geometry and a half-size R8 ink mask cross threads.
+//! simulation. Only contact geometry and a bounded R8 ink mask cross threads.
 use super::*;
 use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
 use windows::Win32::Graphics::Direct3D11::{D3D11_BOX, ID3D11PixelShader, ID3D11VertexShader};
+
+/// Query GPUI's actual adapter. On hybrid systems the default adapter and
+/// the device presenting this particular window need not be the same.
+pub fn prefer_economy(device:&ID3D11Device)->bool {
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+    // SAFETY: COM methods on the live device, no borrowed pointers escape.
+    unsafe {
+        device.cast::<IDXGIDevice>().ok()
+            .and_then(|d| d.GetAdapter().ok())
+            .and_then(|adapter|adapter.GetDesc().ok())
+            .is_some_and(|desc|desc.DedicatedVideoMemory < 768*1024*1024)
+    }
+}
 
 const TILE: u32 = 16;
 type Contact = [f32; 8];
@@ -14,6 +28,7 @@ pub struct Simulation {
 
 pub struct Frame {
     size: [u32; 2],
+    simulation: [u32; 2],
     marks: Vec<Contact>,
     bins: Vec<u32>,
     weather: NebbiaWeatherCb,
@@ -30,18 +45,27 @@ impl Simulation {
         wipe: Option<NebbiaWipe<'_>>,
         blur_stamp: Option<u64>,
     ) -> Option<Frame> {
-        let [w, h] = size;
-        if settings.mode != NebbiaMode::RainyNight || w.min(h) == 0 || w.max(h) > 1440 {
+        self.prepare_scene(size,settings,wipe,blur_stamp,forma_scene::Frame::default(),forma_scene::Quality::Balanced)
+    }
+
+    pub fn prepare_scene(
+        &mut self, size:[u32;2],settings:NebbiaSettings,wipe:Option<NebbiaWipe<'_>>,
+        blur_stamp:Option<u64>,score:forma_scene::Frame,quality:forma_scene::Quality
+    ) -> Option<Frame> {
+        let [w,h] = size;
+        let budget=quality.budget(size,false);
+        if settings.mode != NebbiaMode::RainyNight || budget.output!=size || !settings.seconds.is_finite() {
             return None;
         }
-        if self.pane.as_ref().is_none_or(|(s, _)| *s != size) {
-            self.pane = Some((size, rain::Pane::new(w, h)));
+        let simulation=budget.simulation;
+        if self.pane.as_ref().is_none_or(|(s, _)| *s != simulation) {
+            self.pane = Some((simulation, rain::Pane::new(simulation[0],simulation[1])));
         }
         let marks = self.pane.as_mut()?.1.contacts(settings.seconds);
-        let bins = tile_indices(&marks, size);
+        let bins = tile_indices(&marks, simulation);
         let (mask, drops) = match wipe {
             Some(ink) => {
-                if [ink.width, ink.height] != mask_size(size)
+                if [ink.width, ink.height] != NebbiaWipe::dimensions(size)
                     || ink.mask.len() != (ink.width * ink.height) as usize
                 {
                     return None;
@@ -55,6 +79,7 @@ impl Simulation {
         };
         Some(Frame {
             size,
+            simulation,
             marks,
             bins,
             mask,
@@ -68,15 +93,12 @@ impl Simulation {
                 total_drops: drops.len() as u32,
                 has_wipe: f32::from(wipe.is_some()),
                 side_window: 1.,
+                score: score.with_budget(budget),
             },
             drops,
             blur_stamp,
         })
     }
-}
-
-fn mask_size([w, h]: [u32; 2]) -> [u32; 2] {
-    [(w / 2).max(160), (h / 2).max(90)]
 }
 
 // Prefix sums keep dense trails lossless without a fixed per-tile capacity.
@@ -182,6 +204,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn high_dpi_output_keeps_contact_simulation_bounded() {
+        let mut rain = Simulation::default();
+        let mut settings = NebbiaSettings::default();
+        settings.seconds = 17.;
+        let high = rain.prepare([3840,2160], settings, None, None)
+            .expect("native output must accept a 4K pane");
+        assert_eq!(high.size,[3840,2160]);
+        assert_eq!(high.simulation,[1920,1080]);
+        let low=Simulation::default().prepare_scene([3840,2160], settings, None, None,forma_scene::Frame::default(),forma_scene::Quality::Eco).unwrap();
+        assert_eq!(low.simulation,[960,540]);
+        assert_eq!(low.size,high.size);
+        let contacts = high.marks.clone();
+        let again = rain.prepare([3840,2160], settings, None, None).unwrap();
+        assert_eq!(again.marks,contacts);
+        assert!(rain.prepare([8192,8192],settings,None,None).is_none());
+    }
+
+    #[test]
     fn bins_cover_partial_tiles_without_truncating_dense_wakes() {
         let marks = vec![[15., 15., 5., 0., 1., 0., 0., 0.]; 311];
         let bins = tile_indices(&marks, [17, 19]);
@@ -189,6 +229,39 @@ mod tests {
             let indices = &bins[bins[tile] as usize..bins[tile + 1] as usize];
             assert!(indices.iter().copied().eq(0..311));
         }
+    }
+
+    #[test]
+    fn dense_contacts_and_transition_are_repeatable_on_the_device() {
+        let Some(gpu)=GpuContext::shared() else {return};
+        let mut stage=Stage::new(&gpu.device).unwrap();
+        let mut simulation=Simulation::default();
+        let ctx=gpu.ctx.lock().unwrap();
+        let _=prefer_economy(&gpu.device);
+        let size=[320,192];
+        let target=D3D11Target::new(&gpu.device,size[0],size[1]).unwrap();
+        let mut drops=vec![Drop{shape:[0.49,0.49,0.021,1.],trail:[0.;4]}; 210];
+        drops.last_mut().unwrap().shape=[0.5,0.5,0.052,1.];
+        let data=vec![0;320*192];
+        let capture=|stage:&mut Stage,sim:&mut Simulation,f:forma_scene::Frame,count:usize|{
+            let wipe=NebbiaWipe{width:320,height:192,mask:&data,extra_drops:&drops[..count],spotlight:[0.;4]};
+            let frame=sim.prepare_scene(size,NebbiaSettings::default(),Some(wipe),None,f,forma_scene::Quality::Balanced).unwrap();
+            stage.render(&ctx,&frame).unwrap();
+            let resource=unsafe{stage.targets.as_ref().unwrap().scene.srv.GetResource().unwrap()};
+            unsafe{ctx.CopyResource(&target.tex,&resource)};
+            target.readback(&ctx).unwrap()
+        };
+        let original=forma_scene::Frame::default();
+        let first=capture(&mut stage,&mut simulation,original,210);
+        let fewer=capture(&mut stage,&mut simulation,original,209);
+        assert!(first!=fewer,"the final contact beyond slot 64 must be visible");
+        let mut transition=original;
+        transition.to.grade=[1.36,0.34,0.12,1.1];
+        transition.mix[0]=0.5;
+        transition.mix[1]=1.;
+        let changed=capture(&mut stage,&mut simulation,transition,210);
+        assert!(first.iter().zip(&changed).filter(|(a,b)|a.abs_diff(**b)>8).count()>1000);
+        assert!(first==capture(&mut stage,&mut simulation,original,210),"paused data changed after a transition");
     }
 
     #[test]
@@ -238,6 +311,7 @@ mod tests {
 
 struct Targets {
     size: [u32; 2],
+    simulation: [u32; 2],
     film: Surface,
     scene: Surface,
     wipe: ID3D11Texture2D,
@@ -247,9 +321,9 @@ struct Targets {
 }
 
 impl Targets {
-    fn new(device: &ID3D11Device, size: [u32; 2]) -> Option<Self> {
+    fn new(device: &ID3D11Device, size: [u32; 2], simulation: [u32;2]) -> Option<Self> {
         let [w, h] = size;
-        let [mw, mh] = mask_size(size);
+        let [mw, mh] = NebbiaWipe::dimensions(size);
         let wipe = create_tex2d(
             device,
             mw,
@@ -260,11 +334,11 @@ impl Targets {
             None,
         )?;
         let scene = Surface::new(device, size)?;
-        let bw = w.min(480);
-        let bh = (h * bw / w).max(1);
+        let [bw,bh] = forma_scene::fit([w,h],480,480*480);
         Some(Self {
             size,
-            film: Surface::new(device, size)?,
+            simulation,
+            film: Surface::new(device, simulation)?,
             wipe_srv: create_srv(device, &wipe)?,
             wipe,
             glass: Pyramid::new(device, bw, bh, Some(&scene.srv))?,
@@ -375,22 +449,23 @@ impl Stage {
 
     pub fn render(&mut self, ctx: &ID3D11DeviceContext, frame: &Frame) -> Option<()> {
         let [w, h] = frame.size;
-        if self.targets.as_ref().is_none_or(|t| t.size != frame.size) {
-            self.targets = Some(Targets::new(&self.device, frame.size)?);
+        if self.targets.as_ref().is_none_or(|t| t.size != frame.size || t.simulation != frame.simulation) {
+            self.targets = Some(Targets::new(&self.device, frame.size,frame.simulation)?);
         }
         let t = self.targets.as_mut()?;
         let marks = Stream::upload(&mut self.marks, &self.device, ctx, &frame.marks)?;
         let bins = Stream::upload(&mut self.bins, &self.device, ctx, &frame.bins)?;
         let drops = Stream::upload(&mut self.drops, &self.device, ctx, &frame.drops)?;
         if !frame.mask.is_empty() {
-            update_tex2d_r8(ctx, &t.wipe, mask_size(t.size)[0], &frame.mask);
+            update_tex2d_r8(ctx, &t.wipe, NebbiaWipe::dimensions(t.size)[0], &frame.mask);
         }
         update_buffer(ctx, &self.weather, bytemuck::bytes_of(&frame.weather));
         unsafe {
             ctx.CSSetShader(&self.film_cs, None);
             ctx.CSSetShaderResources(0, Some(&[Some(marks), Some(bins)]));
             ctx.CSSetUnorderedAccessViews(0, 1, Some([Some(t.film.uav.clone())].as_ptr()), None);
-            ctx.Dispatch(w.div_ceil(TILE), h.div_ceil(TILE), 1);
+            let [sw,sh]=frame.simulation;
+            ctx.Dispatch(sw.div_ceil(TILE), sh.div_ceil(TILE), 1);
             unbind_cs(ctx);
             ctx.CSSetShader(&self.glass_cs, None);
             ctx.CSSetShaderResources(

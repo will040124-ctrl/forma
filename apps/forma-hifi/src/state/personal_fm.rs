@@ -45,13 +45,13 @@ impl AppState {
 
     pub(crate) fn fm_caption(&self) -> &'static str {
         if self.fm.failures > BACKOFF.len() {
-            "暂时没有新歌 · 点下一首重试"
+            crate::i18n::text("暂时没有新歌 · 点下一首重试", "No songs yet · Select Next to retry")
         } else if self.fm.retry.is_some() {
-            "正在重试加载新歌"
+            crate::i18n::text("正在重试加载新歌", "Retrying…")
         } else if self.fm.pending_until.is_some() {
-            "正在加载下一批"
+            crate::i18n::text("正在加载下一批", "Loading more songs…")
         } else {
-            "自动续播"
+            crate::i18n::text("自动续播", "Autoplay")
         }
     }
 
@@ -98,19 +98,15 @@ impl AppState {
         if index >= initial.len() {
             return;
         }
-        self.leave_scope();
-        self.itinerary.scoped = true;
-        self.itinerary.personal_fm = true;
-        self.itinerary.multi = multi;
-        self.itinerary
-            .previous
-            .extend(initial.drain(..index).map(QueueTrack::Online));
-        let first = initial.remove(0);
-        self.online_queue = vec![first.clone()];
-        self.online_queue_pos = 0;
-        self.shuffle_played.clear();
-        self.append_fm(initial);
-        self.send_play(first, open_player, cx);
+        self.start_online_order(initial[index].clone(), open_player, cx, |state| {
+            state.itinerary.scoped = true;
+            state.itinerary.personal_fm = true;
+            state.itinerary.multi = multi;
+            state.itinerary.previous.extend(initial.drain(..index).map(QueueTrack::Online));
+            state.online_queue = vec![initial.remove(0)];
+            state.online_queue_pos = 0;
+            state.append_fm(initial);
+        });
     }
 
     fn append_fm(&mut self, songs: Vec<OnlineSong>) -> Vec<OnlineSong> {
@@ -183,7 +179,7 @@ impl AppState {
             .as_ref()
             .is_some_and(|worker| worker.tx.send(req).is_ok())
         {
-            self.accept_fm_batch(request, Err("漫游服务暂不可用".into()), cx);
+            self.accept_fm_batch(request, Err(crate::i18n::text("漫游服务暂不可用", "Radio is temporarily unavailable").into()), cx);
         }
         cx.notify();
     }
@@ -227,7 +223,7 @@ impl AppState {
                     cx.notify();
                     return;
                 }
-                "私人漫游暂时没有新歌".to_owned()
+                crate::i18n::text("私人漫游暂时没有新歌", "Personal radio has no new songs right now").to_owned()
             }
             Err(message) => message,
         };
@@ -237,7 +233,7 @@ impl AppState {
             self.fm.retry = Some(Instant::now() + Duration::from_secs(seconds));
         } else {
             self.fm.cancel_wait();
-            self.show_toast(format!("{error}，点下一首重试"), self.palette().accent, cx);
+            self.show_toast(crate::ui_format!("{error}，点下一首重试", "{error} · Select Next to retry"), self.palette().accent, cx);
         }
         cx.notify();
     }
@@ -262,7 +258,7 @@ impl AppState {
             .pending_until
             .is_some_and(|deadline| now >= deadline)
         {
-            self.accept_fm_batch(self.fm.serial, Err("私人漫游加载超时".into()), cx);
+            self.accept_fm_batch(self.fm.serial, Err(crate::i18n::text("私人漫游加载超时", "Personal radio timed out").into()), cx);
         } else if self.fm.retry.is_some_and(|when| now >= when) {
             self.fm.retry = None;
             self.ensure_fm_tail(cx);
@@ -291,7 +287,7 @@ impl AppState {
         } else {
             self.fm.cancel_wait();
             self.show_toast(
-                "连续多首无法播放，请检查网络或登录状态",
+                crate::i18n::text("连续多首无法播放，请检查网络或登录状态", "Several songs couldn’t play. Check your connection or sign in again."),
                 self.palette().accent,
                 cx,
             );

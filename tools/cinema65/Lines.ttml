@@ -1,0 +1,17 @@
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xml:lang="zh-Hans"><body dur="40s">
+<div songPart="Verse">
+<p begin="0.4s" end="3.08s" ttm:agent="v1"><span begin="0.40s" end="0.88s">第</span><span begin="0.88s" end="1.27s">七</span><span begin="1.27s" end="1.69s">站</span> <span begin="1.70s" end="2.27s">Platform</span> <span begin="2.29s" end="3.00s">07</span><span ttm:role="x-translation">站台编号 07</span><span ttm:role="x-roman">Dì qī zhàn</span></p>
+<p begin="3.20s" end="6.45s" ttm:agent="v1"><span begin="3.2s" end="3.65s">回声</span><span begin="3.72s" end="4.12s">留在</span> <span begin="4.18s" end="4.68s">Signal</span> <span begin="4.76s" end="5.20s">B</span> <span begin="5.21s" end="5.63s">以</span><span begin="5.70s" end="6.45s">北</span><span ttm:role="x-bg" ttm:agent="v2" begin="4.2s" end="6.78s"><span begin="4.20s" end="4.90s">雾</span><span begin="4.9s" end="5.5s">未</span><span begin="5.5s" end="6.78s">散</span><span ttm:role="x-translation">Still in fog</span></span><span ttm:role="x-translation">North of signal B</span><span ttm:role="x-roman">Huí shēng liú zài</span></p>
+<p begin="6.85s" end="9.67s" ttm:agent="v2"><span begin="6.85s" end="7.8s">あの</span><span begin="7.8s" end="8.53s">駅で</span> <span begin="8.53s" end="9.67s">안녕</span><span ttm:role="x-translation">在那一站道别</span></p>
+<p begin="9.80s" end="12.34s"><span begin="9.8s" end="10.47s">雨落</span> <span begin="10.48s" end="11.34s">café</span> <span begin="11.35s" end="12.34s">窗前</span></p>
+<p begin="12.6s" end="16.3s"><span begin="12.60s" end="13.52s">风吹过</span><span begin="13.65s" end="14.12s">沉默的站台，</span> <span begin="14.14s" end="14.95s">留下最后一班</span><span begin="14.98s" end="16.30s">列车的回声。</span></p>
+<p begin="16.55s" end="19.52s"><span begin="16.55s" end="17.28s">往</span> <span begin="17.28s" end="17.99s">north-east</span> <span begin="18.02s" end="18.62s">走</span><span begin="18.63s" end="19.52s">吧</span></p>
+</div>
+<div songPart="Chorus">
+<p begin="20.2s" end="25.36s" ttm:agent="v1"><span begin="20.2s" end="21.0s">玻璃上</span><span begin="21.02s" end="22.66s">还有</span><span begin="22.87s" end="24.12s">昨天的</span><span begin="24.12s" end="25.36s">温度</span><span ttm:role="x-translation">Yesterday's warmth on the glass</span><span ttm:role="x-roman">Bō lí shàng hái yǒu zuó tiān de wēn dù</span></p>
+<p begin="21.7s" end="25.84s" ttm:agent="v2"><span begin="21.7s" end="22.66s">Where</span> <span begin="22.87s" end="23.87s">is</span> <span begin="24.1s" end="25.84s">home?</span></p>
+<p begin="26.1s" end="28.84s"><span begin="26.1s" end="26.82s">风</span><span begin="26.86s" end="27.23s">中</span> <span begin="27.26s" end="27.98s">龘</span> <span begin="28.0s" end="28.84s">未落</span></p>
+<p begin="29.1s" end="31.76s"><span begin="29.1s" end="30.16s">Don't</span> <span begin="30.16s" end="30.63s">turn</span> <span begin="30.66s" end="31.76s">back.</span></p>
+<p begin="32s" end="35.48s"><span begin="32s" end="32.86s">차가운</span> <span begin="32.86s" end="33.91s">바람</span> <span begin="34.01s" end="35.45s">吹过</span></p>
+<p begin="35.8s" end="39.86s"><span begin="35.8s" end="36.24s">最後の</span><span begin="36.47s" end="37.13s">光</span> <span begin="37.42s" end="38.26s">after</span> <span begin="38.26s" end="39.8s">dark</span></p>
+</div></body></tt>

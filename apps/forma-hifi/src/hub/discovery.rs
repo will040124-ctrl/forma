@@ -1,4 +1,6 @@
+use forma_ui::ControlFeedback as _;
 use super::*;
+use super::atlas::recommend::Signal;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -28,7 +30,7 @@ fn matches_rules(any: bool, conditions: &[Option<bool>]) -> bool {
 }
 
 struct Discovery {
-    key: (gpui::EntityId, u64, usize, u64, u64),
+    key: (gpui::EntityId, u64, usize, u64, u64, u64, usize, crate::i18n::Language),
     rules: Rules,
     genres: Vec<String>,
     playlists: Vec<Playlist>,
@@ -45,6 +47,9 @@ impl AppState {
             self.playlist_store.favorites.len(),
             now / 60,
             self.album_info_revision(),
+            self.atlas.tag_revision,
+            std::sync::Arc::as_ptr(&self.album_shelf) as usize,
+            crate::i18n::current(),
         );
         if cx
             .try_global::<Discovery>()
@@ -55,7 +60,11 @@ impl AppState {
                 .map(|old| old.rules.clone())
                 .unwrap_or_else(Self::load_smart_rules);
             let stats = self.listening_stats();
-            let mut genres = BTreeSet::new();
+            let tags = self.atlas_tags();
+            let selected_tag = rules.genre.as_deref().and_then(|g| tags.id(g));
+            let mut genres = tags.tags.iter().map(|tag| tag.key.clone()).collect::<Vec<_>>();
+            genres.sort_unstable();
+            let mut signals = Vec::with_capacity(self.tracks.len());
             let mut custom = Vec::new();
             let mut new = Vec::new();
             let mut revisit = Vec::new();
@@ -76,10 +85,6 @@ impl AppState {
                 .collect();
             for (i, t) in self.tracks.iter().enumerate() {
                 let stat = stats.get(i).copied().unwrap_or_default();
-                let genre = self.effective_genre(i).unwrap_or("").trim();
-                if !genre.is_empty() {
-                    genres.insert(genre);
-                }
                 let favorite = !favorites.is_empty() && {
                     let id = forma_library::TrackKey::from_track(t);
                     favorites.contains(&(
@@ -87,6 +92,9 @@ impl AppState {
                         id.cue_start.map(|t| (t * 1000.).round() as i64),
                     ))
                 };
+                signals.push(Signal {
+                    favorite, count: stat.count, completed: stat.completed, unplayed: stat.unplayed,
+                });
                 let fresh = stat.added > 0 && now.saturating_sub(stat.added) < 30 * DAY;
                 let old = stat.last > 0 && now.saturating_sub(stat.last) >= 90 * DAY;
                 if stat.last_id > last_id {
@@ -116,7 +124,10 @@ impl AppState {
                             2 => Some(stat.count >= 3),
                             _ => None,
                         },
-                        rules.genre.as_deref().map(|g| g == genre),
+                        rules.genre.as_deref().map(|g| selected_tag.map_or_else(
+                            || self.effective_genre(i).is_some_and(|raw| raw.trim() == g),
+                            |id| tags.contains(i, id),
+                        )),
                         match rules.quality {
                             1 => Some(t.lossless),
                             2 => Some(t.is_hires()),
@@ -129,6 +140,9 @@ impl AppState {
                 }
             }
             let mut picks = Vec::new();
+            if let Some((reason, tracks)) = self.local_tag_mix(&signals) {
+                picks.push((phrase("根据收藏与完整收听", "From likes and full plays").into(), reason, tracks));
+            }
             if let Some(i) = last_track
                 && let Some(album) = self.album_shelf.iter().find(|a| a.indices.contains(&i))
             {
@@ -136,9 +150,9 @@ impl AppState {
                     + usize::from(stats[i].last_complete);
                 if index < album.indices.len() {
                     picks.push((
-                        format!("继续听这张 · {}", album.title),
-                        format!(
-                            "上次听到《{}》 · 从第 {} 首播放",
+                        crate::ui_format!("继续听这张 · {}", "Resume album · {}", album.title),
+                        crate::ui_format!(
+                            "上次听到《{}》 · 从第 {} 首播放", "Last played “{}” · Resume at track {}",
                             self.tracks[i].title,
                             index + 1
                         ),
@@ -148,15 +162,15 @@ impl AppState {
             }
             if !rediscover.is_empty() {
                 picks.push((
-                    "很久没听".into(),
-                    format!("{} 首 · 距上次播放至少 90 天", rediscover.len()),
+                    phrase("很久没听", "Rediscover").into(),
+                    format!("{} · {}", crate::i18n::tracks(rediscover.len()), phrase("距上次播放至少 90 天", "Last played 90+ days ago")),
                     Rc::new(rediscover),
                 ));
             }
             if !samples.is_empty() {
                 picks.push((
-                    "从未完整听过".into(),
-                    format!("{} 首 · 本地记录中只有试听", samples.len()),
+                    phrase("从未完整听过", "Unfinished listens").into(),
+                    format!("{} · {}", crate::i18n::tracks(samples.len()), phrase("本地记录中只有试听", "Partial plays only")),
                     Rc::new(samples),
                 ));
             }
@@ -169,11 +183,11 @@ impl AppState {
                 {
                     picks.push((
                         if album.title.is_empty() {
-                            "本地专辑".into()
+                            phrase("本地专辑", "Local album").into()
                         } else {
                             album.title.clone()
                         },
-                        format!("{} · 本地专辑 · {} 首", album.artist, album.indices.len()),
+                        format!("{} · {} · {}", album.artist, phrase("本地专辑", "Local album"), crate::i18n::tracks(album.indices.len())),
                         Rc::new(album.indices.clone()),
                     ));
                 }
@@ -182,11 +196,11 @@ impl AppState {
             playlists.insert(
                 0,
                 (
-                    "我的组合",
+                    phrase("我的组合", "My mix"),
                     if rules.any {
-                        "满足任一所选条件"
+                        phrase("满足任一所选条件", "Match any selected rule")
                     } else {
-                        "满足全部所选条件"
+                        phrase("满足全部所选条件", "Match all selected rules")
                     },
                     custom,
                     false,
@@ -195,13 +209,13 @@ impl AppState {
             );
             playlists.insert(
                 1,
-                ("重温收藏", "收藏且至少 90 天没听", revisit, false, false),
+                (phrase("重温收藏", "Revisit favorites"), phrase("收藏且至少 90 天没听", "Favorites last played 90+ days ago"), revisit, false, false),
             );
             playlists.insert(
                 2,
                 (
-                    "新入库未播放",
-                    "近 30 天入库且无播放记录",
+                    phrase("新入库未播放", "New and unplayed"),
+                    phrase("近 30 天入库且无播放记录", "Added in the last 30 days and never played"),
                     new,
                     false,
                     false,
@@ -210,7 +224,7 @@ impl AppState {
             cx.set_global(Discovery {
                 key,
                 rules,
-                genres: genres.into_iter().map(str::to_owned).collect(),
+                genres,
                 playlists: playlists.into_iter()
                     .map(|(name, desc, tracks, hires, lossless)| (name, desc, tracks.into(), hires, lossless))
                     .collect(),
@@ -231,6 +245,8 @@ impl AppState {
     ) -> gpui::Stateful<gpui::Div> {
         let palette = self.palette();
         let r = self.discovery(cx).rules.clone();
+        let tags = self.atlas_tags();
+        let genre = r.genre.as_deref().map(|raw| tags.id(raw).map_or(raw, |i| tags.tags[i].label()));
         let mut chips = div()
             .id("smart:filters")
             .w_full()
@@ -241,38 +257,38 @@ impl AppState {
         let options = [
             (
                 if r.any {
-                    "满足任一"
+                    phrase("满足任一", "Match any")
                 } else {
-                    "满足全部"
+                    phrase("满足全部", "Match all")
                 },
                 true,
             ),
-            ("收藏", r.favorite),
-            ("近 30 天入库", r.recent),
-            ("90 天没听", r.dormant),
+            (phrase("收藏", "Favorite"), r.favorite),
+            (phrase("近 30 天入库", "Added in past 30 days"), r.recent),
+            (phrase("90 天没听", "Not played in 90 days"), r.dormant),
             (
                 match r.count {
-                    1 => "未播放",
-                    2 => "播放 ≥ 3 次",
-                    _ => "次数不限",
+                    1 => phrase("未播放", "Unplayed"),
+                    2 => phrase("播放 ≥ 3 次", "3+ plays"),
+                    _ => phrase("次数不限", "Any plays"),
                 },
                 r.count != 0,
             ),
-            (r.genre.as_deref().unwrap_or("曲风不限"), r.genre.is_some()),
+            (genre.unwrap_or(phrase("标签不限", "Any tag")), r.genre.is_some()),
             (
                 match r.quality {
-                    1 => "无损",
+                    1 => phrase("无损", "Lossless"),
                     2 => "Hi-Res",
-                    3 => "有损",
-                    _ => "音质不限",
+                    3 => phrase("有损", "Lossy"),
+                    _ => phrase("音质不限", "Any quality"),
                 },
                 r.quality != 0,
             ),
-            ("重置", false),
+            (phrase("重置", "Reset"), false),
         ];
         for (i, (label, active)) in options.into_iter().enumerate() {
             chips = chips.child(
-                collection_filter_chip(format!("smart:rule:{i}"), label, active, compact, palette)
+                collection_filter_chip(format!("smart:rule:{i}"), label, active, compact, palette, self.reduced)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         let cache = cx.global_mut::<Discovery>();
@@ -325,17 +341,18 @@ impl AppState {
             lists = lists.child(
                 div()
                     .id(ElementId::Name(format!("local:recommend:{i}").into()))
-                    .role(gpui::Role::Button)
-                    .aria_label(format!("播放 {title}"))
-                    .tab_index(0)
                     .flex()
                     .items_center()
                     .gap(px(9.))
                     .min_w_0()
-                    .cursor_pointer()
                     .rounded(px(RadiusScale::CONTROL))
                     .when(interactive, |row| {
-                        row.hover(move |s| s.bg(rgb(palette.card_hover)))
+                        row.role(gpui::Role::Button)
+                            .aria_label(crate::ui_format!("播放 {title}", "Play {title}"))
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .focus_visible(move |s| s.bg(rgb(palette.focus_ring).opacity(0.15)))
+                            .feedback_radius(palette.accent, false, self.reduced, RadiusScale::CONTROL)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.play_local_collection(&indices, false, cx);

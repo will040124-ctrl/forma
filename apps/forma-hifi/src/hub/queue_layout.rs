@@ -13,7 +13,7 @@ pub(super) struct Entry {
 impl Entry {
     pub fn local(track: Option<&forma_library::Track>, action: QAction) -> Self {
         Self {
-            title: track.map_or_else(|| "曲目不可用".into(), |t| t.title.clone()),
+            title: track.map_or_else(|| crate::i18n::text("曲目不可用", "Track unavailable").into(), |t| t.title.clone()),
             artist: track.map_or_else(String::new, |t| t.artist.clone()),
             album: track.map_or_else(String::new, |t| t.album.clone()),
             seconds: track.map_or(0., |t| t.duration),
@@ -120,14 +120,14 @@ impl Columns {
             p,
             [
                 "#",
-                "曲目",
+                crate::i18n::text("曲目", "Track"),
                 if radio && !self.album() {
-                    "推荐依据"
+                    crate::i18n::text("推荐依据", "Why this track")
                 } else {
-                    "歌手"
+                    crate::i18n::text("歌手", "Artist")
                 },
-                if radio { "推荐依据" } else { "专辑" },
-                "时长",
+                if radio { crate::i18n::text("推荐依据", "Why this track") } else { crate::i18n::text("专辑", "Album") },
+                crate::i18n::text("时长", "Time"),
             ]
             .map(String::from),
             true,

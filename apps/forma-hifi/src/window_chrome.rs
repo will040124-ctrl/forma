@@ -1,9 +1,9 @@
 //! Themed controls with native Windows caption hit targets.
 
-use forma_ui::ControlPalette;
+use forma_ui::{ControlFeedback, ControlPalette, ReliefKind, ReliefMotion};
 use gpui::{
-    PathBuilder, Window, WindowControlArea, canvas, div, point, prelude::*, px, rgb,
-    rgba,
+    PathBuilder, Window, WindowControlArea, canvas, div, linear_color_stop, linear_gradient, point,
+    prelude::*, px, rgb,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
@@ -19,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub(crate) const HEIGHT: f32 = 38.0;
+const CAPTION_COVERAGE: f32 = 0.82;
 
 fn with_hwnd(window: &Window, apply: impl FnOnce(HWND)) {
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
@@ -174,19 +175,26 @@ pub(crate) fn titlebar(
     window: &Window,
     palette: ControlPalette,
     transparent: bool,
+    reduced: bool,
+    navigation: gpui::AnyElement,
     switcher: gpui::AnyElement,
 ) -> impl IntoElement {
     let foreground = if window.is_window_active() {
         palette.text
+    } else if transparent {
+        palette.glass_text_muted()
     } else {
         palette.text_muted
     };
     let maximized = window.is_maximized();
     let button = |id, area, strokes: &'static [&'static [(f32, f32)]]| {
         let close = matches!(area, WindowControlArea::Close);
+        let motion = ReliefMotion::default();
+        let ink = motion.clone();
         div()
             .id(id)
             .window_control_area(area)
+            .relative()
             .w(px(36.0))
             .h(px(28.0))
             .rounded(px(7.0))
@@ -195,14 +203,11 @@ pub(crate) fn titlebar(
             .items_center()
             .justify_center()
             .text_color(rgb(foreground))
-            .hover(move |style| {
-                if close {
-                    style.bg(rgb(palette.error)).text_color(rgb(0xffffff))
-                } else {
-                    style.bg(rgb(palette.surface_hover))
-                }
-            })
-            .child(
+            .when(close, |d| d.hover(move |s| s.text_color(rgb(palette.error))))
+            // Only observe pointer events. Windows owns activation, including
+            // drag-off cancellation and the maximize button's snap flyout.
+            .relief_feedback(palette, false, reduced, ReliefKind::Inscription, motion.clone())
+            .child(motion.wrap(
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, _| {
@@ -223,13 +228,12 @@ pub(crate) fn titlebar(
                                 path.line_to(at(point));
                             }
                         }
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, window.text_style().color);
-                        }
+                        let color = window.text_style().color.to_rgb();
+                        ink.paint_paths(window, &[path.build().ok()], u32::from(color) >> 8, color.a, palette);
                     },
                 )
                 .size(px(14.0)),
-            )
+            ))
     };
     div()
         .h(px(HEIGHT))
@@ -242,13 +246,37 @@ pub(crate) fn titlebar(
                 .border_color(rgb(palette.border))
                 .bg(rgb(palette.surface))
         })
-        .when(transparent, |bar| bar.bg(rgba(0x00000000)))
+        .when(transparent, |bar| {
+            // DWM can blur the desktop but cannot guarantee its brightness.
+            // Give the whole caption one continuous fade with no independent
+            // button plates. The canvas inserts no hitbox in the drag zone.
+            let extent = HEIGHT + 26.;
+            let surface = rgb(palette.surface);
+            bar.relative().child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, w, _| {
+                        let wash = linear_gradient(
+                            180.,
+                            linear_color_stop(surface.opacity(CAPTION_COVERAGE), (HEIGHT - 3.) / extent),
+                            linear_color_stop(surface.opacity(0.), 1.),
+                        );
+                        w.paint_quad(gpui::fill(bounds, wash));
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(extent)),
+            )
+        })
         .child(
             div()
                 .window_control_area(WindowControlArea::Drag)
                 .h_full()
-                .flex_1()
-                .min_w_0()
+                .w(px(98.0))
+                .flex_none()
                 .pl(px(16.0))
                 .flex()
                 .items_center()
@@ -272,10 +300,11 @@ pub(crate) fn titlebar(
                     .h(px(27.25)),
                 ),
         )
-        // Balance the three caption buttons while leaving both sides draggable.
-        .child(div().window_control_area(WindowControlArea::Drag).w(px(107.0)).h_full())
-        .child(switcher)
+        .child(navigation)
+        // Balance the 168px start group against the 123px caption controls.
         .child(div().window_control_area(WindowControlArea::Drag).h_full().flex_1().min_w_0())
+        .child(switcher)
+        .child(div().window_control_area(WindowControlArea::Drag).h_full().flex_1().min_w_0().mr(px(45.)))
         .child(
             div()
                 .flex()

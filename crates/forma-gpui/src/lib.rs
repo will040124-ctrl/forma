@@ -16,7 +16,10 @@ pub use squircle::{
     paint_squircle_border, paint_squircle_fill, paint_squircle_image, paint_squircle_shadow, squircle_fill_path,
     squircle_inner_stroke_path, squircle_stroke_path,
 };
-pub use surface_material::{paint_surface_material, paint_surface_material_region, paint_surface_shadow};
+pub use surface_material::{
+    PorcelainKeys, native_materials_available, paint_porcelain, paint_surface_material, paint_surface_material_region,
+    paint_surface_inset, paint_surface_shadow, prepare_porcelain,
+};
 
 #[cfg(test)]
 mod glass_tests {

@@ -32,6 +32,8 @@ fn compile_shaders() {
         ("OIL_PS", "oil_stage.hlsl", "oil_ps"),
         ("REEL_VS", "reels/stage.hlsl", "stage_vs"),
         ("ATLAS_PS", "atlas.hlsl", "atlas_ps"),
+        ("SURFACE_PS", "surface.hlsl", "surface_ps"),
+        ("PORCELAIN_PS", "porcelain.hlsl", "porcelain_ps"),
         ("PORTICO_PS", "reels/portico.hlsl", "stage_ps"),
         ("SLEEVE_PS", "reels/sleeve.hlsl", "stage_ps"),
         ("MAD_PS", "reels/mad.hlsl", "stage_ps"),

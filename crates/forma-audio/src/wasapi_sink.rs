@@ -20,6 +20,8 @@ use wasapi::{
 use crate::sink::{OutputInfo, OutputMode, Sink};
 use crate::{AudioSpec, SharedRing};
 
+mod gain;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OutFormat {
     F32,
@@ -30,6 +32,10 @@ enum OutFormat {
 }
 
 impl OutFormat {
+    fn carries_dop(self) -> bool {
+        matches!(self, Self::I24 | Self::I24In32 | Self::I32)
+    }
+
     fn bits(self) -> u16 {
         match self {
             OutFormat::F32 => 32,
@@ -87,6 +93,7 @@ pub struct WasapiSink {
     silent_periods: u32,
     fade_in_remaining: usize,
     fade_in_total: usize,
+    volume: gain::OutputGain,
     raw_passthrough: bool,
     last_write: Option<Instant>,
     resampler: Option<StreamResampler>,
@@ -97,6 +104,46 @@ pub struct WasapiSink {
     noise: u32,
 }
 
+fn render_default_callbacks(pending: &Arc<AtomicBool>) -> DeviceEventCallbacks {
+    let changed = pending.clone();
+    let mut callbacks = DeviceEventCallbacks::new();
+    callbacks.set_default_device_callback(move |direction, role, _| {
+        if matches!((direction, role), (Direction::Render, Role::Console)) {
+            changed.store(true, Ordering::Release);
+        }
+    });
+    callbacks
+}
+
+/// UI inventory notifications are separate from stream routing: a newly plugged
+/// headset may change the list, but must not reopen a pinned output. Own this
+/// on a COM-initialized thread and drop it before that apartment shuts down.
+pub struct OutputDeviceWatch {
+    _registration: Option<DeviceEventRegistration>,
+    pending: Arc<AtomicBool>,
+}
+
+impl OutputDeviceWatch {
+    pub fn subscribe() -> Self {
+        let pending = Arc::new(AtomicBool::new(false));
+        let mut callbacks = render_default_callbacks(&pending);
+        let changed = pending.clone();
+        callbacks.set_device_state_callback(move |_, _| changed.store(true, Ordering::Release));
+        let changed = pending.clone();
+        callbacks.set_device_added_callback(move |_| changed.store(true, Ordering::Release));
+        let changed = pending.clone();
+        callbacks.set_device_removed_callback(move |_| changed.store(true, Ordering::Release));
+        let registration = DeviceEnumerator::new()
+            .and_then(|devices| devices.register_notification_callback(callbacks)).ok();
+        // Manual enumeration remains available even if registration failed.
+        Self { _registration: registration, pending }
+    }
+
+    pub fn take_change(&self) -> bool {
+        self.pending.swap(false, Ordering::AcqRel)
+    }
+}
+
 struct DefaultDeviceEvents {
     _registration: DeviceEventRegistration,
     pending: Arc<AtomicBool>,
@@ -105,13 +152,7 @@ struct DefaultDeviceEvents {
 impl DefaultDeviceEvents {
     fn register(enumerator: &DeviceEnumerator) -> Option<Self> {
         let pending = Arc::new(AtomicBool::new(false));
-        let changed = pending.clone();
-        let mut callbacks = DeviceEventCallbacks::new();
-        callbacks.set_default_device_callback(move |direction, role, _| {
-            if matches!((direction, role), (Direction::Render, Role::Console)) {
-                changed.store(true, Ordering::Release);
-            }
-        });
+        let callbacks = render_default_callbacks(&pending);
         let registration = enumerator.register_notification_callback(callbacks).ok()?;
         Some(Self { _registration: registration, pending })
     }
@@ -125,6 +166,7 @@ impl WasapiSink {
             preferences: crate::OutputPreferences {
                 device_id: None,
                 mode: if exclusive { OutputMode::Exclusive } else { OutputMode::Shared },
+                ..Default::default()
             },
             route: crate::OutputRoute::default(),
             com_initialized: false,
@@ -148,6 +190,7 @@ impl WasapiSink {
             silent_periods: 0,
             fade_in_remaining: 0,
             fade_in_total: 0,
+            volume: Default::default(),
             raw_passthrough: false,
             last_write: None,
             resampler: None,
@@ -160,6 +203,7 @@ impl WasapiSink {
     }
 
     fn arm_fade_in(&mut self) {
+        self.volume = Default::default();
         if self.raw_passthrough {
             self.fade_in_remaining = 0;
             self.fade_in_total = 0;
@@ -466,11 +510,14 @@ fn try_shared_stream(
     events: bool,
     autoconvert: bool,
     buffer_hns: i64,
+    prime_with_audio: bool,
 ) -> Result<(AudioClient, Option<Handle>, AudioRenderClient), String> {
     let mut client = device.get_iaudioclient().map_err(|e| format!("{e:?}"))?;
     let event = init_shared(&mut client, fmt, events, autoconvert, buffer_hns)?;
     let render = client.get_audiorenderclient().map_err(|e| format!("{e:?}"))?;
-    client.start_stream().map_err(|e| format!("{e:?}"))?;
+    if !prime_with_audio {
+        client.start_stream().map_err(|e| format!("{e:?}"))?;
+    }
     Ok((client, event, render))
 }
 
@@ -485,7 +532,7 @@ impl Drop for WasapiSink {
     }
 }
 
-pub(crate) fn output_devices() -> Result<Vec<crate::OutputDevice>, String> {
+pub(crate) fn output_device_list() -> Result<crate::OutputDeviceList, String> {
     initialize_mta().ok().map_err(|err| err.to_string())?;
     struct Apartment;
     impl Drop for Apartment {
@@ -494,10 +541,15 @@ pub(crate) fn output_devices() -> Result<Vec<crate::OutputDevice>, String> {
     let _apartment = Apartment;
     let enumerator = DeviceEnumerator::new().map_err(|err| err.to_string())?;
     let devices = enumerator.get_device_collection(Direction::Render).map_err(|err| err.to_string())?;
-    Ok(devices.into_iter().filter_map(|device| {
+    let default_id = enumerator.get_default_device(Direction::Render)
+        .and_then(|device| device.get_id()).ok();
+    let devices = devices.into_iter().filter_map(|device| {
         let device = device.ok()?;
-        Some(crate::OutputDevice { id: device.get_id().ok()?, name: device.get_friendlyname().ok()? })
-    }).collect())
+        let id = device.get_id().ok()?;
+        let name = device.get_friendlyname().unwrap_or_else(|_| id.clone());
+        Some(crate::OutputDevice { id, name })
+    }).collect();
+    Ok(crate::OutputDeviceList { devices, default_id })
 }
 
 pub(crate) fn probe_exclusive_24bit(
@@ -555,7 +607,7 @@ impl Sink for WasapiSink {
         })
     }
 
-    fn can_reconnect(&self) -> bool { true }
+    fn can_reconnect(&self) -> bool { self.preferences.device_id.is_none() }
 
     fn open(&mut self, spec: &AudioSpec) -> Result<(), String> {
         self.close();
@@ -591,9 +643,13 @@ impl Sink for WasapiSink {
 
         if self.preferences.mode == OutputMode::Exclusive {
             let mut last_error = None;
-            for (fmt, _requested) in
+            for (fmt, requested) in
                 exclusive_candidates(self.src_rate as usize, self.channels, self.src_bits)
             {
+                if (self.raw_passthrough && !requested.carries_dop())
+                    || (self.preferences.requires_exclusive() && requested.bits() < spec.bit_depth) {
+                    continue;
+                }
                 let (client, event, render, period_frames, buffer_frames, block_align, out_fmt) =
                     match try_exclusive(&device, &fmt) {
                         Ok(stream) => stream,
@@ -602,6 +658,11 @@ impl Sink for WasapiSink {
                             continue;
                         }
                     };
+                if (self.raw_passthrough && !out_fmt.carries_dop())
+                    || (self.preferences.requires_exclusive() && out_fmt.bits() < spec.bit_depth) {
+                    let _ = client.stop_stream();
+                    continue;
+                }
                 self.client = Some(client);
                 self.running = true;
                 self.event = event;
@@ -639,6 +700,12 @@ impl Sink for WasapiSink {
             self.route.exclusive_error = Some(last_error.unwrap_or_else(|| "No compatible PCM format".into()).into());
         }
 
+        if self.raw_passthrough {
+            return Err(crate::sink::DOP_OUTPUT_ERROR.into());
+        }
+        if self.preferences.requires_exclusive() {
+            return Err(crate::sink::STRICT_OUTPUT_ERROR.into());
+        }
         self.open_shared(&device)
     }
 
@@ -654,7 +721,10 @@ impl Sink for WasapiSink {
         if self.client.is_none() || self.render.is_none() {
             return 0;
         }
-        if let Some(event) = &self.event {
+        // A fresh Sinc stream starts after its first real packet. A stopped
+        // endpoint cannot signal an event to request that packet.
+        let priming = self.resampled && !self.running && self.last_write.is_none();
+        if !priming && let Some(event) = &self.event {
             if let Err(error) = event.wait_for_event(100) {
                 if matches!(error, wasapi::WasapiError::EventTimeout) {
                     self.event_timeouts = self.event_timeouts.saturating_add(1);
@@ -675,12 +745,14 @@ impl Sink for WasapiSink {
             self.period_frames
         } else {
             let deadline = Instant::now() + Duration::from_millis(5);
-            let mut avail = self.available_space();
-            while avail == 0 && self.error.is_none() && Instant::now() < deadline {
+            let mut available = self.available_space();
+            let mut budget = self.write_budget(available, frames);
+            while budget == 0 && self.error.is_none() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(1));
-                avail = self.available_space();
+                available = self.available_space();
+                budget = self.write_budget(available, frames);
             }
-            avail.min(frames.max(64))
+            budget
         };
         if want == 0 {
             return 0;
@@ -688,12 +760,20 @@ impl Sink for WasapiSink {
 
         let ch = self.channels;
         let got = if let Some(rs) = self.resampler.as_mut() {
-            pull_resampled(rs, ring, &mut self.in_scratch, &mut self.out_scratch, want, ch)
+            let got = pull_resampled(rs, ring, &mut self.in_scratch, &mut self.out_scratch, want, ch);
+            if let Some(error) = rs.error.take() {
+                self.error = Some(error);
+                return 0;
+            }
+            got
         } else {
             pull_direct(ring, &mut self.out_scratch, want, ch)
         };
         let exclusive_event = self.mode == OutputMode::Exclusive && self.event.is_some();
         if got == 0 {
+            if priming && ring.final_frame().is_none() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             if exclusive_event {
                 // Exclusive event-driven DMA expects one full period packet on
                 // every wake; skipping the write replays stale hardware audio.
@@ -718,12 +798,7 @@ impl Sink for WasapiSink {
         self.silent_periods = 0;
         let samples = &mut self.out_scratch[..got * ch];
         if !self.raw_passthrough {
-            if (gain - 1.0).abs() > 1e-6 {
-                let gain = gain.clamp(0.0, 1.0);
-                for sample in samples.iter_mut() {
-                    *sample *= gain;
-                }
-            }
+            self.volume.apply(samples, ch, self.out_rate, gain);
             if self.fade_in_remaining > 0 {
                 apply_fade_in(samples, ch, self.fade_in_total, &mut self.fade_in_remaining);
             }
@@ -756,6 +831,13 @@ impl Sink for WasapiSink {
             self.error = Some(error.to_string());
             return 0;
         }
+        if priming {
+            if let Err(error) = self.client.as_ref().unwrap().start_stream() {
+                self.error = Some(error.to_string());
+                return 0;
+            }
+            self.running = true;
+        }
         self.last_write = Some(Instant::now());
         if self.event.is_none() {
             let period_secs = self.period_frames.max(1) as f64 / self.out_rate.max(8000) as f64;
@@ -769,6 +851,11 @@ impl Sink for WasapiSink {
             return Ok(());
         }
         if self.running == !paused {
+            return Ok(());
+        }
+        if !paused && self.resampled && self.last_write.is_none() {
+            // A new stream or seek has no queued audio. The first pump
+            // primes it. Regular pause/resume retains and restarts padding.
             return Ok(());
         }
         if paused {
@@ -798,9 +885,7 @@ impl Sink for WasapiSink {
         if let Some(client) = &self.client {
             client.reset_stream().map_err(|error| error.to_string())?;
             if let Some(resampler) = &mut self.resampler {
-                resampler.inner.reset();
-                resampler.pending.clear();
-                resampler.out_fifo.clear();
+                resampler.reset();
             }
             self.last_write = None;
             self.silent_periods = 0;
@@ -813,7 +898,17 @@ impl Sink for WasapiSink {
         Ok(())
     }
 
+    fn queued_frames(&self) -> Option<u32> {
+        if self.mode == OutputMode::Exclusive && self.event.is_some() {
+            return None;
+        }
+        self.client.as_ref()?.get_current_padding().ok()
+    }
+
     fn is_drained(&self) -> bool {
+        if self.resampler.as_ref().is_some_and(|r| !r.drained()) {
+            return false;
+        }
         let Some(client) = &self.client else { return true };
         let exclusive_event = self.mode == OutputMode::Exclusive && self.event.is_some();
         if exclusive_event && self.silent_periods >= 2 {
@@ -842,6 +937,7 @@ impl Sink for WasapiSink {
     }
 
     fn close(&mut self) {
+        self.volume = Default::default();
         self.event_timeouts = 0;
         self.last_write = None;
         self.silent_periods = 0;
@@ -859,6 +955,22 @@ impl Sink for WasapiSink {
 }
 
 impl WasapiSink {
+    fn sinc_lead(&self) -> usize {
+        // Keep two periods of margin after the next device tick without
+        // adding the entire shared endpoint buffer to control latency.
+        self.period_frames.saturating_mul(3).min(self.buffer_frames)
+    }
+
+    fn write_budget(&self, available: usize, hint: usize) -> usize {
+        if !self.resampled {
+            return available.min(hint.max(64));
+        }
+        // Both counts are in the negotiated output format. A delayed or
+        // coalesced event must be able to replenish more than one period.
+        let queued = self.buffer_frames.saturating_sub(available);
+        self.sinc_lead().saturating_sub(queued).min(available)
+    }
+
     fn available_space(&mut self) -> usize {
         let Some(client) = &self.client else { return 0; };
         match client.get_available_space_in_frames() {
@@ -876,7 +988,7 @@ impl WasapiSink {
         self.route.mix_format = mix.as_ref().map(|format| (format.get_samplespersec(), format.get_validbitspersample()));
         // App-side resampling is opt-in; the default lets WASAPI convert, which
         // is the path that has been reliable on this machine.
-        let app_resample = std::env::var("FORMA_APP_RESAMPLE")
+        let app_resample = self.preferences.app_resample || std::env::var("FORMA_APP_RESAMPLE")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
         let mix_ok = app_resample
@@ -939,16 +1051,27 @@ impl WasapiSink {
 
         drop(client);
         let opened = if events {
-            try_shared_stream(device, &fmt, true, autoconvert, buffer_hns).ok()
+            try_shared_stream(device, &fmt, true, autoconvert, buffer_hns, resample).ok()
         } else {
             None
         };
         let (client, event, render) = match opened {
             Some(open) => open,
-            None => try_shared_stream(device, &fmt, false, autoconvert, buffer_hns)?,
+            None => try_shared_stream(device, &fmt, false, autoconvert, buffer_hns, resample)?,
         };
+        if resample {
+            self.buffer_frames = client.get_buffer_size().map_err(|e| e.to_string())? as usize;
+            if self.buffer_frames == 0 {
+                return Err("WASAPI reported an empty Sinc buffer".into());
+            }
+            let period_hns = client.get_device_period().ok().map(|(default, _)| default);
+            self.period_frames = shared_period(out_rate, period_hns).min(self.buffer_frames);
+        } else {
+            self.period_frames = (out_rate as usize / 100).max(64);
+            self.buffer_frames = self.period_frames;
+        }
         self.client = Some(client);
-        self.running = true;
+        self.running = !resample;
         self.render = Some(render);
         self.event = event;
         self.mode = OutputMode::Shared;
@@ -956,9 +1079,15 @@ impl WasapiSink {
         self.out_rate = out_rate;
         self.resampled = resample;
         self.resampler = resampler;
-        self.period_frames = (self.src_rate as usize / 100).max(64);
-        self.buffer_frames = self.period_frames;
         self.block_align = self.channels * 4;
+        let reserve = if resample { self.sinc_lead() } else { self.period_frames };
+        if let Some(filter) = &mut self.resampler {
+            self.in_scratch.resize(filter.input_chunk() * self.channels, 0.);
+            filter.reserve_output(reserve);
+        }
+        self.out_scratch.resize(reserve * self.channels, 0.);
+        self.encode_buf.clear();
+        self.encode_buf.reserve(reserve * self.block_align);
         self.needs_prefill = false;
         self.silent_periods = 0;
         self.arm_fade_in();
@@ -969,6 +1098,11 @@ impl WasapiSink {
         );
         Ok(())
     }
+}
+
+fn shared_period(out_rate: u32, period_hns: Option<i64>) -> usize {
+    let hns = period_hns.filter(|&value| value > 0).unwrap_or(100_000) as u64;
+    hns.saturating_mul(u64::from(out_rate)).div_ceil(10_000_000).max(1) as usize
 }
 
 fn pull_direct(ring: &SharedRing, buf: &mut Vec<f32>, frames: usize, channels: usize) -> usize {
@@ -991,8 +1125,7 @@ fn pull_resampled(
     if out_scratch.len() < need {
         out_scratch.resize(need, 0.0);
     }
-    let deadline = Instant::now() + Duration::from_millis(30);
-    while resampler.output_frames() < frames {
+    while resampler.output_frames() < frames && resampler.error.is_none() {
         let want_in = resampler.input_chunk() * channels;
         if in_scratch.len() < want_in {
             in_scratch.resize(want_in, 0.0);
@@ -1001,13 +1134,16 @@ fn pull_resampled(
         if n >= channels {
             let usable = n - n % channels;
             resampler.push(&in_scratch[..usable]);
-        } else if Instant::now() >= deadline {
-            break;
         } else {
-            std::thread::sleep(Duration::from_millis(1));
+            // A network stall or lock contention must not inject zeroes
+            // into the filter history. Never sleep through a device period.
+            if ring.final_frame().is_some() && ring.len() == 0 {
+                resampler.finish();
+            }
+            break;
         }
     }
-    resampler.take_into(frames, out_scratch) / channels
+    resampler.take_into(frames, out_scratch)
 }
 
 struct StreamResampler {
@@ -1018,13 +1154,25 @@ struct StreamResampler {
     out_fifo: VecDeque<f32>,
     out_buf: Vec<f32>,
     out_max: usize,
+    discard: usize,
+    input_frames: u64,
+    delivered: u64,
+    finished: bool,
+    error: Option<String>,
 }
 
 impl StreamResampler {
     fn new(src_rate: u32, dst_rate: u32, channels: usize) -> Result<Self, String> {
         let ratio = dst_rate as f64 / src_rate as f64;
-        let chunk = 256usize;
-        let params = SincInterpolationParameters::new(128, WindowFunction::BlackmanHarris2);
+        // The transition band is defined in Hz at the lower of the two
+        // rates. A fixed tap count aliases high-rate recordings into the
+        // music band when the endpoint runs at 44.1 or 48 kHz.
+        const BASE: usize = 320;
+        let taps = (((BASE as f64 / ratio.min(1.)).ceil() as usize).min(2048) + 7) & !7;
+        let chunk = taps;
+        let window = WindowFunction::BlackmanHarris2;
+        let params = SincInterpolationParameters::new(taps, window)
+            .f_cutoff(rubato::calculate_cutoff(BASE, window));
         let inner = Async::<f32>::new_sinc(
             ratio,
             1.0,
@@ -1035,14 +1183,20 @@ impl StreamResampler {
         )
         .map_err(|e| format!("{e:?}"))?;
         let out_max = inner.output_frames_max();
+        let discard = inner.output_delay();
         Ok(Self {
             inner,
             channels,
             chunk,
             pending: Vec::with_capacity(chunk * channels),
-            out_fifo: VecDeque::with_capacity(out_max * channels * 2),
+            out_fifo: VecDeque::new(),
             out_buf: vec![0.0; out_max * channels],
             out_max,
+            discard,
+            input_frames: 0,
+            delivered: 0,
+            finished: false,
+            error: None,
         })
     }
 
@@ -1050,40 +1204,91 @@ impl StreamResampler {
         self.chunk
     }
 
+    fn reserve_output(&mut self, packet_frames: usize) {
+        // The last input chunk can leave a partial packet and the filter
+        // needs room for up to three extra blocks while flushing its tail.
+        self.out_fifo.reserve((packet_frames + 3 * self.out_max) * self.channels);
+    }
+
     fn output_frames(&self) -> usize {
         self.out_fifo.len() / self.channels
     }
 
-    fn push(&mut self, frames: &[f32]) {
-        self.pending.extend_from_slice(frames);
-        let chunk_samples = self.chunk * self.channels;
-        while self.pending.len() >= chunk_samples {
-            let written = {
-                let input = &self.pending[..chunk_samples];
-                let Ok(input) = InterleavedSlice::new(input, self.channels, self.chunk) else {
-                    self.pending.drain(..chunk_samples);
-                    continue;
-                };
-                self.out_buf.fill(0.0);
-                let Ok(mut output) =
-                    InterleavedSlice::new_mut(&mut self.out_buf, self.channels, self.out_max)
-                else {
-                    self.pending.drain(..chunk_samples);
-                    continue;
-                };
-                self.inner
-                    .process_into_buffer(&input, &mut output, None)
-                    .map(|(_, written)| written)
-                    .unwrap_or(0)
-            };
-            self.out_fifo
-                .extend(self.out_buf[..written * self.channels].iter().copied());
-            self.pending.drain(..chunk_samples);
+    fn reset(&mut self) {
+        self.inner.reset();
+        self.pending.clear();
+        self.out_fifo.clear();
+        self.discard = self.inner.output_delay();
+        self.input_frames = 0;
+        self.delivered = 0;
+        self.finished = false;
+        self.error = None;
+    }
+
+    fn drained(&self) -> bool {
+        (self.input_frames == 0 || self.finished) && self.out_fifo.is_empty()
+    }
+
+    fn push(&mut self, mut frames: &[f32]) {
+        debug_assert_eq!(frames.len() % self.channels, 0);
+        if self.finished {
+            self.reset();
         }
+        self.input_frames += (frames.len() / self.channels) as u64;
+        let chunk_samples = self.chunk * self.channels;
+        while !frames.is_empty() {
+            let count = (chunk_samples - self.pending.len()).min(frames.len());
+            self.pending.extend_from_slice(&frames[..count]);
+            frames = &frames[count..];
+            if self.pending.len() == chunk_samples {
+                self.process_block();
+            }
+        }
+    }
+
+    fn process_block(&mut self) {
+        let input = InterleavedSlice::new(&self.pending, self.channels, self.chunk)
+            .expect("fixed input block");
+        let mut output = InterleavedSlice::new_mut(&mut self.out_buf, self.channels, self.out_max)
+            .expect("preallocated output block");
+        let written = match self.inner.process_into_buffer(&input, &mut output, None) {
+            Ok((_, produced)) => produced,
+            Err(error) => {
+                self.error = Some(format!("Sinc resampling failed: {error}"));
+                self.pending.clear();
+                return;
+            }
+        };
+        let skip = written.min(self.discard);
+        self.discard -= skip;
+        self.out_fifo.extend(self.out_buf[skip * self.channels..written * self.channels].iter().copied());
+        self.pending.clear();
+    }
+
+    fn finish(&mut self) {
+        if self.finished { return; }
+        self.finished = true;
+        // Account for the filter's group delay once per continuous stream,
+        // including partial final blocks. Never round individual packets.
+        let target = (self.input_frames as f64 * self.inner.resample_ratio()).round() as u64;
+        let remaining = target.saturating_sub(self.delivered) as usize;
+        // The filter fits within one input block. Bound padding
+        // even if the backend unexpectedly produces nothing.
+        for _ in 0..3 {
+            if self.output_frames() >= remaining || self.error.is_some() { break; }
+            self.pending.resize(self.chunk * self.channels, 0.);
+            self.process_block();
+        }
+        self.pending.clear();
+        if self.output_frames() < remaining && self.error.is_none() {
+            self.error = Some("Sinc filter failed to flush the final frames".into());
+        }
+        self.out_fifo.truncate(remaining * self.channels);
     }
 
     fn take_into(&mut self, frames: usize, out: &mut [f32]) -> usize {
         let n = frames.min(self.output_frames());
+        self.delivered += n as u64;
         let samples = n * self.channels;
         for (dst, src) in out[..samples].iter_mut().zip(self.out_fifo.drain(..samples)) {
             *dst = src;
@@ -1144,7 +1349,7 @@ fn encode_into(
     out.clear();
     let need = samples.len() * fmt.bytes_per_sample();
     if out.capacity() < need {
-        out.reserve(need - out.capacity());
+        out.reserve(need);
     }
     match fmt {
         OutFormat::F32 => {
@@ -1274,6 +1479,7 @@ impl Drop for ProAudio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod resampled_playback;
 
     #[test]
     fn pcm16_roundtrips_exactly() {
@@ -1290,6 +1496,19 @@ mod tests {
         for v in [-8388608i32, -1, 0, 1, 8388607] {
             let f = v as f32 / 8388608.0;
             assert_eq!(quantize(f, 8388608.0, 8388607, 24, 24, &mut noise), v);
+        }
+    }
+
+    #[test]
+    fn dop_containers_preserve_both_marker_bytes_and_the_dsd_payload() {
+        let samples = [crate::dsd::pack_dop_sample(0xb13f, 0x05), crate::dsd::pack_dop_sample(0x62ae, 0xfa)];
+        assert!(!OutFormat::I16.carries_dop() && !OutFormat::F32.carries_dop());
+        for fmt in [OutFormat::I24, OutFormat::I24In32, OutFormat::I32] {
+            assert!(fmt.carries_dop());
+            let bytes = encode(fmt, 24, &mut 1, &samples);
+            let words: Vec<_> = bytes.chunks_exact(fmt.bytes_per_sample())
+                .map(|word| &word[word.len() - 3..]).collect();
+            assert_eq!(words, [[0x3f, 0xb1, 0x05], [0xae, 0x62, 0xfa]]);
         }
     }
 
@@ -1642,6 +1861,24 @@ fn engine_loopback_quality() {
 
     #[test]
     #[ignore = "requires an audio device"]
+    fn inventory_matches_the_windows_render_default_without_opening_a_stream() {
+        let list = output_device_list().unwrap();
+        initialize_mta().ok().unwrap();
+        {
+            let watcher = OutputDeviceWatch::subscribe();
+            assert!(watcher._registration.is_some());
+            let devices = DeviceEnumerator::new().unwrap();
+            let default = devices.get_default_device(Direction::Render).unwrap();
+            let target = list.target(None).expect("render default missing from active list");
+            assert_eq!(target.id, default.get_id().unwrap());
+            assert_eq!(target.name, default.get_friendlyname().unwrap());
+            println!("{} active outputs, Windows default: {}", list.devices.len(), target.name);
+        }
+        unsafe { wasapi::deinitialize() };
+    }
+
+    #[test]
+    #[ignore = "requires an audio device"]
     fn device_probe() {
         initialize_mta().ok().unwrap();
         let device = DeviceEnumerator::new()
@@ -1670,6 +1907,78 @@ fn engine_loopback_quality() {
                 println!("exclusive {rate} Hz {out:?}: {ok}");
             }
         }
+    }
+
+    #[test]
+    fn stereo_resampler_reports_written_frames_once() {
+        let mut rs = StreamResampler::new(44100, 48000, 2).unwrap();
+        let ring = SharedRing::new(8192);
+        let input = [0.25, -0.5].repeat(4096);
+        ring.push_blocking(&input);
+        let (mut scratch, mut out) = (Vec::new(), Vec::new());
+        for _ in 0..5 {
+            let got = pull_resampled(&mut rs, &ring, &mut scratch, &mut out, 480, 2);
+            assert_eq!(got, 480);
+            assert!((out[958] - 0.25).abs() < 0.001);
+            assert!((out[959] + 0.50).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn resampler_flushes_short_last_blocks_only_at_the_end_of_input() {
+        for (src, dst) in [(44100, 48000), (48000, 44100), (192000, 44100), (48000, 96000)] {
+            let mut rs = StreamResampler::new(src, dst, 2).unwrap();
+            for frames in [1, 97, 255, 256, 257, 1103, 48_123] {
+                let ring = SharedRing::new(2 * frames);
+                let mut input = vec![0.; 2 * frames];
+                if frames > 64 {
+                    input[(frames - 17) * 2] = 0.75;
+                }
+                ring.push_blocking(&input);
+                let (mut scratch, mut out) = (Vec::new(), Vec::new());
+                let mut rendered = Vec::new();
+                for _ in 0..1024 {
+                    let got = pull_resampled(&mut rs, &ring, &mut scratch, &mut out, 233, 2);
+                    rendered.extend_from_slice(&out[..got * 2]);
+                    if got == 0 { break; }
+                }
+                assert_eq!(ring.len(), 0);
+                let expected = (frames as f64 * dst as f64 / src as f64).round() as usize;
+                assert!(rendered.len() / 2 < expected || expected == 0);
+                ring.set_final_frame(Some(frames as u64));
+                for _ in 0..8 {
+                    let got = pull_resampled(&mut rs, &ring, &mut scratch, &mut out, 233, 2);
+                    rendered.extend_from_slice(&out[..got * 2]);
+                    if got == 0 { break; }
+                }
+                assert_eq!(rendered.len(), expected * 2, "{src} -> {dst}, n = {frames}");
+                assert!(rs.drained());
+                assert_eq!(pull_resampled(&mut rs, &ring, &mut scratch, &mut out, 233, 2), 0);
+                assert!(rendered.iter().skip(1).step_by(2).all(|&v| v == 0.));
+                if frames > 64 {
+                    let peak = rendered.iter().step_by(2).enumerate()
+                        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap();
+                    let reference = (frames - 17) as f64 * dst as f64 / src as f64;
+                    assert!(peak.1.abs() > 0.085 && (peak.0 as f64 - reference).abs() <= 2.,
+                        "{src} -> {dst}, n = {frames}, peak = {peak:?}, reference = {reference}");
+                }
+                rs.reset();
+            }
+        }
+    }
+
+    #[test]
+    fn discarding_resampler_history_after_a_seek_leaves_no_audio_from_the_old_position() {
+        let mut rs = StreamResampler::new(44100, 48000, 1).unwrap();
+        rs.push(&[1.; 737]);
+        assert!(rs.output_frames() > 0);
+        rs.reset();
+        rs.push(&[0.; 441]);
+        rs.finish();
+        let mut out = [1.; 480];
+        assert_eq!(rs.take_into(480, &mut out), 480);
+        assert_eq!(out, [0.; 480]);
+        assert!(rs.drained());
     }
 
     #[test]

@@ -191,6 +191,24 @@ impl MorphLayout {
         }
     }
 
+    /// Land at the current destinations without simulating any frames.
+    /// A later retarget starts from rest, with identity and state intact.
+    pub fn finish(&mut self) {
+        for element in &mut self.elements {
+            for spring in [
+                &mut element.x,
+                &mut element.y,
+                &mut element.w,
+                &mut element.h,
+                &mut element.exponent,
+                &mut element.material,
+            ] {
+                spring.position = spring.target;
+                spring.velocity = 0.;
+            }
+        }
+    }
+
     /// Steps every element. Returns true while any element is still moving.
     pub fn step(&mut self, dt: f32) -> bool {
         let mut active = false;
@@ -204,6 +222,30 @@ impl MorphLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finish_lands_each_channel_and_does_not_disable_later_motion() {
+        let mut layout = MorphLayout::new();
+        let from = MorphRect::new(2., 3., 40., 60.);
+        let to = MorphRect::new(150., 180., 120., 190.);
+        layout.add(7, from, 6.);
+        layout.add(8, to, 9.);
+        layout.retarget(7, to, 9., 1.);
+        layout.retarget(8, from, 6., 0.25);
+        assert!(layout.step(1. / 60.));
+        layout.finish();
+        assert!(!layout.step(1. / 60.));
+        for (id, rect, exponent, material) in [(7, to, 9., 1.), (8, from, 6., 0.25)] {
+            let element = layout.element(id).unwrap();
+            assert_eq!(element.rect(), rect);
+            assert_eq!(element.velocity(), [0., 0.]);
+            assert_eq!(element.exponent(), exponent);
+            assert_eq!(element.material(), material);
+        }
+        layout.retarget(7, from, 6., 0.);
+        assert!(layout.step(1. / 60.));
+        assert!(layout.element(7).unwrap().rect().x < to.x);
+    }
 
     fn element() -> SharedElement {
         SharedElement::new(7, MorphRect::new(0.0, 0.0, 100.0, 80.0), 2.6)

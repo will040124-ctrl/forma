@@ -24,6 +24,17 @@ pub enum SurfaceMaterial {
 }
 
 impl SurfaceMaterial {
+    /// Public picker order in Forma UI and the HiFi player. The retired
+    /// fluted renderer remains decodable for earlier SDK clients.
+    pub const CHOICES: [Self; 5] = [
+        Self::AtmosphericSmoke,
+        Self::PrismLiquid,
+        Self::DewFrost,
+        Self::DichroicOpal,
+        Self::CeramicMatte,
+    ];
+
+    /// All decodable finishes, including legacy values.
     pub const ALL: [Self; 6] = [
         Self::AtmosphericSmoke,
         Self::PrismLiquid,
@@ -75,7 +86,7 @@ impl SurfaceMaterial {
         match (self, light_theme) {
             (Self::AtmosphericSmoke, false) => SurfaceMaterialTokens {
                 body_rgb: 0x0d161d,
-                body_alpha: 0.63,
+                body_alpha: 0.77,
                 backdrop_tint_alpha: 0.53,
                 refract_scale: 1.03,
                 rim_lip: 4.5,
@@ -91,8 +102,8 @@ impl SurfaceMaterial {
                 shadow_strength: 0.72,
             },
             (Self::AtmosphericSmoke, true) => SurfaceMaterialTokens {
-                body_rgb: 0xa6b4ba,
-                body_alpha: 0.59,
+                body_rgb: 0xdbe4e8,
+                body_alpha: 0.80,
                 backdrop_tint_alpha: 0.46,
                 refract_scale: 1.03,
                 rim_lip: 4.5,
@@ -109,7 +120,7 @@ impl SurfaceMaterial {
             },
             (Self::PrismLiquid, false) => SurfaceMaterialTokens {
                 body_rgb: 0x101720,
-                body_alpha: 0.32,
+                body_alpha: 0.69,
                 backdrop_tint_alpha: 0.26,
                 refract_scale: 1.132,
                 rim_lip: 12.0,
@@ -126,7 +137,7 @@ impl SurfaceMaterial {
             },
             (Self::PrismLiquid, true) => SurfaceMaterialTokens {
                 body_rgb: 0xffffff,
-                body_alpha: 0.32,
+                body_alpha: 0.70,
                 backdrop_tint_alpha: 0.24,
                 refract_scale: 1.132,
                 rim_lip: 12.0,
@@ -143,7 +154,7 @@ impl SurfaceMaterial {
             },
             (Self::FlutedRibbed, false) => SurfaceMaterialTokens {
                 body_rgb: 0x121820,
-                body_alpha: 0.42,
+                body_alpha: 0.74,
                 backdrop_tint_alpha: 0.34,
                 refract_scale: 1.04,
                 rim_lip: 4.0,
@@ -160,7 +171,7 @@ impl SurfaceMaterial {
             },
             (Self::FlutedRibbed, true) => SurfaceMaterialTokens {
                 body_rgb: 0xf7f9fb,
-                body_alpha: 0.38,
+                body_alpha: 0.75,
                 backdrop_tint_alpha: 0.30,
                 refract_scale: 1.04,
                 rim_lip: 4.0,
@@ -177,7 +188,7 @@ impl SurfaceMaterial {
             },
             (Self::DewFrost, false) => SurfaceMaterialTokens {
                 body_rgb: 0x151d24,
-                body_alpha: 0.56,
+                body_alpha: 0.80,
                 backdrop_tint_alpha: 0.48,
                 refract_scale: 1.025,
                 rim_lip: 3.5,
@@ -194,7 +205,7 @@ impl SurfaceMaterial {
             },
             (Self::DewFrost, true) => SurfaceMaterialTokens {
                 body_rgb: 0xf8fafc,
-                body_alpha: 0.52,
+                body_alpha: 0.81,
                 backdrop_tint_alpha: 0.44,
                 refract_scale: 1.025,
                 rim_lip: 3.5,
@@ -211,7 +222,7 @@ impl SurfaceMaterial {
             },
             (Self::DichroicOpal, false) => SurfaceMaterialTokens {
                 body_rgb: 0x131622,
-                body_alpha: 0.38,
+                body_alpha: 0.72,
                 backdrop_tint_alpha: 0.30,
                 refract_scale: 1.06,
                 rim_lip: 5.5,
@@ -228,7 +239,7 @@ impl SurfaceMaterial {
             },
             (Self::DichroicOpal, true) => SurfaceMaterialTokens {
                 body_rgb: 0xfbfaff,
-                body_alpha: 0.36,
+                body_alpha: 0.73,
                 backdrop_tint_alpha: 0.28,
                 refract_scale: 1.06,
                 rim_lip: 5.5,
@@ -285,6 +296,8 @@ impl SurfaceMaterial {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfaceMaterialTokens {
     pub body_rgb: u32,
+    /// Coverage over an unknown desktop. The live frame has a separate,
+    /// lighter tint because its luminance can be measured while sampling.
     pub body_alpha: f32,
     pub backdrop_tint_alpha: f32,
     pub refract_scale: f32,
@@ -300,6 +313,27 @@ pub struct SurfaceMaterialTokens {
     pub rim_width: f32,
     pub rim_alpha: f32,
     pub shadow_strength: f32,
+}
+
+/// The face of a material sample keeps its finish while the socket moves
+/// from a raised glass edge to a flush, then recessed edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SamplePose {
+    pub depth: f32,
+    pub hover: f32,
+}
+
+impl SamplePose {
+    pub fn new(depth: f32, hover: f32) -> Self {
+        let unit = |v: f32| if v.is_finite() { v.clamp(0., 1.) } else { 0. };
+        Self { depth: unit(depth), hover: unit(hover) }
+    }
+
+    /// Fraction above the mounting plane. A latched cap is below zero height.
+    pub fn exposure(self) -> f32 {
+        let t = (1. - self.depth / 0.80).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    }
 }
 
 /// Caller-tunable overrides layered on top of a `SurfaceMaterial` baseline.
@@ -318,6 +352,13 @@ pub struct SurfaceMaterialConfig {
     pub bloom_override: Option<[u32; 2]>,
     /// False when the parent paints the shadow outside its content clip.
     pub show_shadow: bool,
+    /// Keep the optical finish but lock its light source in place.
+    pub reduced_motion: bool,
+    /// Amount of text protection required by this surface. Zero preserves
+    /// swatches and artwork. One is for lists, menus and settings.
+    pub readability: f32,
+    /// Some for a pressable sample, None for a freestanding sheet.
+    pub sample: Option<SamplePose>,
 }
 
 impl Default for SurfaceMaterialConfig {
@@ -336,6 +377,9 @@ impl SurfaceMaterialConfig {
             flute_count_override: None,
             bloom_override: None,
             show_shadow: true,
+            reduced_motion: false,
+            readability: 0.,
+            sample: None,
         }
     }
 
@@ -369,6 +413,51 @@ impl SurfaceMaterialConfig {
         self
     }
 
+    pub const fn with_reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+
+    pub fn with_readability(mut self, weight: f32) -> Self {
+        self.readability = if weight.is_finite() { weight.clamp(0., 1.) } else { 0. };
+        self
+    }
+
+    pub fn with_sample(mut self, depth: f32, hover: f32) -> Self {
+        self.sample = Some(SamplePose::new(depth, hover));
+        self
+    }
+
+    /// Whether pointer motion can change this surface's appearance.
+    pub fn tracks_pointer(self) -> bool {
+        !self.reduced_motion
+            && self.optics_intensity > 0.05
+            && matches!(
+                self.material,
+                SurfaceMaterial::PrismLiquid | SurfaceMaterial::DichroicOpal
+            )
+    }
+
+    /// Fade in protection between the mini player's default coverage and
+    /// the search sheet's coverage.
+    pub fn contrast_protection(self) -> f32 {
+        let (value, low, high) = match self.body_opacity {
+            Some(alpha) => (alpha, 0.92, 0.96),
+            None => (self.opacity_scale, 0.70, 0.95),
+        };
+        ((value - low) / (high - low)).clamp(0., 1.)
+    }
+
+    /// Interior coverage when there is no filtered backdrop behind the text.
+    /// The compositor may show sharp glyphs from another window even through
+    /// a very dense tint. Leave user opacity, swatches and the bevel alone.
+    pub fn unbacked_content_alpha(self, body_alpha: f32) -> f32 {
+        if self.body_opacity.is_some() || self.sample.is_some() {
+            return body_alpha;
+        }
+        body_alpha + (1. - body_alpha) * self.readability * self.contrast_protection()
+    }
+
     pub fn resolve(self, light_theme: bool) -> SurfaceMaterialTokens {
         let mut t = self.material.tokens(light_theme);
         if !self.show_shadow {
@@ -376,8 +465,25 @@ impl SurfaceMaterialConfig {
         }
         let op = self.opacity_scale.clamp(0.35, 1.65);
         let opt = self.optics_intensity.clamp(0.0, 2.0);
-        t.body_alpha = self.body_opacity.unwrap_or(t.body_alpha * op).clamp(0.08, 0.98);
+        t.body_alpha = self
+            .body_opacity
+            .unwrap_or(t.body_alpha * op)
+            .clamp(0.08, 0.98);
         t.backdrop_tint_alpha = (t.backdrop_tint_alpha * op).clamp(0.06, 0.96);
+        let reading = self.readability;
+        if reading > 0. {
+            // A floating window has an explicit user-owned opacity. A
+            // normal sheet may raise its minimum when there is no frame.
+            if self.body_opacity.is_none() {
+                let minimum = if light_theme { 0.935 } else { 0.915 };
+                t.body_alpha += (minimum - t.body_alpha).max(0.) * reading;
+            }
+            t.backdrop_tint_alpha += (0.67 - t.backdrop_tint_alpha).max(0.) * reading;
+            if self.material == SurfaceMaterial::CeramicMatte {
+                t.body_rgb = if light_theme { 0xf3f0eb } else { 0x222223 };
+            }
+            t.frost_grain *= 1. - 0.52 * reading;
+        }
         t.bloom_strength = (t.bloom_strength * opt).clamp(0.0, 0.85);
         t.dispersion = (t.dispersion * opt).clamp(0.0, 1.5);
         t.iridescence = (t.iridescence * opt).clamp(0.0, 1.5);
@@ -395,6 +501,20 @@ impl SurfaceMaterialConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sample_contact_shadow_disappears_before_the_key_latches() {
+        let config = SurfaceMaterialConfig::new(SurfaceMaterial::DichroicOpal);
+        assert!(config.sample.is_none());
+        assert_eq!(config.with_sample(f32::NAN, 5.).sample, Some(SamplePose { depth: 0., hover: 1. }));
+        assert_eq!(config.with_sample(1.3, f32::INFINITY).sample, Some(SamplePose { depth: 1., hover: 0. }));
+        let exposure = |t| SamplePose::new(t, 0.).exposure();
+        assert_eq!(exposure(0.), 1.);
+        assert_eq!(exposure(0.4), 0.5);
+        for t in [0.8, crate::Porcelain::LATCH, 1.] {
+            assert_eq!(exposure(t), 0.);
+        }
+    }
 
     #[test]
     fn all_six_materials_have_distinct_optical_signatures() {
@@ -424,6 +544,99 @@ mod tests {
             .resolve(true);
         assert_eq!(resolved.flute_count, 32);
         assert_eq!(resolved.bloom_colors, [0x112233, 0x445566]);
-        assert!(resolved.flute_contrast > SurfaceMaterial::FlutedRibbed.tokens(true).flute_contrast);
+        assert!(
+            resolved.flute_contrast > SurfaceMaterial::FlutedRibbed.tokens(true).flute_contrast
+        );
+    }
+
+    #[test]
+    fn unbacked_glass_reserves_text_contrast_without_hiding_the_desktop() {
+        use forma_core::color::LinearRgba;
+
+        // An unbacked layer cannot sample Windows' desktop. Test both worst
+        // cases using the muted glass text colours from ControlPalette.
+        for (light, ink, desktop) in [(true, 0x353d47, 0.), (false, 0xe5e9f2, 255.)] {
+            let text = LinearRgba::from_srgb_hex(ink, 1.).luminance();
+            for family in SurfaceMaterial::ALL {
+                let config = SurfaceMaterialConfig::new(family);
+                let t = config.resolve(light);
+                let [r, g, b] = [16, 8, 0].map(|s| {
+                    let channel = ((t.body_rgb >> s) & 255) as f32;
+                    (desktop + (channel - desktop) * t.body_alpha).round() as u8
+                });
+                let bg = LinearRgba::from_srgb8(r, g, b, 255).luminance();
+                let contrast = (bg.max(text) + 0.05) / (bg.min(text) + 0.05);
+                assert!(
+                    contrast >= 4.5,
+                    "{family:?} light={light} contrast={contrast}"
+                );
+                if family != SurfaceMaterial::CeramicMatte {
+                    assert!(t.body_alpha < 0.85);
+                    assert!(t.backdrop_tint_alpha < t.body_alpha);
+                }
+                assert_eq!(
+                    config.with_body_opacity(0.57).resolve(light).body_alpha,
+                    0.57
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn opaque_text_panels_keep_protection_without_overriding_window_opacity() {
+        for material in SurfaceMaterial::ALL {
+            let config = SurfaceMaterialConfig::new(material);
+            for alpha in [0.96, 0.98] {
+                let panel = config.with_body_opacity(alpha);
+                assert_eq!(panel.contrast_protection(), 1.);
+                assert_eq!(panel.resolve(true).body_alpha, alpha);
+            }
+            for alpha in [0.55, 0.70, 0.92] {
+                let mini = config.with_body_opacity(alpha);
+                assert_eq!(mini.contrast_protection(), 0.);
+                assert_eq!(mini.resolve(false).body_alpha, alpha);
+            }
+            for scale in [0.45, 0.56] {
+                assert_eq!(config.with_opacity_scale(scale).contrast_protection(), 0.);
+            }
+        }
+    }
+
+    #[test]
+    fn only_active_prism_and_opal_respond_to_the_pointer() {
+        for family in SurfaceMaterial::ALL {
+            let cfg = SurfaceMaterialConfig::new(family);
+            let reactive = matches!(
+                family,
+                SurfaceMaterial::PrismLiquid | SurfaceMaterial::DichroicOpal
+            );
+            assert_eq!(cfg.tracks_pointer(), reactive);
+            let still = cfg.with_reduced_motion(true);
+            assert!(!still.tracks_pointer());
+            assert!(!cfg.with_optics_intensity(0.).tracks_pointer());
+            assert_eq!(cfg.resolve(true), still.resolve(true));
+            assert_eq!(cfg.resolve(false), still.resolve(false));
+        }
+    }
+
+    #[test]
+    fn text_panels_keep_the_users_window_opacity_and_retain_transmission() {
+        for light in [false, true] {
+            for family in SurfaceMaterial::ALL {
+                let cfg = SurfaceMaterialConfig::new(family);
+                let base = cfg.resolve(light);
+                let reading = cfg.with_readability(1.);
+                let t = reading.resolve(light);
+                assert!(t.body_alpha >= base.body_alpha && t.body_alpha >= 0.91);
+                assert!(t.backdrop_tint_alpha >= base.backdrop_tint_alpha);
+                assert!(t.backdrop_tint_alpha < 1.);
+                assert_eq!(t.iridescence, base.iridescence);
+                for opacity in [0.55, 0.73, 0.96] {
+                    assert_eq!(reading.with_body_opacity(opacity).resolve(light).body_alpha, opacity);
+                }
+                assert_eq!(cfg.with_readability(f32::NAN), cfg);
+                assert_eq!(cfg.with_readability(2.), reading);
+            }
+        }
     }
 }

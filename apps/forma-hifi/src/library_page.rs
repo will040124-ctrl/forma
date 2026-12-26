@@ -30,6 +30,7 @@ impl AppState {
             selected_idx,
             &filter_focus,
         )
+        .reduced_motion(self.reduced)
         .on_select(|this, i, _window, cx| {
             this.filter = match i {
                 1 => Filter::Lossless,
@@ -59,16 +60,22 @@ impl AppState {
             })
             .collect();
         let selected_row = self.selected.and_then(|s| rows.iter().position(|&x| x == s));
-        let content = rows.len() as f32 * 56.0;
-        self.scroll.set_content(content);
+        let viewport = (self.vh - 244.0).max(200.0);
+        let layout = forma_ui::VirtualList::new(rows.len(), 52., 4.);
+        self.scroll.set_viewport(viewport);
+        self.scroll.set_content(layout.total_extent());
 
         let list = ListControl::<Self>::new(
             ElementId::Name("hifi:lib.list".into()),
             items,
             self.scroll,
             &list_focus,
-            |this, delta, _window, _cx| {
+            |this, delta, _window, cx| {
+                let before = this.scroll.offset;
                 this.scroll.scroll_by(delta);
+                if this.scroll.offset != before {
+                    cx.notify();
+                }
             },
             |this, row, _window, cx| {
                 let rows = this.filtered();
@@ -76,7 +83,7 @@ impl AppState {
                     this.play_index(i, cx);
                 }
             },
-            |this, event: &KeyDownEvent, _window, cx| {
+            move |this, event: &KeyDownEvent, _window, cx| {
                 let rows = this.filtered();
                 if rows.is_empty() {
                     return;
@@ -101,19 +108,23 @@ impl AppState {
                 if let Some(r) = next {
                     if let Some(&i) = rows.get(r) {
                         this.selected = Some(i);
-                        let list = forma_ui::VirtualList::new(rows.len(), 52.0, 4.0);
-                        this.scroll.scroll_to(list.scroll_to_item(r, 300.0));
+                        this.scroll.scroll_to(layout.scroll_to_item(r, viewport));
                         cx.notify();
                     }
                 }
             },
-            |this, ratio, _window, _cx| {
+            |this, ratio, _window, cx| {
+                let before = this.scroll.offset;
                 this.scroll.scroll_to(ratio * this.scroll.max_offset());
+                if this.scroll.offset != before {
+                    cx.notify();
+                }
             },
         )
         .selected(selected_row)
-        .size((self.vw - 40.0).max(320.0), (self.vh - 244.0).max(200.0))
-        .row_height(52.0, 4.0)
+        .reduced_motion(self.reduced)
+        .size((self.vw - 40.0).max(320.0), viewport)
+        .row_height(layout.item_extent, layout.gap)
         .into_element(palette, metrics, cx);
 
         div()

@@ -2,13 +2,41 @@
 use std::{cell::RefCell, collections::{HashMap, VecDeque}, ops::Range, rc::Rc, sync::Arc};
 
 use forma_library::LyricSource;
-use forma_ui::ControlPalette;
+use forma_ui::{ControlFeedback, ControlPalette, ReliefKind, ReliefMotion};
 use gpui::{AnyElement, FontWeight, HighlightStyle, StyledText, TextRun, WrappedLine, div, prelude::*, px, rgb};
 
+mod harmony;
+mod ink;
 mod studio;
 #[cfg(windows)]
 pub(crate) use studio::{reel_prepared, warm_monet_preview};
-pub(crate) use studio::fonts::{LyricFont, StageFonts, display_family, specimen};
+pub(crate) use studio::fonts::{LyricFont, SPECIMEN_LINES, StageFonts, display_family, specimen};
+#[cfg(windows)]
+pub(crate) use studio::fonts::prepare_specimen;
+
+/// Retain the measured text block and the timing of the lyric animation.
+/// The interaction moves ink only. It never paints a plate over the artwork.
+fn seekable_line(
+    hit: gpui::Div,
+    key: usize,
+    content: impl IntoElement,
+    start: f64,
+    palette: ControlPalette,
+    reduced: bool,
+    seek: impl Fn(f64, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let motion = ReliefMotion::default();
+    hit.id(gpui::ElementId::named_usize("lyric", key))
+        .cursor_pointer()
+        .relief_feedback(palette, false, reduced, ReliefKind::Inscription, motion.clone())
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            seek(start, window, cx);
+        })
+        .child(motion.wrap(content))
+        .when(reduced, |hit| hit.active(|style| style.opacity(0.78)))
+        .into_any_element()
+}
 
 /* ─────────── styles ─────────── */
 
@@ -26,6 +54,7 @@ pub enum LyricStyle {
     Claddagh3D,
     Depth3D,
     Nebbia,
+    Doom,
     Cut,
     Scatter,
     Inversion,
@@ -41,7 +70,7 @@ pub enum LyricStyle {
 }
 
 impl LyricStyle {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Scroll,
         Self::Classic,
         Self::Partita,
@@ -53,6 +82,7 @@ impl LyricStyle {
         Self::Claddagh3D,
         Self::Depth3D,
         Self::Nebbia,
+        Self::Doom,
         Self::Cut,
         Self::Scatter,
         Self::Inversion,
@@ -69,7 +99,7 @@ impl LyricStyle {
 
     /// All entry points expose the same set. Old IDs stay readable so
     /// existing installations can transition without losing saved settings.
-    pub const CURATED: [Self; 7 + 2 * cfg!(all(windows, feature = "cinema-preview")) as usize] = [
+    pub const CURATED: [Self; 7 + cfg!(windows) as usize + 2 * cfg!(all(windows, feature = "cinema-preview")) as usize] = [
         Self::Roma,
         Self::Monet,
         Self::Album,
@@ -79,6 +109,8 @@ impl LyricStyle {
         Self::Orbit,
         #[cfg(all(windows, feature = "cinema-preview"))]
         Self::Journal,
+        #[cfg(windows)]
+        Self::Doom,
         Self::Nebbia,
         Self::Scroll,
     ];
@@ -88,11 +120,17 @@ impl LyricStyle {
             Self::Editorial | Self::Tilt | Self::Cut => Self::Roma,
             Self::Claddagh3D | Self::Cadenza | Self::NeonEcho | Self::Scatter | Self::Inversion => Self::Album,
             Self::Still | Self::Depth3D | Self::Partita | Self::Mirror | Self::Strings => Self::Monet,
+            #[cfg(not(windows))]
+            Self::Doom => Self::Scroll,
             Self::Classic => Self::Scroll,
             #[cfg(not(all(windows, feature = "cinema-preview")))]
             Self::Orbit | Self::Journal => Self::Coast,
             other => other,
         }
+    }
+
+    pub(crate) fn is_writing(self)->bool{
+        matches!(self, Self::Doom|Self::Nebbia)
     }
 
     pub fn is_scrolling(self) -> bool {
@@ -120,8 +158,13 @@ impl LyricStyle {
     pub fn hides_side_cover(self) -> bool {
         matches!(
             self,
-            Self::Nebbia | Self::Claddagh3D | Self::Depth3D
+            Self::Doom | Self::Nebbia | Self::Claddagh3D | Self::Depth3D
         ) || self.is_kinetic()
+    }
+
+    /// The relief still occupies the full wall when its lighting is frozen.
+    pub fn hides_card_cover(self, reduced: bool) -> bool {
+        self.hides_side_cover() && (!reduced || self == Self::Doom || self.is_kinetic())
     }
 
     /// Canonical 1-to-1 companion backdrop paired with this lyric scene.
@@ -129,6 +172,7 @@ impl LyricStyle {
         use crate::lyric_backdrop::StageBackdropMode;
         match self {
             Self::Scroll | Self::Classic | Self::Partita => StageBackdropMode::Latent,
+            Self::Doom => StageBackdropMode::Relief,
             Self::Nebbia => StageBackdropMode::NebbiaNight,
             Self::Roma => StageBackdropMode::Travertine,
             Self::Monet => StageBackdropMode::Garden,
@@ -150,29 +194,30 @@ impl LyricStyle {
     /// Unified scene label pairing the lyric engine with its signature backdrop.
     pub fn scene_label_zh(self) -> &'static str {
         match self {
-            Self::Scroll => "经典流光 · 隐现流体",
-            Self::Nebbia => "雾笺雨窗 · 逐笔手写",
-            Self::Roma => "罗马 · 光认得你",
-            Self::Monet => "莫奈 · 伞下的夏天",
-            Self::Album => "专辑取色 · 漏掉的一拍",
-            Self::Mad => "MAD · 破格",
-            Self::Coast => "海风电车",
-            Self::Orbit => "星轨纸页",
-            Self::Journal => "构筑手稿",
-            Self::Cut => "切镜 · 朱日折光",
-            Self::Scatter => "星图 · 金线星尘",
-            Self::Inversion => "反相 · 暗房曝光",
-            Self::Mirror => "水镜 · 月落潮生",
-            Self::Strings => "琴弦 · 丝弦泛音",
-            Self::Claddagh3D => "3D 环幕星轨 · 液态铬光",
-            Self::Depth3D => "3D 空间纵深 · 光廊",
-            Self::Editorial => "黑胶典藏杂志 · 长虹玻璃",
-            Self::NeonEcho => "柔光重影 · 暗房抖动",
-            Self::Cadenza => "心象诗笺 · 极简渐变",
-            Self::Classic => "流光 · 隐现流体",
-            Self::Partita => "云阶 · 隐现流体",
-            Self::Tilt => "倾诉 · 暗房抖动",
-            Self::Still => "留白 · 极简渐变",
+            Self::Scroll => crate::i18n::text("经典流光 · 隐现流体", "Scroll · Fluid light"),
+            Self::Doom => crate::i18n::text("DOOM · 留痕", "DOOM · Afterglow"),
+            Self::Nebbia => crate::i18n::text("雾笺雨窗 · 逐笔手写", "Mist · Handwriting"),
+            Self::Roma => crate::i18n::text("罗马 · 光认得你", "Roma · Arcades"),
+            Self::Monet => crate::i18n::text("莫奈 · 伞下的夏天", "Monet · Summer shade"),
+            Self::Album => crate::i18n::text("专辑取色 · 漏掉的一拍", "Album · Offbeat"),
+            Self::Mad => crate::i18n::text("MAD · 破格", "MAD · Breakaway"),
+            Self::Coast => crate::i18n::text("海风电车", "Coastal Tram"),
+            Self::Orbit => crate::i18n::text("星轨纸页", "Paper Orbit"),
+            Self::Journal => crate::i18n::text("构筑手稿", "Sketchbook"),
+            Self::Cut => crate::i18n::text("切镜 · 朱日折光", "Cut · Red light"),
+            Self::Scatter => crate::i18n::text("星图 · 金线星尘", "Star Map · Stardust"),
+            Self::Inversion => crate::i18n::text("反相 · 暗房曝光", "Negative · Darkroom"),
+            Self::Mirror => crate::i18n::text("水镜 · 月落潮生", "Reflection · Tides"),
+            Self::Strings => crate::i18n::text("琴弦 · 丝弦泛音", "Strings · Overtones"),
+            Self::Claddagh3D => crate::i18n::text("3D 环幕星轨 · 液态铬光", "Orbit 3D · Chrome"),
+            Self::Depth3D => crate::i18n::text("3D 空间纵深 · 光廊", "Depth 3D · Light tunnel"),
+            Self::Editorial => crate::i18n::text("黑胶典藏杂志 · 长虹玻璃", "Vinyl · Fluted glass"),
+            Self::NeonEcho => crate::i18n::text("柔光重影 · 暗房抖动", "Echo · Darkroom"),
+            Self::Cadenza => crate::i18n::text("心象诗笺 · 极简渐变", "Cadence · Gradient"),
+            Self::Classic => crate::i18n::text("流光 · 隐现流体", "Flow · Liquid"),
+            Self::Partita => crate::i18n::text("云阶 · 隐现流体", "Partita · Cloud steps"),
+            Self::Tilt => crate::i18n::text("倾诉 · 暗房抖动", "Tilt · Darkroom"),
+            Self::Still => crate::i18n::text("留白 · 极简渐变", "Still · Gradient"),
         }
     }
 
@@ -192,6 +237,7 @@ impl LyricStyle {
             Self::NeonEcho => "neon-echo",
             Self::Claddagh3D => "claddagh-3d",
             Self::Depth3D => "depth-3d",
+            Self::Doom => "doom",
             Self::Nebbia => "nebbia",
             Self::Roma => "roma",
             Self::Monet => "monet",
@@ -223,6 +269,7 @@ impl LyricStyle {
             Self::Inversion => (0x14121d, 0xfff3db, 0xff603b),
             Self::Mirror => (0x091c31, 0xfff7df, 0xffcc82),
             Self::Strings => (0x0d1529, 0xf2f5ff, 0x81f5e9),
+            Self::Doom => (0x292326, 0xffecd2, 0xe59755),
             Self::Nebbia => (0x374f5b, 0xf2f9fa, 0x9cdfe6),
             _ => (0xeadfd6, 0x302b2b, 0x664639),
         }
@@ -230,29 +277,30 @@ impl LyricStyle {
 
     pub fn name_zh(self) -> &'static str {
         match self {
-            Self::Scroll => "经典滚动",
-            Self::Classic => "流光",
-            Self::Partita => "云阶",
-            Self::Tilt => "倾诉",
-            Self::Cadenza => "心象",
-            Self::Still => "留白",
-            Self::Editorial => "黑胶典藏杂志",
-            Self::NeonEcho => "柔光重影",
-            Self::Claddagh3D => "3D 环幕星轨",
-            Self::Depth3D => "3D 空间纵深",
-            Self::Nebbia => "雾笺手写",
-            Self::Roma => "罗马",
-            Self::Monet => "莫奈",
-            Self::Album => "专辑取色",
+            Self::Scroll => crate::i18n::text("经典滚动", "Classic scroll"),
+            Self::Classic => crate::i18n::text("流光", "Flow"),
+            Self::Partita => crate::i18n::text("云阶", "Partita"),
+            Self::Tilt => crate::i18n::text("倾诉", "Tilt"),
+            Self::Cadenza => crate::i18n::text("心象", "Cadence"),
+            Self::Still => crate::i18n::text("留白", "Still"),
+            Self::Editorial => crate::i18n::text("黑胶典藏杂志", "Vinyl"),
+            Self::NeonEcho => crate::i18n::text("柔光重影", "Soft echo"),
+            Self::Claddagh3D => crate::i18n::text("3D 环幕星轨", "Orbit 3D"),
+            Self::Depth3D => crate::i18n::text("3D 空间纵深", "Depth 3D"),
+            Self::Doom => crate::i18n::text("末日留痕", "Afterglow"),
+            Self::Nebbia => crate::i18n::text("雾笺手写", "Mist"),
+            Self::Roma => crate::i18n::text("罗马", "Roma"),
+            Self::Monet => crate::i18n::text("莫奈", "Monet"),
+            Self::Album => crate::i18n::text("专辑取色", "Album"),
             Self::Mad => "MAD",
-            Self::Coast => "海风电车",
-            Self::Orbit => "星轨纸页",
-            Self::Journal => "构筑手稿",
-            Self::Cut => "切镜",
-            Self::Scatter => "星图",
-            Self::Inversion => "反相",
-            Self::Mirror => "水镜",
-            Self::Strings => "琴弦",
+            Self::Coast => crate::i18n::text("海风电车", "Coastal Tram"),
+            Self::Orbit => crate::i18n::text("星轨纸页", "Paper Orbit"),
+            Self::Journal => crate::i18n::text("构筑手稿", "Sketchbook"),
+            Self::Cut => crate::i18n::text("切镜", "Cut"),
+            Self::Scatter => crate::i18n::text("星图", "Star Map"),
+            Self::Inversion => crate::i18n::text("反相", "Negative"),
+            Self::Mirror => crate::i18n::text("水镜", "Reflection"),
+            Self::Strings => crate::i18n::text("琴弦", "Strings"),
         }
     }
 }
@@ -310,15 +358,37 @@ impl LoadedLine {
 
 impl LoadedLyrics {
     pub fn has_translation(&self) -> bool {
-        self.lines.iter().any(|l| l.translation.is_some())
+        self.lines.iter().any(|l| l.translation.as_deref().is_some_and(|t|!t.trim().is_empty())
+            || l.background_vocals.iter().any(|v|v.translation.as_deref().is_some_and(|t|!t.trim().is_empty())))
     }
 
     pub fn has_romanization(&self) -> bool {
-        self.lines.iter().any(|l| l.romanization.is_some())
+        self.lines.iter().any(|l| l.romanization.as_deref().is_some_and(|t|!t.trim().is_empty())
+            || l.background_vocals.iter().any(|v|v.romanization.as_deref().is_some_and(|t|!t.trim().is_empty())))
     }
 
     pub fn active(&self, t: f64) -> Option<usize> {
         self.lines.partition_point(|line| line.start <= t).checked_sub(1)
+    }
+
+    /// Keep the reading head close to a fast chorus. A seek, a newly loaded
+    /// file or a hidden page should never fly through intermediate verses.
+    pub(crate) fn follow(&self, motion: &mut forma_ui::MotionValue, time: f64,
+        browse: Option<f32>, snap: bool, dt: f32) -> bool {
+        let index = self.active(time).unwrap_or(0);
+        let last = self.lines.len().saturating_sub(1) as f32;
+        let target = browse.unwrap_or(index as f32).clamp(0., last);
+        motion.set_reduced(snap);
+        if snap || browse.is_some() || (target - motion.value()).abs() > 2.5 {
+            motion.jump_to(target);
+            return false;
+        }
+        let gap = self.lines.get(index).zip(self.lines.get(index+1))
+            .map_or(1., |(a,b)| (b.start-a.start) as f32);
+        // Critical damping with the same clock as the measured audio head.
+        let speed = (0.38 / gap.max(0.10)).clamp(1., 2.25);
+        motion.retarget(target);
+        motion.step(dt * speed)
     }
 
     pub fn progress(&self, line: usize, t: f64) -> f32 {
@@ -393,7 +463,7 @@ pub struct LyricDisplay {
     pub style: LyricStyle,
     pub font: LyricFont,
     pub(crate) mad_element: crate::music_map::MadElement,
-    pub ink_ready: bool,
+    pub(crate) ink: crate::lyric_ink::Coverage,
     pub translation: bool,
     pub romanization: bool,
     pub word_reveal: bool,
@@ -505,6 +575,8 @@ struct WordShapeKey {
 }
 
 pub struct LyricStage {
+    responses: std::cell::OnceCell<crate::lyric_ink::Responses>,
+    voice_cache: RefCell<[Option<harmony::Voice>; 2]>,
     active_motion: RefCell<[Option<(usize, LineMotion)>; 2]>,
     studio: studio::Cache,
     player_sweep: SweepCache,
@@ -525,6 +597,8 @@ impl LyricStage {
         let background_text = lyrics.lines.iter().map(|line| line.background.iter()
             .map(|(_, _, text)| text.as_str()).collect::<String>().into()).collect();
         Self {
+            responses: std::cell::OnceCell::new(),
+            voice_cache: RefCell::default(),
             has_translation: lyrics.has_translation(),
             has_romanization: lyrics.has_romanization(),
             lyrics,
@@ -591,6 +665,9 @@ impl LyricStage {
     ) -> AnyElement {
         let lines = &self.lyrics.lines;
         let active = self.lyrics.active(time);
+        if display.style == LyricStyle::Doom || (display.style == LyricStyle::Nebbia && !display.reduced) {
+            return self.render_ink(width,height,time,display,seek);
+        }
         if display.style.is_kinetic() {
             return self.render_kinetic(window, palette.accent, width, height, time, display.for_performance(), seek);
         }
@@ -599,7 +676,7 @@ impl LyricStage {
         }
         let mut cache = self.active_motion.borrow_mut();
         let cached = &mut cache[0];
-        if let Some(index) = active.filter(|_| display.word_reveal) {
+        if let Some(index) = active.filter(|_| display.word_reveal && !display.reduced) {
             if cached.as_ref().map(|(line, _)| *line) != Some(index) {
                 *cached = Some((index, LineMotion::new(&lines[index])));
             }
@@ -643,11 +720,17 @@ impl LyricStage {
         let mut rows = smallvec::SmallVec::<[(f32, f32, usize); 12]>::new();
         for index in first..end {
             let line = &lines[index];
+            let until = lines.get(index + 1).map_or(f64::INFINITY, |next| next.start);
+            // A backing phrase can finish just before the next lead starts.
+            // Keep room for its release so the new line never overlaps it.
+            let tail = if !display.reduced && display.word_reveal { harmony::RELEASE } else { 0. };
+            let from = if index == 0 { 0. } else { (line.start - tail).max(0.) };
+            let reserve_voice = self.responses().overlaps(from, until);
             let count = [
                 line.translation.as_ref().filter(|_| display.translation),
                 line.romanization.as_ref().filter(|_| display.romanization),
             ].into_iter().flatten().filter(|text| !text.trim().is_empty()).count()
-                + usize::from(!self.background_text[index].is_empty());
+                + usize::from(reserve_voice);
             let run = style.to_run(self.text[index].len());
             let wrapped = wrap.rows(index, &self.text[index], run, font_size, measure_width, window);
             let main_height = line_height * f32::from(wrapped);
@@ -658,7 +741,7 @@ impl LyricStage {
         let focus_row = visible - first;
         let preceding = rows.iter().take(focus_row).map(stride).sum::<f32>();
         let fraction = scroll.fract().clamp(0.0, 1.0);
-        let movement = rows.get(focus_row).map_or(0.0, |row| stride(row) * fraction);
+        let movement = scroll_distance(&rows, focus_row, row_gap, fraction);
         let mut top = origin - preceding - movement;
 
         for (offset, (main_height, row_height, subtitle_count)) in rows.into_iter().enumerate() {
@@ -722,39 +805,30 @@ impl LyricStage {
                     subtitles = subtitles.child(div().truncate().child(text.clone()));
                 }
             }
-            if weight > 0.0 && !line.background.is_empty() {
-                subtitles = subtitles.child(div().truncate().child(self.background_text[index].clone()));
+            if index == focus && let Some(voice) = self.harmony_line(
+                time, palette, !display.reduced && display.word_reveal,
+            ) {
+                subtitles = subtitles.child(voice);
             }
             let seek_line = seek.clone();
             let start = line.start;
-            let hover_tint = gpui::Hsla::from(rgb(palette.text)).opacity(0.06);
-            let lift = if display.reduced || active.is_none() { 0.0 } else { -3.0 * focus_mix };
+            let energy = display.audio_energy.1.clamp(0.,1.);
+            let lift = if display.reduced || active.is_none() { 0. } else { -(2.5 + energy * 0.9) * focus_mix };
             let accent_bar = (!display.reduced && focus_mix > 0.05 && active.is_some()).then(|| {
+                let length = 3. + (main_height * (0.58 + energy * 0.12) - 3.) * focus_mix;
                 div()
                     .absolute()
                     .left(px(2.0))
-                    .top(px(main_height * 0.16))
+                    .top(px((main_height - length) * 0.5))
                     .w(px(3.0))
-                    .h(px(main_height * 0.68))
+                    .h(px(length))
                     .rounded_full()
                     .bg(rgb(palette.accent))
                     .opacity(focus_mix * (0.60 + 0.40 * display.audio_energy.1))
             });
-            stage = stage.child(
-                div().id(gpui::ElementId::named_usize("lyric", index))
-                    .cursor_pointer()
-                    .rounded(px(8.0))
-                    .px(px(10.0))
-                    .hover(move |s| s.bg(hover_tint))
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        seek_line(start, window, cx);
-                    })
-                    .absolute()
-                    .top(px(row_top + lift))
-                    .left_0()
-                    .right_0()
-                    .opacity(opacity)
+            let hit = div().absolute().top(px(row_top + lift)).left_0().right_0()
+                .px(px(10.)).opacity(opacity);
+            let content = div().relative().w_full()
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
@@ -769,19 +843,16 @@ impl LyricStage {
                             .line_height(px(line_height))
                             .child(foreground),
                     )
-                    .when(subtitle_count > 0, |row| row.child(subtitles)),
-            );
+                    .when(subtitle_count > 0, |row| row.child(subtitles));
+            stage = stage.child(seekable_line(
+                hit, index, content, start, palette, display.reduced, seek_line,
+            ));
         }
         if !display.reduced
             && let Some(progress) = interlude_progress(lines, active, time)
         {
             stage = stage.child(interlude_dots(palette.accent, progress, time,
                 display.audio_energy.0, (origin - 22.0).max(6.0)));
-        }
-        if !display.reduced
-            && let Some(harmony) = active_harmony(lines, active, time)
-        {
-            stage = stage.child(render_harmony_pill(harmony, time, palette));
         }
         stage.into_any_element()
     }
@@ -1019,91 +1090,9 @@ impl LyricStage {
                 display.audio_energy.0, (height * 0.14).clamp(6.0, 48.0)));
         }
         if display.style != LyricStyle::Still
-            && let Some(harmony) = active_harmony(&self.lyrics.lines, active, time)
+            && let Some(harmony) = self.harmony_caption(time, palette, display.word_reveal && !display.reduced)
         {
-            stage = stage.child(render_harmony_pill(harmony, time, palette));
-        }
-        if display.style == LyricStyle::Nebbia {
-            let active_line = active.and_then(|i| self.lyrics.lines.get(i));
-            let next_start = active.and_then(|i| self.lyrics.lines.get(i + 1).map(|l| l.start));
-            let typed = active_line.is_some_and(|l| {
-                !display.ink_ready || !crate::nebbia_ink::can_write_line(&l.text)
-            });
-            let caption_text = active_line.map(|l| l.text.clone());
-            let trans_text = active_line
-                .and_then(|l| l.translation.as_ref().filter(|_| display.translation).cloned());
-            let rom_text = active_line
-                .and_then(|l| l.romanization.as_ref().filter(|_| display.romanization).cloned());
-            let has_whisper = caption_text.is_some() || trans_text.is_some() || rom_text.is_some();
-            return stage
-                .when(has_whisper, |s| {
-                    let ink: gpui::Hsla = rgb(palette.text).into();
-                    s.child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .when(typed, |s| s.top_0().bottom_0().items_center())
-                            .when(!typed, |s| s.bottom(px((height * 0.04).clamp(6.0, 26.0))))
-                            .flex()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .max_w(px(if typed { width * 0.89 } else { (width * 0.72).clamp(220.0, 520.0) }))
-                                    .px(px(16.0))
-                                    .py(px(7.0))
-                                    .rounded(px(18.0))
-                                    .bg(gpui::rgba(if typed { 0x1020279c } else { 0x16222844 }))
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .gap(px(2.0))
-                                    .when_some(caption_text, |col, txt| {
-                                        col.child(
-                                            div()
-                                                .text_center()
-                                                .text_size(px(if typed { (width * 0.048).clamp(17.0, 34.0) } else { 11.5 }))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(ink.opacity(if typed { 0.96 } else { 0.68 }))
-                                                .child(txt),
-                                        )
-                                    })
-                                    .when_some(trans_text, |col, tr| {
-                                        col.child(
-                                            div()
-                                                .text_center()
-                                                .text_size(px(11.0))
-                                                .text_color(ink.opacity(0.56))
-                                                .child(tr),
-                                        )
-                                    })
-                                    .when_some(rom_text, |col, rom| {
-                                        col.child(
-                                            div()
-                                                .text_center()
-                                                .text_size(px(10.0))
-                                                .text_color(ink.opacity(0.46))
-                                                .child(rom),
-                                        )
-                                    }),
-                            ),
-                    )
-                })
-                .when_some(next_start, |s, ns| {
-                    let seek_next = seek.clone();
-                    s.child(
-                        div()
-                            .id("nebbia-next-hit")
-                            .absolute()
-                            .inset_0()
-                            .cursor_pointer()
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                seek_next(ns, window, cx);
-                            }),
-                    )
-                })
-                .into_any_element();
+            stage = stage.child(harmony);
         }
         if display.style == LyricStyle::Claddagh3D && !self.lyrics.lines.is_empty() {
             let index = active.unwrap_or(0);
@@ -1196,13 +1185,9 @@ impl LyricStage {
                 let still_row = if leaving {
                     rows.into_any_element()
                 } else {
-                    rows.id(gpui::ElementId::named_usize("lyric", key))
-                        .cursor_pointer()
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            seek_line(start, window, cx);
-                        })
-                        .into_any_element()
+                    seekable_line(
+                        div().w_full(), key, rows, start, palette, display.reduced, seek_line,
+                    )
                 };
                 let offset = if leaving { -transition } else { 1.0 - transition };
                 let breath = if leaving { 0.0 } else { line_breathing(time, display.audio_energy.0) };
@@ -1350,15 +1335,9 @@ impl LyricStage {
                 let wrapper = if leaving {
                     cloud_layer.child(sub_stack).into_any_element()
                 } else {
-                    cloud_layer
-                        .child(sub_stack)
-                        .id(gpui::ElementId::named_usize("lyric", key))
-                        .cursor_pointer()
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            seek_line(start, window, cx);
-                        })
-                        .into_any_element()
+                    seekable_line(
+                        div().size_full(), key, cloud_layer.child(sub_stack), start, palette, display.reduced, seek_line,
+                    )
                 };
                 let offset = if leaving { -transition } else { 1.0 - transition };
                 stage = stage.child(
@@ -1772,14 +1751,9 @@ impl LyricStage {
                 let card = if leaving {
                     spread.into_any_element()
                 } else {
-                    spread
-                        .id(gpui::ElementId::named_usize("lyric", key))
-                        .cursor_pointer()
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            seek_line(start, window, cx);
-                        })
-                        .into_any_element()
+                    seekable_line(
+                        div().w(px(spread_w)).max_w_full(), key, spread, start, palette, display.reduced, seek_line,
+                    )
                 };
                 let slide_y = if display.reduced {
                     0.0
@@ -1943,14 +1917,9 @@ impl LyricStage {
                 let node = if leaving {
                     stack.into_any_element()
                 } else {
-                    stack
-                        .id(gpui::ElementId::named_usize("lyric", key))
-                        .cursor_pointer()
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            seek_line(start, window, cx);
-                        })
-                        .into_any_element()
+                    seekable_line(
+                        div().w_full(), key, stack, start, palette, display.reduced, seek_line,
+                    )
                 };
                 let offset = if leaving { -transition } else { 1.0 - transition };
                 let breath = if leaving || display.reduced {
@@ -1982,7 +1951,7 @@ impl LyricStage {
                 | LyricStyle::NeonEcho
                 | LyricStyle::Claddagh3D
                 | LyricStyle::Depth3D
-                | LyricStyle::Nebbia | LyricStyle::Cut | LyricStyle::Scatter
+                | LyricStyle::Doom | LyricStyle::Nebbia | LyricStyle::Cut | LyricStyle::Scatter
                 | LyricStyle::Inversion | LyricStyle::Mirror | LyricStyle::Strings
                 | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album | LyricStyle::Mad
                 | LyricStyle::Coast | LyricStyle::Orbit | LyricStyle::Journal => unreachable!(),
@@ -2015,7 +1984,7 @@ impl LyricStage {
                         | LyricStyle::NeonEcho
                         | LyricStyle::Claddagh3D
                         | LyricStyle::Depth3D
-                        | LyricStyle::Nebbia | LyricStyle::Cut | LyricStyle::Scatter
+                        | LyricStyle::Doom | LyricStyle::Nebbia | LyricStyle::Cut | LyricStyle::Scatter
                 | LyricStyle::Inversion | LyricStyle::Mirror | LyricStyle::Strings
                 | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album | LyricStyle::Mad
                 | LyricStyle::Coast | LyricStyle::Orbit | LyricStyle::Journal => unreachable!(),
@@ -2205,11 +2174,9 @@ impl LyricStage {
             } else {
                 let start = line.start;
                 let seek_line = seek.clone();
-                rows.id(gpui::ElementId::named_usize("lyric", key))
-                    .cursor_pointer().on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        seek_line(start, window, cx);
-                    }).into_any_element()
+                seekable_line(
+                    div().w_full(), key, rows, start, palette, display.reduced, seek_line,
+                )
             };
             let (dx, dy) = match style {
                 LyricStyle::Classic => (0.0, (height * 0.06).clamp(8.0, 24.0)),
@@ -2222,7 +2189,7 @@ impl LyricStage {
                 | LyricStyle::NeonEcho
                 | LyricStyle::Claddagh3D
                 | LyricStyle::Depth3D
-                | LyricStyle::Nebbia | LyricStyle::Cut | LyricStyle::Scatter
+                | LyricStyle::Doom | LyricStyle::Nebbia | LyricStyle::Cut | LyricStyle::Scatter
                 | LyricStyle::Inversion | LyricStyle::Mirror | LyricStyle::Strings
                 | LyricStyle::Roma | LyricStyle::Monet | LyricStyle::Album | LyricStyle::Mad
                 | LyricStyle::Coast | LyricStyle::Orbit | LyricStyle::Journal => unreachable!(),
@@ -3497,9 +3464,26 @@ fn lyric_edge_opacity(top: f32, main_height: f32, height: f32, font: f32) -> f32
     ((margin + font * 0.12) / (font * 0.56)).clamp(0., 1.)
 }
 
+/// Monotone cubic interpolation in screen space. The harmonic tangent at
+/// a row boundary is shared by both sides, including wrapped translations.
+fn scroll_distance(rows: &[(f32,f32,usize)], index: usize, gap: f32, t: f32) -> f32 {
+    let Some(row) = rows.get(index) else { return 0. };
+    let h = row.1 + gap;
+    let tangent = |other: Option<&(f32,f32,usize)>| {
+        let adjacent = other.map_or(h, |r| r.1 + gap);
+        2. * h * adjacent / (h + adjacent).max(1.)
+    };
+    let start = tangent(index.checked_sub(1).and_then(|i|rows.get(i)));
+    let end = tangent(rows.get(index+1));
+    let t = t.clamp(0.,1.);
+    h * t * t * (3. - 2.*t) + t * (1.-t) * ((1.-t)*start - t*end)
+}
+
 fn scroll_depth(distance: f32) -> (f32, f32) {
     let focus_mix = 1.0 - ease((distance.min(1.0)) as f64);
-    let opacity = (1.0 - 0.70 * distance.min(1.0) - 0.24 * (distance - 1.0).clamp(0.0, 1.0)).max(0.0);
+    // The next line remains readable before it takes focus. Avoid an
+    // abrupt brightness change while the previous row leaves the centre.
+    let opacity = 0.12 + 0.34 * (1. - ease((distance - 1.).clamp(0.,1.) as f64)) + 0.54 * focus_mix;
     (opacity, focus_mix)
 }
 
@@ -3627,68 +3611,6 @@ fn cadenza_layout(words: &[folia_core::Word], width: f32, height: f32, font: f32
     placed
 }
 
-fn active_harmony(lines: &[LoadedLine], active: Option<usize>, time: f64) -> Option<(&[(f64, f64, String)], f64, f64)> {
-    let candidates = [
-        active,
-        active.and_then(|i| i.checked_sub(1)),
-    ];
-    for idx in candidates.into_iter().flatten() {
-        let Some(line) = lines.get(idx) else { continue; };
-        if line.background.is_empty() {
-            continue;
-        }
-        let bg_start = line.background.iter().map(|w| w.0).fold(f64::INFINITY, f64::min);
-        let bg_end = line.background.iter().map(|w| w.1).fold(f64::NEG_INFINITY, f64::max);
-        if time >= bg_start - 0.15 && time <= bg_end + 0.35 {
-            return Some((&line.background, bg_start, bg_end));
-        }
-    }
-    None
-}
-
-fn render_harmony_pill(
-    (words, bg_start, bg_end): (&[(f64, f64, String)], f64, f64),
-    time: f64,
-    palette: ControlPalette,
-) -> AnyElement {
-    let enter = ease((time - (bg_start - 0.15)) / 0.22);
-    let exit = if time > bg_end {
-        1.0 - ease((time - bg_end) / 0.35)
-    } else {
-        1.0
-    };
-    let opacity = (enter * exit).clamp(0.0, 1.0);
-    let slide = (1.0 - enter) * -6.0;
-    let base_ink: gpui::Hsla = rgb(palette.text_muted).into();
-    let accent_ink: gpui::Hsla = rgb(palette.accent).into();
-    let mut row = div().flex().items_center().gap(px(2.0)).text_size(px(13.0)).font_weight(FontWeight::MEDIUM);
-    for (start, end, text) in words {
-        let p = ((time - *start) / (*end - *start).max(0.06)).clamp(0.0, 1.0) as f32;
-        let lit = if time < *start { 0.0 } else { ease(f64::from(p)) };
-        let color = base_ink.blend(accent_ink.opacity(lit));
-        row = row.child(div().text_color(color).child(text.clone()));
-    }
-    div()
-        .absolute()
-        .top(px(8.0 + slide))
-        .left_0()
-        .right_0()
-        .flex()
-        .justify_center()
-        .opacity(opacity)
-        .child(
-            div()
-                .px(px(14.0))
-                .py(px(4.0))
-                .rounded_full()
-                .border_1()
-                .border_color(gpui::Hsla::from(rgb(palette.text)).opacity(0.14))
-                .bg(gpui::Hsla::from(rgb(palette.text)).opacity(0.07))
-                .child(row),
-        )
-        .into_any_element()
-}
-
 #[cfg(test)]
 fn timed_ranges(line: &LoadedLine) -> impl Iterator<Item = (Range<usize>, f64, f64)> + '_ {
     let mut offset = 0;
@@ -3772,6 +3694,17 @@ mod tests {
     }
 
     #[test]
+    fn reduced_motion_keeps_the_engraved_wall_clear_of_cover_art() {
+        for reduced in [false, true] {
+            assert!(LyricStyle::Doom.hides_card_cover(reduced));
+            assert!(LyricStyle::Monet.hides_card_cover(reduced));
+            assert!(!LyricStyle::Scroll.hides_card_cover(reduced));
+        }
+        assert!(LyricStyle::Nebbia.hides_card_cover(false));
+        assert!(!LyricStyle::Nebbia.hides_card_cover(true));
+    }
+
+    #[test]
     fn kinetic_lyrics_are_selectable_full_stage_scenes() {
         for (id, name, backdrop) in [
             ("roma", "罗马", "travertine"),
@@ -3803,6 +3736,8 @@ mod tests {
             "orbit",
             #[cfg(all(windows, feature = "cinema-preview"))]
             "journal",
+            #[cfg(windows)]
+            "doom",
             "nebbia", "scroll",
         ]);
         for s in LyricStyle::ALL {
@@ -3814,7 +3749,7 @@ mod tests {
 
     #[test]
     fn styles_expose_distinct_scenes_and_restore_monet() {
-        assert_eq!(LyricStyle::ALL.len(), 23);
+        assert_eq!(LyricStyle::ALL.len(), 24);
         assert_eq!(LyricStyle::Scroll.id(), "scroll");
         assert_eq!(LyricStyle::Cadenza.id(), "cadenza");
         assert_eq!(LyricStyle::Classic.name_zh(), "流光");
@@ -3844,7 +3779,7 @@ mod tests {
         }
         // Curated unified scenes map 1-to-1 to distinct companion backdrops.
         let has_cinema = cfg!(all(windows, feature = "cinema-preview"));
-        assert_eq!(LyricStyle::CURATED.len(), if has_cinema { 9 } else { 7 });
+        assert_eq!(LyricStyle::CURATED.len(), 7 + cfg!(windows) as usize + 2 * has_cinema as usize);
         for (id, style) in [("orbit", LyricStyle::Orbit), ("journal", LyricStyle::Journal)] {
             assert_eq!(LyricStyle::from_id(id), style);
             assert_eq!(style.current_scene(), if has_cinema { style } else { LyricStyle::Coast });
@@ -3943,9 +3878,15 @@ mod tests {
             background: vec![(2.0, 3.0, "(和声)".into())],
             ..Default::default()
         }];
-        assert!(active_harmony(&lines, Some(0), 1.5).is_none());
-        assert!(active_harmony(&lines, Some(0), 2.4).is_some());
-        assert!(active_harmony(&lines, Some(0), 3.6).is_none());
+        let stage = LyricStage::new(LoadedLyrics { word_timed: true, lines });
+        let voices = stage.responses();
+        assert!(voices.visible(1.5, 0.).is_empty());
+        assert_eq!(voices.next_boundary(1.5), Some(2.));
+        assert_eq!(voices.next_boundary(2.4), Some(3.));
+        assert_eq!(voices.visible(2.4, 0.).len(), 1);
+        assert!(voices.visible(3.6, 0.).is_empty());
+        assert!(voices.overlaps(2.2, 2.4));
+        assert!(!voices.overlaps(3.0, 4.));
     }
 
     #[test]
@@ -4004,6 +3945,37 @@ mod tests {
             assert_eq!(lyric_edge_opacity(height * 0.36, 2. * line, height, font), 1.);
             let edge = |t: f32| lyric_edge_opacity(t * font, line, height, font);
             assert!(edge(-0.1) < edge(0.) && edge(0.) < edge(0.24) && edge(0.24) < edge(0.5));
+        }
+    }
+
+    #[test]
+    fn translated_rows_cross_an_anchor_without_a_speed_jump() {
+        let rows = [(32.,32.,0), (64.,103.,2), (32.,55.,1)];
+        let gap = 10.;
+        let last = |i, t| scroll_distance(&rows, i, gap, t);
+        let speed_left = (last(0,1.)-last(0,0.999))*1000.;
+        let speed_right = last(1,0.001)*1000.;
+        assert!((speed_left-speed_right).abs() < 0.25);
+        for i in 0..3 {
+            assert_eq!(last(i,0.),0.);
+            assert_eq!(last(i,1.),rows[i].1+gap);
+            assert!((1..=100).all(|n| last(i,n as f32*0.01) >= last(i,(n-1) as f32*0.01)));
+        }
+    }
+
+    #[test]
+    fn rapid_chorus_settles_and_a_seek_skips_intermediate_lines() {
+        let lyrics = load(&src("[00:00.00]A\n[00:00.20]B\n[00:00.38]C\n[00:02.00]D\n[00:04.00]E"));
+        for hz in [30,60,120,240] {
+            let mut motion = forma_ui::MotionValue::new(0.,forma_ui::MotionPreset::Natural).with_bounded_spring();
+            for _ in 0..hz/6 {
+                lyrics.follow(&mut motion,0.21,None,false,1./hz as f32);
+            }
+            assert!(motion.value()>0.9 && motion.value()<=1.);
+            assert!(!lyrics.follow(&mut motion,4.2,None,false,1./hz as f32));
+            assert_eq!(motion.value(),4.);
+            assert!(!lyrics.follow(&mut motion,0.21,None,true,1./hz as f32));
+            assert_eq!(motion.value(),1.);
         }
     }
 

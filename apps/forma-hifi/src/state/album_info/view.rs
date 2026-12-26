@@ -1,3 +1,4 @@
+use forma_ui::ControlFeedback as _;
 use super::*;
 use forma_ui::{
     Button,
@@ -19,13 +20,12 @@ impl AppState {
     ) -> AnyElement {
         Button::new(id.into(), text)
             .variant(style)
-            .pill()
             .disabled(!enabled || self.album_info.saving)
             .on_click(cx.listener(move |s, _, _, cx| {
                 cx.stop_propagation();
                 handler(s, cx);
             }))
-            .into_element(self.palette(), self.metrics())
+            .into_animated_element(self.palette(), self.metrics(), self.reduced)
             .into_any_element()
     }
     fn album_info_row(&self, index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -35,14 +35,17 @@ impl AppState {
         let mut parts = vec![album.artist.clone()];
         self.append_album_info(album, &mut parts);
         let title = if album.title.trim().is_empty() {
-            "未命名专辑".to_string()
+            crate::i18n::text("未命名专辑", "Untitled album").to_string()
         } else {
             album.title.clone()
         };
         let edited = self.album_info.details(album).is_some();
         Some(
             div()
-                .id(("album:row", index))
+                .id(("album:row", first))
+                .role(gpui::Role::Button)
+                .aria_label(crate::ui_format!("编辑 {title} · {}", "Edit {title} · {}", album.artist))
+                .tab_index(0)
                 .w_full()
                 .h(px(58.))
                 .flex()
@@ -50,7 +53,8 @@ impl AppState {
                 .gap(px(12.))
                 .px(px(8.))
                 .rounded(px(RadiusScale::CONTROL))
-                .hover(move |d| d.bg(rgb(p.card_hover)))
+                .focus_visible(move |d| d.bg(rgb(p.focus_ring).opacity(0.15)))
+                .feedback_radius(p.accent, false, self.reduced, RadiusScale::CONTROL)
                 .cursor_pointer()
                 .on_click(cx.listener(move |s, _, _, cx| {
                     cx.stop_propagation();
@@ -88,7 +92,7 @@ impl AppState {
                     div()
                         .text_size(px(12.))
                         .text_color(rgb(if edited { p.accent } else { p.text_muted }))
-                        .child(if edited { "已补充" } else { "编辑" }),
+                        .child(if edited { crate::i18n::text("已补充", "Edited") } else { crate::i18n::text("编辑", "Edit") }),
                 )
                 .into_any_element(),
         )
@@ -101,7 +105,8 @@ impl AppState {
         let inner = width - 2. * m.card_padding - 4.;
         let slim = inner < 405.;
         let focus = self.focus.get("album.info.dialog", cx);
-        let mut modal = Dialog::<Self>::new("album:sheet".into(), "专辑资料", &focus)
+        let mut modal = Dialog::<Self>::new("album:sheet".into(), crate::i18n::text("专辑资料", "Album details"), &focus)
+            .reduced_motion(self.reduced)
             .width(width)
             .backed_glass(
                 GlassSheet::new("album.info.glass".into(), GlassTier::Popover)
@@ -109,9 +114,6 @@ impl AppState {
                     .backdrop(self.surface_backdrop(false)),
             )
             .on_close(|s, _, cx| s.close_album_info(cx));
-        if self.reduced {
-            modal = modal.transition(1.);
-        }
         let button = |id, text, style, enabled, handler, cx: &mut Context<Self>| {
             self.album_info_button(id, text, style, enabled, handler, cx)
         };
@@ -127,13 +129,14 @@ impl AppState {
                 let total = self.album_shelf.len();
                 search.update(cx, |field, cx| {
                     field.set_palette(p, cx);
+                    field.set_surface(SurfaceMaterial::DewFrost, self.reduced, cx);
                     field.set_width(inner, cx);
                 });
                 let list = if count == 0 {
                     let msg = if total == 0 {
-                        "曲库暂无专辑，请先添加音乐文件夹"
+                        crate::i18n::text("曲库暂无专辑，请先添加音乐文件夹", "Your library has no albums. Add a music folder first.")
                     } else {
-                        "没有匹配的专辑"
+                        crate::i18n::text("没有匹配的专辑", "No albums found")
                     };
                     div()
                         .h(px(108.))
@@ -165,7 +168,7 @@ impl AppState {
                     .content(body.child(search.clone()).child(list))
                     .action(button(
                         "album:close",
-                        "完成",
+                        crate::i18n::text("完成", "Done"),
                         Primary,
                         true,
                         Self::close_album_info,
@@ -179,11 +182,11 @@ impl AppState {
                     && !self.album_info.damaged
                     && !e.title.trim().is_empty();
                 let status = if self.album_info.damaged {
-                    "本地资料文件读取失败，已停止写入以保护原数据"
+                    crate::i18n::text("本地资料文件读取失败，已停止写入以保护原数据", "Can’t read local metadata. Saving is disabled to protect your data.")
                 } else if album.is_none() {
-                    "专辑已发生变动，请返回列表重新选择"
+                    crate::i18n::text("专辑已发生变动，请返回列表重新选择", "This album changed. Select it again.")
                 } else if e.title.trim().is_empty() {
-                    "请先在编辑标签中填写专辑名，避免合并无关歌曲"
+                    crate::i18n::text("请先在编辑标签中填写专辑名，避免合并无关歌曲", "Enter an album title in Edit tags to avoid merging unrelated tracks.")
                 } else {
                     &e.status
                 };
@@ -229,7 +232,7 @@ impl AppState {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.text))
                                     .child(if blank {
-                                        "未命名专辑".into()
+                                        crate::i18n::text("未命名专辑", "Untitled album").into()
                                     } else {
                                         e.title.clone()
                                     }),
@@ -239,7 +242,7 @@ impl AppState {
                                     .truncate()
                                     .text_size(px(12.))
                                     .text_color(rgb(p.text_muted))
-                                    .child(format!("{}  ·  {count} 首", e.artist)),
+                                    .child(crate::ui_format!("{}  ·  {count} 首", "{}  ·  {count} tracks", e.artist)),
                             )
                             .child(
                                 div()
@@ -250,21 +253,20 @@ impl AppState {
                                     .child(
                                         Button::new(
                                             "album:pick".into(),
-                                            if slim { "选图" } else { "选择封面" },
+                                            if slim { crate::i18n::text("选图", "Browse") } else { crate::i18n::text("选择封面", "Choose cover") },
                                         )
                                         .variant(Tinted)
                                         .leading_icon(IconSource::builtin(IconKind::Image), 13.)
                                         .disabled(!enabled || self.album_info.saving)
-                                        .pill()
                                         .on_click(cx.listener(|s, _, _, cx| {
                                             cx.stop_propagation();
                                             s.choose_album_cover(cx);
                                         }))
-                                        .into_element(p, m),
+                                        .into_animated_element(p, m, self.reduced),
                                     )
                                     .child(button(
                                         "album:fill",
-                                        if slim { "补全" } else { "本地补全" },
+                                        if slim { crate::i18n::text("补全", "Fill") } else { crate::i18n::text("本地补全", "Fill from tags") },
                                         Ghost,
                                         enabled,
                                         Self::read_album_info,
@@ -276,6 +278,7 @@ impl AppState {
                     e.fields[i].update(cx, |field, cx| {
                         field.set_width(w, cx);
                         field.set_palette(p, cx);
+                        field.set_surface(SurfaceMaterial::DewFrost, self.reduced, cx);
                     });
                     div()
                         .w(px(w))
@@ -297,12 +300,12 @@ impl AppState {
                     .gap(px(12.))
                     .w_full()
                     .flex_none()
-                    .child(label(0, "发行年份", year_w, cx))
-                    .child(label(1, "流派", inner - year_w - 12., cx));
+                    .child(label(0, crate::i18n::text("发行年份", "Year"), year_w, cx))
+                    .child(label(1, crate::i18n::text("流派", "Genre"), inner - year_w - 12., cx));
                 let body = body
                     .child(header)
                     .child(fields)
-                    .child(label(2, "唱片公司", inner, cx))
+                    .child(label(2, crate::i18n::text("唱片公司", "Label"), inner, cx))
                     .child(
                         div()
                             .flex()
@@ -312,7 +315,7 @@ impl AppState {
                             .flex_none()
                             .child(button(
                                 "album:reset",
-                                "恢复原始资料",
+                                crate::i18n::text("恢复原始资料", "Restore originals"),
                                 Ghost,
                                 enabled,
                                 Self::reset_album_info,
@@ -336,7 +339,7 @@ impl AppState {
                     )
                     .action(button(
                         "album:browse",
-                        if slim { "列表" } else { "其他专辑" },
+                        if slim { crate::i18n::text("列表", "Albums") } else { crate::i18n::text("其他专辑", "Other albums") },
                         Ghost,
                         true,
                         Self::open_album_info,
@@ -344,7 +347,7 @@ impl AppState {
                     ))
                     .action(button(
                         "album:cancel",
-                        "取消",
+                        crate::i18n::text("取消", "Cancel"),
                         Ghost,
                         true,
                         Self::close_album_info,
@@ -353,9 +356,9 @@ impl AppState {
                     .action(button(
                         "album:save",
                         if self.album_info.saving {
-                            "保存中…"
+                            crate::i18n::text("保存中…", "Saving…")
                         } else {
-                            "保存"
+                            crate::i18n::text("保存", "Save")
                         },
                         Primary,
                         enabled,

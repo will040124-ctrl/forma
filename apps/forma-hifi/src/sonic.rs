@@ -1,6 +1,7 @@
 //! Shared, local-only audio summaries for the atlas, radio and scene picker.
 mod cache;
 mod features;
+mod classifier;
 use crate::state::AppState;
 pub(crate) use features::Profile;
 use gpui::Context;
@@ -55,6 +56,7 @@ pub(crate) struct Index {
     urgent: Option<usize>,
     played: Option<(u64, usize)>,
     map_cursor: usize,
+    styles: classifier::Catalog,
 }
 
 impl Drop for Index {
@@ -258,6 +260,7 @@ impl AppState {
     }
 
     pub(crate) fn prepare_atlas(&mut self, cx: &mut Context<Self>) {
+        self.classify_library(cx);
         let stats = self.listening_stats();
         let mut recent: Vec<_> = stats
             .iter()
@@ -296,6 +299,7 @@ impl AppState {
     }
     pub(crate) fn set_analysis_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
         self.sonic.paused = paused;
+        if paused { self.sonic.stop_classifier(); } else { self.classify_library(cx); }
         if paused
             && self.sonic.urgent.is_none()
             && let Some(i) = self.sonic.cancel()
@@ -329,7 +333,7 @@ impl AppState {
     fn process_sonic(&mut self, cx: &mut Context<Self>) {
         // Continue with one recording at a time only while the full map
         // is open. An explicit selection or lyric request jumps ahead.
-        if self.atlas.open && !self.sonic.busy() && !self.sonic.paused()
+        if self.atlas.local_visible() && !self.sonic.busy() && !self.sonic.paused()
             && self.sonic.queue.is_empty() && self.sonic.urgent.is_none() {
             while self.sonic.map_cursor < self.tracks.len() {
                 let i = self.sonic.map_cursor;
@@ -356,7 +360,11 @@ impl AppState {
                 }
                 s.sonic.running = None;
                 if let Some(p) = profile {
+                    let replacing = s.sonic.profile(index).is_some();
                     s.sonic.insert_profile(index, p);
+                    if replacing {
+                        s.atlas_profile_changed(index);
+                    }
                 } else if s.sonic.profile(index).is_none() {
                     s.sonic.failed.insert(index);
                     s.sonic.revision = s.sonic.revision.wrapping_add(1);

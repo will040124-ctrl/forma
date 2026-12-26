@@ -82,7 +82,7 @@ impl Scene<'_> {
             let r = |j: u64| garden.variation(85 + 11 * i + j);
             let depth = r(0);
             let height = size * (0.22 + 0.87 * depth);
-            let phase = r(1) * 6.28;
+            let phase = r(1) * std::f32::consts::TAU;
             let x = (-0.35 + 1.57 * r(2)) * self.aspect - advance * (depth + 0.31);
             let y = 1.032 + (r(3) - 0.3) * 0.118;
             let sway = self.air(x, phase);

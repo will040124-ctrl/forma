@@ -4,6 +4,7 @@ use forma_gpu::{
     BlurredBackdrop,
     night::{Frame, Stage},
 };
+use forma_scene::{Frame as Score, Quality, Theme};
 use gpui::{
     AnyElement, Bounds, DirectXSurface, IntoElement, PaintSurface, Pixels, ScaledPixels, canvas,
     prelude::*,
@@ -11,8 +12,71 @@ use gpui::{
 use std::{cell::RefCell, fmt, rc::Rc, sync::Arc};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext};
 
+/// A queued worker owns its sampled lighting. Reloading the theme does not
+/// mutate a frame that is already in flight.
+#[derive(Clone, Copy, Default)]
+pub(super) struct SceneFrame {
+    pub score: Score,
+    pub quality: Quality,
+}
+
+#[derive(Default)]
+pub(super) struct Scene {
+    theme: Option<Arc<Theme>>,
+    current: SceneFrame,
+    requested: Option<SceneFrame>,
+}
+
+impl Scene {
+    pub fn configure(
+        &mut self,
+        theme: Option<Arc<Theme>>,
+        quality: Quality,
+        position: f64,
+        duration: f64,
+        reduced: bool,
+        performed: Option<Score>,
+    ) {
+        if self.theme.as_ref().map(Arc::as_ptr) != theme.as_ref().map(Arc::as_ptr) {
+            self.requested = None;
+            self.theme = theme;
+        }
+        self.current = SceneFrame {
+            quality,
+            score: performed.unwrap_or_else(|| self
+                .theme
+                .as_ref()
+                .map_or_else(Score::default, |t| t.sample(position, duration, reduced))),
+        };
+    }
+
+    /// A static pane follows edits and theme reloads, not the transport clock.
+    /// Native playback also checks for seeks between its budgeted frames.
+    pub fn changed(&self, running: bool, still: bool) -> bool {
+        let Some(last) = self.requested else {
+            return true;
+        };
+        self.current.quality != last.quality
+            || if running {
+                !still && (self.current.score.mix[3] - last.score.mix[3]).abs() > 0.25
+            } else {
+                self.current.score != last.score
+            }
+    }
+
+    pub fn period_ms(&self, size: [u32; 2]) -> u64 {
+        u64::from(self.current.quality.budget(size, false).period_ms)
+    }
+
+    pub fn request(&mut self) -> Box<SceneFrame> {
+        self.requested = Some(self.current);
+        Box::new(self.current)
+    }
+}
+
 #[derive(Default)]
 struct State {
+    economy: bool,
     stage: Option<Stage>,
     frame: Option<Frame>,
     dirty: bool,
@@ -26,6 +90,14 @@ struct State {
 pub(super) struct Layer(Rc<RefCell<State>>);
 
 impl Layer {
+    pub fn quality(&self, quality: Quality) -> Quality {
+        match quality {
+            Quality::Auto if self.0.borrow().economy => Quality::Eco,
+            Quality::Auto => Quality::Balanced,
+            explicit => explicit,
+        }
+    }
+
     pub fn active(&self) -> bool {
         let state = self.0.borrow();
         state.frame.is_some() && !state.failed
@@ -55,6 +127,7 @@ impl Layer {
             pipeline.release_surfaces();
         }
         *state = State {
+            economy: state.economy,
             stage,
             ..State::default()
         };
@@ -75,7 +148,8 @@ impl Layer {
             move |area, _, win, _| {
                 // Even reduced-motion scenes need one more paint to collect
                 // the asynchronous glass sample and another to display it.
-                if !state.borrow().presented
+                if state.borrow().dirty
+                    || !state.borrow().presented
                     || state
                         .borrow()
                         .stage
@@ -122,6 +196,7 @@ impl DirectXSurface for Pass {
         }
         let mut state = self.state.borrow_mut();
         let State {
+            economy,
             stage,
             frame,
             dirty,
@@ -135,6 +210,7 @@ impl DirectXSurface for Pass {
             return;
         }
         if stage.as_ref().is_none_or(|s| !s.belongs_to(device)) {
+            *economy = forma_gpu::night::prefer_economy(device);
             *stage = Stage::new(device);
             *dirty = true;
         }

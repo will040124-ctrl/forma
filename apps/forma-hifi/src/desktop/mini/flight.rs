@@ -9,6 +9,7 @@ pub(in crate::desktop) struct Mode {
     frame: MainFrame,
     player: gpui::EntityId,
     focus: Option<FocusHandle>,
+    transition_focus: FocusHandle,
     still: Option<Arc<gpui::RenderImage>>,
     target: [f32; 2],
     pub(super) phase: f32,
@@ -75,7 +76,7 @@ pub(crate) fn restore_main(cx: &mut App) -> bool {
 }
 
 pub(crate) fn toggle_mini(window: &Window, cx: &mut Context<AppState>) {
-    if !available(cx) {
+    if !mini_available(cx) {
         return;
     }
     if let Some(m) = cx.global_mut::<Desktop>().mini.as_mut() {
@@ -93,6 +94,7 @@ pub(crate) fn toggle_mini(window: &Window, cx: &mut Context<AppState>) {
     let owner = cx.weak_entity();
     let view = cx.new(move |cx| Mini::new(owner, cx));
     let focus = window.focused(cx);
+    let transition_focus = cx.focus_handle();
     let size = window.viewport_size();
     let target = landing([size.width.into(), size.height.into()]);
     let player = cx.entity_id();
@@ -101,6 +103,7 @@ pub(crate) fn toggle_mini(window: &Window, cx: &mut Context<AppState>) {
         view,
         frame,
         focus,
+        transition_focus,
         still: None,
         target,
         phase: 0.,
@@ -140,7 +143,6 @@ pub(crate) fn render_mode(
         window_chrome::compact_chrome(win, true);
         window_chrome::set_desktop_blur(win, false);
         win.set_background_appearance(gpui::WindowBackgroundAppearance::Transparent);
-        m.view.read(cx).focus.clone().focus(win, cx);
     }
     if m.returning && m.compact {
         m.displacement = m.frame.begin_restore(win);
@@ -170,9 +172,7 @@ pub(crate) fn render_mode(
             let _ = win.drop_image(img);
         }
         window_chrome::compact_chrome(win, false);
-        if let Some(previous) = m.focus {
-            previous.focus(win, cx);
-        }
+        m.focus.as_ref().unwrap_or(&state.hub_focus).focus(win, cx);
         return None;
     }
     if !m.compact && m.displacement != [0; 2] {
@@ -190,11 +190,13 @@ pub(crate) fn render_mode(
             if let Some(img) = m.still.take() {
                 let _ = win.drop_image(img);
             }
+            m.focus.as_ref().unwrap_or(&state.hub_focus).focus(win, cx);
             return None;
         }
         win.bounds_changed(cx);
         m.compact = true;
         m.popup = true;
+        m.view.read(cx).focus.clone().focus(win, cx);
         win.request_animation_frame();
     }
     let mut root = div().id("compact-player").relative().size_full();
@@ -212,6 +214,18 @@ pub(crate) fn render_mode(
         );
     } else {
         win.request_transition_frame();
+        // The shrinking picture is inert. The pointer shield at the end of
+        // this branch cannot by itself prevent a focused key-up from firing.
+        if !m.transition_focus.is_focused(win) {
+            m.transition_focus.focus(win, cx);
+        }
+        root = root.track_focus(&m.transition_focus).on_key_down(|event, win, cx| {
+            if event.keystroke.key == "escape" && !event.is_held {
+                restore_main(cx);
+                win.prevent_default();
+                cx.stop_propagation();
+            }
+        });
         let size = win.viewport_size();
         let [x, y, w, h] = pose([size.width.into(), size.height.into()], m.target, m.phase);
         let (material, picture) = layer_opacities(m.phase);

@@ -1397,14 +1397,9 @@ impl LyricStage {
             );
             let visibility = view.caption_alpha();
             let mut screen = view.render(display, seek);
-            if !display.reduced
-                && let Some(harmony) = super::active_harmony(lines, Some(active), time)
-            {
-                let palette = style.paired_backdrop().lyric_palette(forma_ui::ControlPalette::DARK);
-                screen = screen.child(
-                    div().absolute().top(px(north)).left_0().right_0()
-                        .child(super::render_harmony_pill(harmony, time, palette)),
-                );
+            let palette = style.paired_backdrop().lyric_palette(forma_ui::ControlPalette::DARK);
+            if let Some(harmony) = self.harmony_caption(time, palette, !display.reduced && display.word_reveal) {
+                screen = screen.child(div().absolute().top(px(north)).left_0().right_0().child(harmony));
             }
             if caption_rows > 0 && visibility > 0. {
                 screen = screen.child(
@@ -1659,20 +1654,9 @@ impl LyricStage {
                 })));
             }
         }
-        if !display.reduced
-            && let Some(harmony) = super::active_harmony(lines, Some(active), time)
-        {
-            let palette = style
-                .paired_backdrop()
-                .lyric_palette(forma_ui::ControlPalette::DARK);
-            stage = stage.child(
-                div()
-                    .absolute()
-                    .top(px(north))
-                    .left_0()
-                    .right_0()
-                    .child(super::render_harmony_pill(harmony, time, palette)),
-            );
+        let palette = style.paired_backdrop().lyric_palette(forma_ui::ControlPalette::DARK);
+        if let Some(harmony) = self.harmony_caption(time, palette, !display.reduced && display.word_reveal) {
+            stage = stage.child(div().absolute().top(px(north)).left_0().right_0().child(harmony));
         }
         stage.child(footer).into_any_element()
     }

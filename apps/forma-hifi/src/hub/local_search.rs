@@ -1,8 +1,8 @@
 //! Ctrl+K local index. Keep filesystem access out of keystrokes and rendering.
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
+#[cfg(test)]
 use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -12,7 +12,7 @@ use forma_library::Track;
 use gpui::Context;
 use pinyin::ToPinyin;
 
-use crate::lyric_sources::{LyricPreferences, TrackKey};
+use crate::lyric_sources::{Sidecar, TrackKey, read_sidecar};
 use crate::lyrics_page::LoadedLyrics;
 use crate::state::AppState;
 
@@ -95,6 +95,45 @@ struct SongLyrics {
     times: Vec<Option<f64>>,
 }
 
+// Index the words that can actually be read, including independent backing
+// parts. All variants of one phrase seek to the same onset, once.
+fn searchable(lyrics: &LoadedLyrics) -> impl Iterator<Item = (&str, f64)> {
+    fn parts<'a>(
+        text: &'a str,
+        translation: Option<&'a str>,
+        romanization: Option<&'a str>,
+        time: f64,
+    ) -> impl Iterator<Item = (&'a str, f64)> {
+        let fields = [Some(text), translation, romanization];
+        fields
+            .into_iter()
+            .enumerate()
+            .filter_map(move |(i, field)| {
+                let s = field?.trim();
+                (!s.is_empty()
+                    && s != folia_core::INTERLUDE_TEXT
+                    && !fields[..i].iter().flatten().any(|p| p.trim() == s))
+                .then_some((s, time))
+            })
+    }
+    lyrics.lines.iter().flat_map(|line| {
+        parts(
+            &line.text,
+            line.translation.as_deref(),
+            line.romanization.as_deref(),
+            line.start,
+        )
+        .chain(line.background_vocals.iter().flat_map(|v| {
+            parts(
+                &v.text,
+                v.translation.as_deref(),
+                v.romanization.as_deref(),
+                v.start,
+            )
+        }))
+    })
+}
+
 impl SongLyrics {
     fn from_copy(track: usize, lyrics: Option<&LoadedLyrics>, offset_ms: i32) -> Self {
         let mut song = Self {
@@ -105,8 +144,8 @@ impl SongLyrics {
         };
         let offset = f64::from(offset_ms) / 1000.0;
         if let Some(copy) = lyrics {
-            for line in &copy.lines {
-                song.push(&line.text, Some((line.start + offset).max(0.)));
+            for (text, start) in searchable(copy).take(2048) {
+                song.push(text, Some((start + offset).max(0.)));
             }
         }
         song.folded = song.original.to_lowercase();
@@ -345,16 +384,17 @@ impl Segment {
     }
 }
 
-const EXTENSIONS: [&str; 7] = ["lrc", "vtt", "ttml", "yrc", "qrc", "krc", "txt"];
-
-// One directory listing instead of seven failed opens per track. If listing
+// One directory listing instead of probing each extension per track. If listing
 // is unavailable or too large, fall back to individual probes.
 fn sidecar_stems(dir: &Path) -> Option<HashSet<OsString>> {
     let mut stems = HashSet::new();
     for item in std::fs::read_dir(dir).ok()? {
         let path = item.ok()?.path();
         if let Some(ext) = path.extension().and_then(|s| s.to_str())
-            && EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e))
+            && (ext.eq_ignore_ascii_case("txt")
+                || forma_library::lyrics::SIDECARS
+                    .iter()
+                    .any(|e| ext.eq_ignore_ascii_case(e)))
         {
             let mut stem = path.file_stem()?.to_os_string();
             #[cfg(windows)]
@@ -368,44 +408,15 @@ fn sidecar_stems(dir: &Path) -> Option<HashSet<OsString>> {
     Some(stems)
 }
 
-fn sidecar(path: &Path) -> Option<(String, String)> {
-    for ext in EXTENSIONS {
-        let Ok(file) = File::open(path.with_extension(ext)) else {
-            continue;
-        };
-        if !file
-            .metadata()
-            .is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE)
-        {
-            continue;
-        }
-        let mut text = String::new();
-        if file.take(MAX_FILE + 1).read_to_string(&mut text).is_ok()
-            && text.len() <= MAX_FILE as usize
-        {
-            return Some((ext.into(), text));
-        }
-    }
-    None
+fn sidecar(path: &Path) -> Option<Sidecar> {
+    read_sidecar(path, MAX_FILE).or_else(|| {
+        forma_library::lyrics::read_text(&path.with_extension("txt"), MAX_FILE)
+            .ok()
+            .map(Sidecar::Plain)
+    })
 }
 
-fn load_lines(
-    path: &Path,
-    prefs: &LyricPreferences,
-    stems: Option<&HashSet<OsString>>,
-) -> (Vec<(String, Option<f64>)>, f64) {
-    let offset = f64::from(prefs.offset_ms) / 1000.0;
-    if let Some(saved) = prefs.selected() {
-        return (
-            saved
-                .lyrics
-                .lines
-                .iter()
-                .map(|l| (l.text.clone(), Some(l.start)))
-                .collect(),
-            offset,
-        );
-    }
+fn load_lines(path: &Path, stems: Option<&HashSet<OsString>>) -> Vec<(String, Option<f64>)> {
     if let (Some(stems), Some(stem)) = (stems, path.file_stem()) {
         #[cfg(windows)]
         let stem = stem.to_ascii_lowercase();
@@ -413,28 +424,28 @@ fn load_lines(
             return Default::default();
         }
     }
-    let Some((ext, text)) = sidecar(path) else {
-        return Default::default();
-    };
-    let parsed = folia_lyrics::parse_file(&ext, &text, "");
-    if parsed.lines.is_empty() && matches!(ext.as_str(), "txt" | "lrc") {
-        return (
-            text.trim_start_matches('\u{feff}')
-                .lines()
-                .take(2048)
-                .map(|s| (s.to_owned(), None))
-                .collect(),
-            0.0,
-        );
-    }
-    (
-        parsed
-            .lines
-            .into_iter()
-            .map(|l| (l.text, Some(l.start)))
+    match sidecar(path) {
+        Some(Sidecar::Timed(lyrics)) => searchable(&lyrics)
+            .map(|(text, start)| (text.to_owned(), Some(start)))
             .collect(),
-        offset,
-    )
+        Some(Sidecar::Plain(text)) => {
+            // Plain TXT files remain searchable without invented timestamps.
+            let parsed = folia_lyrics::parse_file("txt", &text, "");
+            if parsed.lines.is_empty() {
+                text.lines()
+                    .take(2048)
+                    .map(|s| (s.to_owned(), None))
+                    .collect()
+            } else {
+                parsed
+                    .lines
+                    .into_iter()
+                    .map(|l| (l.text, Some(l.start)))
+                    .collect()
+            }
+        }
+        None => vec![],
+    }
 }
 
 fn build(mut files: Vec<Segment>, target: &Weak<OnceLock<Vec<SongLyrics>>>) -> Vec<SongLyrics> {
@@ -473,14 +484,16 @@ fn build(mut files: Vec<Segment>, target: &Weak<OnceLock<Vec<SongLyrics>>>) -> V
                 break;
             }
             prefs.active_cue = file.cue;
-            if prefs.workshop_active() {
-                let copy = prefs.workshop_copy().map(|s| s.lyrics.as_ref());
-                let song = SongLyrics::from_copy(file.track, copy, prefs.offset_ms);
+            let offset_ms = prefs.source().offset_ms;
+            if let Some(copy) = prefs.selected() {
+                // User-selected lyrics are already on the subtrack clock.
+                let song = SongLyrics::from_copy(file.track, Some(&copy.lyrics), offset_ms);
                 bytes += song.index_size();
                 result.push(song);
                 continue;
             }
-            let (lines, offset) = shared.get_or_init(|| load_lines(path, &prefs, stems.as_ref()));
+            let offset = f64::from(offset_ms) / 1000.;
+            let lines = shared.get_or_init(|| load_lines(path, stems.as_ref()));
             let mut song = SongLyrics {
                 track: file.track,
                 original: String::new(),
@@ -490,7 +503,7 @@ fn build(mut files: Vec<Segment>, target: &Weak<OnceLock<Vec<SongLyrics>>>) -> V
             for (text, start) in lines {
                 match start {
                     Some(t) => {
-                        if let Some(relative) = file.relative(*t, *offset) {
+                        if let Some(relative) = file.relative(*t, offset) {
                             song.push(text, Some(relative));
                         }
                     }

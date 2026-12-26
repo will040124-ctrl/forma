@@ -496,9 +496,9 @@ impl AppState {
                     self.play_index(i, cx);
                 } else {
                     let message = if self.scan_rx.is_some() {
-                        "曲库扫描中，请稍后重试"
+                        crate::i18n::text("曲库扫描中，请稍后重试", "Library scan in progress. Try again soon.")
                     } else {
-                        "曲库中找不到这首歌"
+                        crate::i18n::text("曲库中找不到这首歌", "Track missing from library")
                     };
                     self.show_toast(message, self.palette().error, cx);
                 }

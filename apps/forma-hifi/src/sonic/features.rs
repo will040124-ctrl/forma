@@ -111,24 +111,25 @@ impl Profile {
     }
 
     pub(crate) fn reason(self, other: Self) -> &'static str {
+        use crate::i18n::text as t;
         if self.recording != 0 && self.recording == other.recording {
-            "录音一致"
+            t("录音一致", "Same recording")
         } else if self.bpm > 0. && other.bpm > 0. && (self.bpm - other.bpm).abs() <= 5. {
-            "速度接近"
+            t("速度接近", "Similar tempo")
         } else if (self.bass - other.bass).abs() + (self.brightness - other.brightness).abs()
             < 0.065
         {
-            "频段分布相近"
+            t("频段分布相近", "Similar frequency balance")
         } else if (self.attacks - other.attacks).abs() < 0.09
             && (self.pulse - other.pulse).abs() < 0.2
         {
-            "节奏疏密相近"
+            t("节奏疏密相近", "Similar rhythmic density")
         } else if (self.energy - other.energy).abs() < 0.10 {
-            "能量相近"
+            t("能量相近", "Similar energy")
         } else if (self.dynamics - other.dynamics).abs() < 0.12 {
-            "强弱起伏相似"
+            t("强弱起伏相似", "Similar dynamics")
         } else {
-            "综合听感邻近"
+            t("综合听感邻近", "Similar overall sound")
         }
     }
 }

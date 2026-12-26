@@ -7,31 +7,76 @@
 <p align="center"><strong>基于 Rust × GPUI 的 Windows 原生 Hi-Fi 音乐播放器</strong></p>
 
 <p align="center">
-  <a href="https://github.com/will040124-ctrl/forma/releases/download/v0.7.0/forma-hifi-v0.7.0-windows-x64.zip"><strong>下载 Windows x64 v0.7.0 免安装版</strong></a>
-  · <a href="https://github.com/will040124-ctrl/forma/releases/download/v0.7.0/forma-hifi-v0.7.0-windows-x64.msi">MSI 安装包</a>
+  <a href="docs/forma-hifi-1.0.1.md"><strong>Windows x64 v1.0.1 使用说明</strong></a>
+  · <a href="https://github.com/will040124-ctrl/forma/releases/download/v1.0.1/forma-hifi-v1.0.1-windows-x64.zip">免安装 ZIP</a>
+  · <a href="https://github.com/will040124-ctrl/forma/releases/download/v1.0.1/forma-hifi-v1.0.1-windows-x64.msi">安装程序 MSI</a>
   · <a href="https://github.com/will040124-ctrl/forma/releases">版本记录</a>
   · <a href="#从源码构建">从源码构建</a>
 </p>
 
-![forma 音乐地图，声音相近的歌曲聚在同一座岛上](docs/assets/forma/atlas-v05.jpg)
+![Forma 音乐地图的本地标签视图](docs/assets/forma/atlas-v101.png)
 
-从一首喜欢的歌出发，探索整座本地曲库。**音乐地图**把声音相近的歌聚成岛屿，你可以给岛屿起名、选几首歌创建私人电台，也可以把喜欢的两句歌词连同当时的舞台演出一起收藏。
+**音乐地图**按曲风和个人标签展示本地曲库。切到声音视图，可以给声音相近的歌曲划分片区，选几首歌创建私人电台。喜欢某两句歌词，还能连同当时的演出一起收藏。
+
+## v1.0.1 · 播放控件与音乐地图
+
+按 **G** 打开控制中心。上面两排是常用操作，下面可以定时停止播放、设置 A–B 循环，并单独开关译文、罗马音和逐字显示。设置侧边栏的瓷质滑钮标出当前分区，互斥选项中按下的那一项生效。暖白与深色主题都支持减少动效。
+
+<details>
+<summary>查看暖白主题的控制中心</summary>
+
+<img src="docs/assets/forma/controls-v101.png" width="404" alt="控制中心的音量、定时、循环、演出与歌词开关">
+
+</details>
+
+进度条和音量采用陶瓷推钮。按住时间线向上移出轨道后，可用十分之一的速度微调，松手定位，按 **Esc** 取消。正常播放时推钮中央刻线在非整数显示缩放下也能保持稳定。
+
+修复了共享输出下 Forma Sinc 升采样时周期性缺帧的问题。播放器按设备实际采样率、周期和缓冲区余量送帧。可在「设置 → 音频输出 → 共享」中选择，详情见[播放与下载](docs/forma-hifi-1.0.1.md#播放与下载)。
+
+音乐库会分别标出曲库总量与当前筛选结果。音质、采样率和格式可以组合使用。没有匹配项时，窗口中央会列出正在生效的条件。
+
+本地图默认按标签分区。缺少流派信息时，播放器会在本机分析声音，并结合标题、专辑和文件夹信息补充标签。地图上会显示各片区的共同特征。点「本地图」和「在线图」切换，两个视野各自保留。选中片区、曲目或标签后，可以生成歌单。[查看音乐地图指南](docs/forma-map-0.9.6.md)
+
+## v1.0.0 · 歌词工作室和主题分享
+
+按 **Ctrl+K** 搜索「歌词工作室」，选中一句，编辑原文、译文和罗马音。听到下一行时用「对齐并下一行」记录时间。保存到本曲后可以随时切换回原版。想继续精修，导出 `.lyrics.json` 草稿，主唱、和声、字时和分镜都会保留。
+
+- 同名歌词支持 SRT 和带字节序标记的 UTF-16。使用 `曲名.translation.lrc` 和 `曲名.romanization.lrc` 补充译文和罗马音。每个 CUE 分轨独立记住来源、偏移与校准稿。
+- 「主题引擎」可以导入和导出 JSON。导入后点名称切换，原主题仍可使用。见[主题制作指南](docs/forma-scenes.md)。
+- 「前往」、小窗和设置的图标按功能区分。探索使用指南针，外观使用明暗圆，材质使用叠片，歌词场景使用字幕框。
+- 队列保存当前曲目与播放进度。主设置文件损坏或缺失时可从本地备份恢复。
+
+按 **Ctrl+K** 搜索「使用说明」可打开所选语言的指南。[简体中文](docs/forma-hifi-1.0.1.md) · [English](docs/forma-hifi-1.0.1.en.txt) · [日本語](docs/forma-hifi-1.0.1.ja.txt) · [Deutsch](docs/forma-hifi-1.0.1.de.txt)
+
+## v0.9.7 R2 · 歌词样式与控制中心
+
+按 G 进入「歌词」，点当前场景展开选择器。10 种歌词样式各有一套常规和小尺寸图标，加上 5 枚 MAD 图标，共 [25 个单色 SVG](apps/forma-hifi/resources/scenes)。用方向键浏览，按 Enter 选中。面板右侧的左右箭头可以连续切换场景。
+
+按 Ctrl+K 搜索「语言」、English、日本語 或 Deutsch，即可切换四种界面语言。曲目、歌词和自定义名称保留原文。[界面语言与译文维护](docs/forma-languages.md)
+
+- **0.9.5**　按 Ctrl+K 搜索「主题工作台」，从当前墙面、空间或雨窗创建副本。拖动时间线、添加关键帧、拆分镜头、调整光影和转场。可选「原时间线」「跟随歌曲」「强对比」。[主题制作指南](docs/forma-scenes.md)附有操作步骤和 [JSON 格式定义](tools/forma-scenes/forma-scene.schema.json)。
+- **0.9.6**　[音乐地图与本地推荐](docs/forma-map-0.9.6.md)支持曲风分区、多标签筛选和个人标签。选一首歌，再从「相似」「平衡」「探索」里找下一首。
+- **0.9.7**　[音源、下载和曲库管理](docs/forma-management-0.9.7.md)支持指定平台搜索、设置优先级、按筛选结果批量处理任务和复核曲库资料缺项。
+
+[0.9.7 R2 使用说明](docs/forma-hifi-0.9.7.md)涵盖主题切换、显字方式、播放、下载和显示设置。
 
 ## 开始使用
 
-1. 完整解压 Windows x64 ZIP，双击 `forma-hifi.exe`。
-2. 打开「设置 → 曲库账号 → 选择文件夹」，添加本地音乐。窄窗下这一页叫「曲库」。
-3. 把鼠标移到「音乐收藏」卡片上，向上滚动展开，点「音乐地图」。也可以按 `Ctrl+K`，输入 `>地图` 后按回车。
+1. 在系统托盘退出旧版。安装 MSI 后从开始菜单打开 Forma HiFi，或者完整解压 Windows x64 ZIP，双击 `forma-hifi.exe`。
+2. 打开「设置 → 曲库管理 → 选择文件夹」，添加本地音乐。窄窗下这一页叫「曲库」。
+3. 把鼠标移到「音乐库」卡片上，向上滚动展开，点「音乐地图」。也可以按 `Ctrl+K`，输入 `>地图` 后按回车。
 
-想先用随包曲目试听，可以双击 `Preview-Atlas.cmd` 直接进入地图，退出时会清除临时配置。想在下次打开时保留收藏的片段、校准的歌词和设置，请用 `Preview-Forma.cmd` 打开完整播放器。两个入口都与日常播放器的配置分开。
+本版不附带曲库。可以用 `forma-hifi.exe --preview-relief` 在独立临时配置中试用设置、侧边滑钮和播放控件。这一入口使用静音样本，退出时不保存调整。安装包和 ZIP 均未签名，发布页提供 SHA-256 校验值。
 
 ## 音乐地图
 
-首次打开地图时，forma 在本机分批分析歌曲的节奏、起音、能量变化与音色。地图只显示已完成分析的曲目，可以随时暂停或继续分析。
+在「标签」视图可以查看尚未分析的歌曲。手动标注的曲风优先。Windows 版内置的 musicnn 分类器在本机推断曲风，推断可能有误。切到「声音」视图可以按节拍、节奏密度、低频、高频、动态与能量等特征探索已分析曲目。本机分析可以暂停或继续。
 
 | 想做什么 | 操作 |
 | --- | --- |
 | 找一首歌 | 按 `Ctrl+F` 输入歌名、歌手、专辑、拼音或首字母，用方向键选中结果，按回车定位。点歌曲即可试听。 |
+| 按标签找歌 | 按 Ctrl+F 输入 #爵士，或在地图上方选择多个标签。可切换同时满足或任一匹配。 |
+| 生成歌单 | 选好片区、选区、标签筛选结果或推荐列表，点「生成歌单」确认，随后在「我的歌单 → 音乐地图」查看。 |
 | 给片区起名 | 右键点击片区，或点地图顶部的「命名」。可以保存自己的名字，也能恢复默认名称。 |
 | 浏览地图 | 点片区进入，滚轮缩放，按住左键拖动平移。按 `Alt+←` 或 `Alt+→` 回看浏览过的视野。 |
 | 挑几首歌 | 按住 `Ctrl` 逐首点选，或按住 `Shift` 拖动框选。「播放选区」只播放选中的歌曲。 |
@@ -45,6 +90,14 @@
 下次用 `Ctrl+K` 搜片段名或备注，按回车从收藏位置播放。在「片段收藏」中还可以提前两秒进入或开启 A–B 循环。片段引用原曲，移动文件后可重新关联。
 
 按 `Ctrl+K` 输入 `>工作室` 打开歌词工作室。可以对照不同来源，逐行逐字校时，标记演唱者、副歌和间奏，编辑分镜。「保存到本曲」保留原歌词，还可以另存 LRC、TTML 或导出演出配置。退出前记得保存草稿。
+
+## v0.8.0 · 我的音乐库（本地版）
+
+[v0.8.0 使用说明](docs/forma-hifi-0.8.0.md)介绍「前往」菜单、底部时间线、统一曲库、歌单和下载设置。
+
+- 「全部歌曲」按录音归并本地文件和在线收藏。用 Ctrl+F 搜歌名、艺术家或专辑，切换来源筛选可查看单独版本。可以拆分误判、指定首选或调整平台顺序。播放时在信号链路查看来源、取流档位和实际格式。
+- 「我的歌单」支持多选拖动、文件夹、简介、封面、智能规则和 M3U/M3U8。平台歌单可导入本机，修复时先预览候选再确认替换。
+- 「下载中心」支持 1–6 项并发、总限速、任务排序、断点续传、按模板命名、附加文件选项、专辑检查补全和空间估算。离线库支持查看重复版本。下载权限取决于平台、账号及具体曲目。
 
 ## 日常播放
 
@@ -70,7 +123,7 @@
 | 查看输出链路、切换音频设备或独占模式 | 「设置 → 音频输出」可查看采样率变化、DSP 处理和设备回退的原因 |
 | 调整 10 段 EQ、交叉馈送与响度增益 | 「设置 → 声音调校」 |
 
-## 七套歌词主题
+## 歌词主题
 
 ![莫奈《伞下的夏天》实机六帧，从花田、虞美人、红伞到林荫小径](docs/assets/forma/monet-native.jpg)
 
@@ -85,7 +138,10 @@
 | 专辑取色 | 黑胶滑出封套，唱片沟槽撕开纸页。停顿后，纸缝化成飞燕，最后印回封套。 |
 | MAD · 破格 | 重黑体逐字切片，封面主色铺底，第二色沿折面和轨道出现。段落在爆点、斜切、日蚀、断拍与纵深圆环间切换。 |
 | 海风电车 | 沿着河岸的车灯进入车厢，越过隧道和座椅上的纸船抵达海边。默认使用霞鹜文楷。 |
-| 雾笺手写 | 在雾窗上逐笔书写。笔画数据已内置。整句包含未收录的字时，改用系统字体显示该句。 |
+| 星轨纸页 | 随歌曲编排星轨与翻动的纸页。 |
+| 构筑手稿 | 建筑线条、排线与歌词一起显现。 |
+| 末日留痕 | 在混凝土上刻下歌词。站钟、飞鸟与列车的影子跟随余晖掠过字迹。 |
+| 雾笺手写 | 指尖在雾窗上写字，笔迹逐渐重新结雾。缺少笔顺的字优先用内置字体轮廓补齐。 |
 | 经典滚动 | 跟随当前行，可用滚轮浏览上下文。 |
 
 ![MAD 同一段歌词的两种专辑配色，上排朱红，下排钴蓝](docs/assets/forma/mad-native.jpg)
@@ -93,6 +149,8 @@
 [罗马、专辑取色、MAD 与海风电车试听说明](docs/reels.md)提供曲目制作与独立试听方法。前五套主题默认开启「逐字」。中文与日文按字出现，拉丁字母按词出现。播放进度决定字的位置、入场和光影，回拖后可重看。关闭「逐字」可提前读整句，打开「减少动效」可停用背景和入场动画。点已出现的词组能跳转到对应时间。没有逐字时间戳时，会根据句长和标点估算节奏。
 
 新配置默认使用莫奈。旧版手写和滚动选择保持不变，其他旧场景会映射到相近的新主题。其他主题、手动选择的字体和内置字库未覆盖的字符会使用系统字体。
+
+留痕与雾笺使用同一套字词时间、断行和声部处理。可以在同一首歌中切换主题，比较相同时间点的画面。使用兼容材质时，雾笺的雨窗背景为静态，手写歌词仍随播放更新。
 
 ## v0.7.0 · 雾笺雨夜与多平台音乐源
 
@@ -106,13 +164,13 @@
 
 歌词页选择「构筑手稿」。站台檐线沿着乐句转成轨道，倒数时钟针跟着发声时间移动，钟面外缘接入穹顶。连续的轨道镜头共用一段行程。建筑和车身按前后关系遮挡，线条沿每个字的方向渐淡，重音沿用封面取色。
 
-在本地包的 `试听曲库` 中运行 `Preview-Journal-Express.cmd` 观看《零点环线》。另有 `Preview-Journal-Satellite.cmd` 和 `Preview-Journal-Drift.cmd`，可分别试听慢歌和纯音乐。详见[分镜与样片复现](docs/reels.md)。
+旧版的「零点环线」等试听样片见[分镜与样片复现](docs/reels.md)。公开发行包不含这些音频和试听入口。
 
 ## v0.6.5 本地版 · 整曲分镜与歌词联动
 
 打开歌词页，选择「海风电车」或「罗马」。Windows 标准构建会按歌曲时长、乐句、停顿、重复段落和歌词中的意象选择镜头。歌词按画面留白、实测字宽和发声时间安排横排、对答、竖排或独字。窗框、红绸和移动光影会影响文字的显示与回听范围。没有音频分析时仍能依据歌词和曲长编排。
 
-本地包提供三个独立试听入口。先运行 `Preview-Coast-Express.cmd` 和 `Preview-Roma-Express.cmd` 对照同一首歌的两种主题，再用 `Preview-Roma-Satellite.cmd` 对照同一主题的慢歌。详见[自动分镜与样片复现](docs/reels.md)。
+用自己的曲库切换这两种主题，可以比较同一首歌的两套分镜。早期样片说明见[自动分镜与样片复现](docs/reels.md)。
 
 ## v0.6.1 本地版 · 切歌与连续播放
 
@@ -148,16 +206,29 @@
 
 ## 从源码构建
 
-使用 Windows x64、Rust **1.95 或更新版本**，以及带 MSVC C++ 工具和 Windows SDK 的 Visual Studio Build Tools。
+使用 Windows x64、Rust **1.95 或更新版本**、CMake，以及带 MSVC C++ 工具和 Windows SDK 的 Visual Studio Build Tools。Windows SDK 需包含 fxc.exe。
 
 ```powershell
 git clone https://github.com/will040124-ctrl/forma.git
 cd forma
+git switch --detach v1.0.1
 cargo build --locked --release -p forma-hifi
 .\target\release\forma-hifi.exe
 ```
 
-程序入口在 [`apps/forma-hifi`](apps/forma-hifi)，音频输出、GPU 着色器与曲库分别位于 [`crates/forma-audio`](crates/forma-audio)、[`crates/forma-gpu`](crates/forma-gpu) 和 [`crates/forma-library`](crates/forma-library)。
+在包含 Cargo.toml 的根目录运行以下命令，可以构建与发布版相同布局的 Windows 软件包。需要 PowerShell 7 和 Python 3.11 或更新版本。首次构建需要获取 Cargo.lock 中的依赖。打包时直接读取源码树内的许可与背景图，不需要旧版播放器或试听库。
+
+```powershell
+cargo build --locked --release -p forma-hifi --features stream-monet
+pwsh -NoProfile -File tools/cinema65/package-sources.ps1 -Version 1.0.1 -PublicRelease
+python -X utf8 tools/cinema65/installer.py --public
+```
+
+在 `artifacts/forma-hifi-1.0.1-public/` 目录中使用完整的发行文件夹、ZIP 或 MSI。发行程序从同目录的 monet 文件夹读取六张图片。打包脚本校验 ZIP 与 MSI 解包结果并生成 SHA-256 校验文件。运行 `cargo test --workspace --release --locked --features forma-hifi/stream-monet -- --test-threads=1` 可检查工作区。需要真实设备、独立窗口或网络的检查默认跳过，按各项说明单独运行。
+
+在源码根目录运行 `cargo run --locked --release -p forma-showcase -- --controls` 可打开独立控件库。旋钮、电平表和双端滑块使用演示数据，不改变系统音量。
+
+程序入口在 [`apps/forma-hifi`](apps/forma-hifi)，场景时间线、音频输出、GPU 着色器与曲库分别位于 [`crates/forma-scene`](crates/forma-scene)、[`crates/forma-audio`](crates/forma-audio)、[`crates/forma-gpu`](crates/forma-gpu) 和 [`crates/forma-library`](crates/forma-library)。
 
 ## 许可证
 

@@ -3,13 +3,15 @@
 //! position is derived from consumed samples rather than a wall clock.
 
 use crate::decode::{Decoder, StreamInput};
-use crate::dsp::{DsdMode, DspConfig, DspProcessor, TrackReplayGain};
-use crate::sink::{OutputMode, OutputPreferences, OutputRoute, Sink};
+use crate::dsp::{DsdMode, DspConfig, DspProcessor, LiveDsp, TrackReplayGain};
+use crate::sink::{DOP_OUTPUT_ERROR, STRICT_OUTPUT_ERROR, OutputInfo, OutputMode, OutputPreferences, OutputRoute, Sink};
 use crate::{AudioSpec, SharedRing};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
+mod successor;
+use successor::{NextTrack, Successor};
 
 pub enum Command {
     Play(PathBuf),
@@ -26,6 +28,8 @@ pub enum Command {
     PlayStream { input: StreamInput, request: u64, duration_hint: f64 },
     QueueNext(PathBuf),
     QueueNextTracked { path: PathBuf, origin: u64 },
+    /// Include subtrack identity and the successor's own ReplayGain.
+    QueueLocal { path: PathBuf, origin: u64, start: Option<f64>, end: Option<f64>, gain: TrackReplayGain },
     ClearNext,
     Pause,
     Resume,
@@ -49,6 +53,9 @@ pub struct Snapshot {
     pub output_open: bool,
     pub output_reconnecting: bool,
     pub output_error: Option<Arc<str>>,
+    pub playback_error: Option<Arc<str>>,
+    /// Live PCM queued at the device, when reported by the endpoint.
+    pub device_buffered: Option<f64>,
     pub route: OutputRoute,
     pub resampled: bool,
     pub bit_perfect: bool,
@@ -57,14 +64,19 @@ pub struct Snapshot {
     pub underruns: u64,
     pub volume: f32,
     pub track: PathBuf,
+    /// Last source command applied by the decoder. A path can cover many CUE tracks.
+    pub source: u64,
     /// Caller-supplied origin of the queued transition that loaded this track.
     pub gapless_origin: Option<u64>,
+    pub gapless_start: Option<f64>,
     pub ended: bool,
     pub stream_ready: Option<u64>,
     pub stream_waiting: bool,
     pub completed_seek: u64,
     pub first_output_at: Option<Instant>,
     pub dsp_active: bool,
+    /// The new settings have not yet reached the output playhead.
+    pub dsp_pending: bool,
     pub dsp_summary: String,
     pub comparison_gain_db: Option<f32>,
     pub dsd_dop: bool,
@@ -93,6 +105,7 @@ impl Section {
 
 struct State {
     section: Option<Section>,
+    frame_origin: u64,
     spec: AudioSpec,
     exact_pcm: bool,
     duration: f64,
@@ -102,11 +115,14 @@ struct State {
     output_open: bool,
     output_reconnecting: bool,
     output_error: Option<Arc<str>>,
+    playback_error: Option<Arc<str>>,
     route: OutputRoute,
     resampled: bool,
     volume: f32,
     track: PathBuf,
+    source: u64,
     gapless_origin: Option<u64>,
+    gapless_start: Option<f64>,
     ended: bool,
     stream_ready: Option<u64>,
     stream_wait: Option<Arc<AtomicBool>>,
@@ -127,6 +143,7 @@ struct Shared {
     prefill_samples: AtomicUsize,
     playing: AtomicBool,
     frames: AtomicU64,
+    device_padding: AtomicU32,
     /// Position requested by a seek/load; only the output thread copies this
     /// into `frames`, so the two writers can never race.
     position_reset: Mutex<PositionReset>,
@@ -141,13 +158,13 @@ struct Shared {
     meter: Mutex<crate::bands::StereoMeter>,
     dsp: Mutex<(DspConfig, TrackReplayGain)>,
     dsp_dirty: AtomicBool,
+    dsp_ready_at: AtomicU64,
     output_prefs: Mutex<OutputPreferences>,
-    want_spec: Mutex<Option<AudioSpec>>,
+    want_spec: Mutex<Option<OutputRequest>>,
     want_spec_gen: AtomicU64,
     output_config: Mutex<Option<OutputPreferences>>,
     output_config_dirty: AtomicBool,
     volume_bits: AtomicU32,
-    dsd_dop_flag: AtomicBool,
     format_boundary_drained: AtomicBool,
     meters_active: AtomicBool,
     decode_done: AtomicBool,
@@ -156,6 +173,33 @@ struct Shared {
 }
 
 impl Shared {
+    fn confirm_output(&self, frame: u64, channels: usize) {
+        let old = self.frames.fetch_max(frame, Ordering::Release);
+        let consumed = frame.saturating_sub(old) as usize;
+        self.ring.confirm_played(consumed.saturating_mul(channels));
+    }
+
+    fn recover_output(&self) -> u64 {
+        self.ring.recover_unplayed();
+        self.device_padding.store(u32::MAX, Ordering::Relaxed);
+        self.frames.load(Ordering::Acquire)
+    }
+
+    fn request_output(&self, state: &mut State, spec: &AudioSpec, dop: bool) {
+        if state.dsd_dop != dop || !same_output_format(&state.spec, spec) {
+            state.output_open = false;
+        }
+        // Restoring a paused PCM track may not trigger another open until much later.
+        if !dop && state.output_error.as_deref() == Some(DOP_OUTPUT_ERROR) {
+            state.output_error = None;
+            state.route = OutputRoute::default();
+        }
+        state.spec = spec.clone();
+        state.dsd_dop = dop;
+        *self.want_spec.lock().unwrap() = Some(OutputRequest { spec: spec.clone(), dop });
+        self.want_spec_gen.fetch_add(1, Ordering::Release);
+    }
+
     fn wake_decoder(&self) {
         if let Some(thread) = self.decoder_thread.get() {
             thread.unpark();
@@ -183,6 +227,7 @@ impl Shared {
                 break false;
             }
             if self.ring.len() >= need
+                || self.ring.final_frame().is_some()
                 || self.decode_done.load(Ordering::Acquire)
                 || self.format_boundary.lock().unwrap().is_some()
             {
@@ -229,36 +274,55 @@ fn same_output_format(left: &AudioSpec, right: &AudioSpec) -> bool {
     left.sample_rate == right.sample_rate && left.channels == right.channels && left.bit_depth == right.bit_depth
 }
 
-fn begin_queued_track(shared: &Shared, path: PathBuf, decoder: &Decoder, origin: Option<u64>) {
-    let spec = decoder.spec().clone();
-    let mut state = shared.state.lock().unwrap();
-    if !same_output_format(&state.spec, &spec) {
-        state.output_open = false;
+// PCM and a DoP carrier can have identical sample specs. Keep the transport
+// with the requested format through negotiation, retries and track changes.
+#[derive(Clone)]
+struct OutputRequest {
+    spec: AudioSpec,
+    dop: bool,
+}
+
+impl OutputRequest {
+    fn open(&self, sink: &mut dyn Sink, strict: bool) -> Result<OutputInfo, String> {
+        sink.set_raw_passthrough(self.dop);
+        sink.open(&self.spec)?;
+        let info = sink.info();
+        // The decoder's earlier probe cannot guarantee what was actually
+        // opened, especially after a device change or exclusive fallback.
+        if self.dop && (sink.mode() != OutputMode::Exclusive || info.out_bits < 24
+            || info.resampled || info.out_rate != self.spec.sample_rate)
+        {
+            return Err(DOP_OUTPUT_ERROR.into());
+        }
+        if strict && (sink.mode() != OutputMode::Exclusive || info.out_bits < self.spec.bit_depth
+            || info.resampled || info.out_rate != self.spec.sample_rate)
+        {
+            return Err(STRICT_OUTPUT_ERROR.into());
+        }
+        Ok(info)
     }
-    state.spec = spec.clone();
-    state.exact_pcm = decoder.exact_pcm();
-    state.duration = decoder.duration();
-    state.track = path;
-    state.gapless_origin = origin;
-    state.comparison_gain_db = None;
-    state.section = None;
-    state.ended = false;
-    state.stream_ready = None;
-    state.stream_wait = None;
-    state.first_output_at = None;
-    *shared.want_spec.lock().unwrap() = Some(spec);
-    shared.want_spec_gen.fetch_add(1, Ordering::Release);
-    reset_position(shared, 0, 0, false);
-    shared.decode_done.store(false, Ordering::Relaxed);
 }
 
 fn reset_position(shared: &Shared, frame: u64, seek: u64, flush: bool) -> u64 {
+    shared.dsp_ready_at.store(0, Ordering::Release);
     let mut reset = shared.position_reset.lock().unwrap();
     let flush_serial = reset.flush_serial.wrapping_add(u64::from(flush));
     // A load can replace the pending reset before the output thread sees
     // the preceding seek. Acknowledge that cancelled serial on the new reset.
     *reset = PositionReset { frame, seek: reset.seek.max(seek), flush_serial };
     shared.generation.fetch_add(1, Ordering::Release) + 1
+}
+
+fn playback_issue(error: &crate::DecodeError) -> Arc<str> {
+    match error {
+        crate::DecodeError::Io(_) => "无法打开音频，请检查文件位置和读取权限。",
+        crate::DecodeError::Decode(detail) if detail.contains("unsupported number of channels") =>
+            "当前 Opus 解码仅支持单声道和双声道，请选择其他版本。",
+        crate::DecodeError::Unsupported => "未找到可播放的音轨，请选择其他版本。",
+        crate::DecodeError::Decode(detail) if detail.contains("unsupported") =>
+            "暂不支持这首歌的编码或封装，请选择其他版本。",
+        crate::DecodeError::Decode(_) => "音频读取或解码失败，请检查文件是否完整。",
+    }.into()
 }
 
 fn report_stream_failure(shared: &Shared, stream: Option<&(u64, Arc<AtomicBool>)>) {
@@ -296,7 +360,7 @@ impl Engine {
     /// pass a factory, e.g. `|| Box::new(WasapiSink::new())`.
     pub fn spawn(factory: impl FnOnce() -> Box<dyn Sink> + Send + 'static) -> Engine {
         let (tx, rx) = mpsc::channel::<QueuedCommand>();
-        let ring = SharedRing::new(RING_CAP);
+        let ring = SharedRing::tracked(RING_CAP);
         let shared = Arc::new(Shared {
             ring: ring.clone(),
             shutdown: AtomicBool::new(false),
@@ -305,6 +369,7 @@ impl Engine {
             prefill_samples: AtomicUsize::new(0),
             playing: AtomicBool::new(false),
             frames: AtomicU64::new(0),
+            device_padding: AtomicU32::new(u32::MAX),
             position_reset: Mutex::default(),
             generation: AtomicU64::new(0),
             output_generation: AtomicU64::new(0),
@@ -312,6 +377,7 @@ impl Engine {
             measure_output: AtomicBool::new(false),
             underruns: AtomicU64::new(0),
             state: Mutex::new(State {
+                frame_origin: 0,
                 spec: AudioSpec { sample_rate: 44100, channels: 2, bit_depth: 16, codec: String::new() },
                 exact_pcm: false,
                 duration: 0.0,
@@ -321,11 +387,14 @@ impl Engine {
                 output_open: false,
                 output_reconnecting: false,
                 output_error: None,
+                playback_error: None,
                 route: OutputRoute::default(),
                 resampled: false,
                 volume: 1.0,
                 track: PathBuf::new(),
+                source: 0,
                 gapless_origin: None,
+                gapless_start: None,
                 section: None,
                 ended: false,
                 stream_ready: None,
@@ -341,13 +410,13 @@ impl Engine {
             meter: Mutex::new(crate::bands::StereoMeter::default()),
             dsp: Mutex::new((DspConfig::default(), TrackReplayGain::default())),
             dsp_dirty: AtomicBool::new(false),
+            dsp_ready_at: AtomicU64::new(0),
             output_prefs: Mutex::new(OutputPreferences::default()),
             want_spec: Mutex::new(None),
             want_spec_gen: AtomicU64::new(0),
             output_config: Mutex::new(None),
             output_config_dirty: AtomicBool::new(false),
             volume_bits: AtomicU32::new(1.0_f32.to_bits()),
-            dsd_dop_flag: AtomicBool::new(false),
             format_boundary_drained: AtomicBool::new(false),
             meters_active: AtomicBool::new(false),
             decode_done: AtomicBool::new(false),
@@ -364,7 +433,9 @@ impl Engine {
                 #[cfg(windows)]
                 let _pro_audio = crate::wasapi_sink::enter_pro_audio();
                 let mut sink = factory();
-                let mut opened: Option<AudioSpec> = None;
+                let mut strict = false;
+                let mut pinned = false;
+                let mut opened: Option<OutputRequest> = None;
                 let mut opened_resampled = false;
                 let mut opened_out_rate: u32 = 44_100;
                 let mut seen_spec_gen: u64 = 0;
@@ -400,6 +471,7 @@ impl Engine {
                             }
                         }
                         acc = reset.frame;
+                        shared.device_padding.store(u32::MAX, Ordering::Relaxed);
                         shared.frames.store(acc, Ordering::Relaxed);
                         shared.output_generation.store(seen, Ordering::Release);
                         shared.wake_decoder();
@@ -411,7 +483,10 @@ impl Engine {
                         && let Some(preferences) = shared.output_config.lock().unwrap().take()
                     {
                         sink.close();
+                        acc = shared.recover_output();
                         sink.configure(&preferences);
+                        strict = preferences.requires_exclusive();
+                        pinned = preferences.device_id.is_some();
                         opened = None;
                         seen_spec_gen = 0;
                         reconnect_until = None;
@@ -425,6 +500,8 @@ impl Engine {
                     if !shared.playing.load(Ordering::Relaxed) {
                         if opened.is_some() && let Err(error) = sink.set_paused(true) {
                             sink.close();
+                            acc = shared.recover_output();
+                            frac = 0.;
                             opened = None;
                             seen_spec_gen = 0;
                             let mut state = shared.state.lock().unwrap();
@@ -443,8 +520,9 @@ impl Engine {
                         std::thread::park_timeout(Duration::from_millis(8));
                         continue;
                     }
-                    if opened.is_some() && sink.take_route_change() {
+                    if opened.is_some() && !pinned && sink.take_route_change() {
                         sink.close();
+                        acc = shared.recover_output();
                         opened = None;
                         seen_spec_gen = 0;
                         frac = 0.0;
@@ -465,15 +543,26 @@ impl Engine {
                         seen_spec_gen = spec_gen;
                         let want = shared.want_spec.lock().unwrap().clone();
                         let output_matches = match (&want, &opened) {
-                            (Some(requested), Some(open)) => same_output_format(requested, open),
+                            (Some(requested), Some(open)) => requested.dop == open.dop
+                                && same_output_format(&requested.spec, &open.spec),
                             (None, None) => true,
                             _ => false,
                         };
-                        if !output_matches {
+                        if output_matches && opened.is_some() {
+                            // A rapid A → B → A switch can invalidate the displayed
+                            // route without ever replacing the original stream.
+                            let mut state = shared.state.lock().unwrap();
+                            if shared.want_spec_gen.load(Ordering::Acquire) == spec_gen
+                                && !shared.output_config_dirty.load(Ordering::Acquire)
+                            {
+                                state.output_open = true;
+                            }
+                        } else if !output_matches {
                             sink.close();
                             opened = None;
                             prefill_after_flush = false;
-                            if let Some(spec) = want {
+                            if let Some(request) = want {
+                                let spec = &request.spec;
                                 // Start the stream with some audio already decoded,
                                 // so the first device period is not an underrun.
                                 let need = (spec.sample_rate as usize / 10).max(256)
@@ -481,7 +570,7 @@ impl Engine {
                                 if !shared.prefill(seen, need, Duration::from_millis(150)) {
                                     continue;
                                 }
-                                let result = sink.open(&spec);
+                                let result = request.open(sink.as_mut(), strict);
                                 let mut state = shared.state.lock().unwrap();
                                 // A device can finish opening after another source or
                                 // endpoint was selected. Its failure must not stop that
@@ -496,8 +585,7 @@ impl Engine {
                                 }
                                 state.route = sink.route();
                                 match result {
-                                    Ok(()) => {
-                                        let info = sink.info();
+                                    Ok(info) => {
                                         state.mode = sink.mode();
                                         state.output_rate = info.out_rate;
                                         state.output_bits = info.out_bits;
@@ -507,35 +595,38 @@ impl Engine {
                                         state.output_error = None;
                                         opened_resampled = info.resampled;
                                         opened_out_rate = info.out_rate.max(8000);
-                                        opened = Some(spec);
+                                        opened = Some(request);
                                     }
                                     Err(error) => {
                                         state.output_open = false;
+                                        let incompatible = error == DOP_OUTPUT_ERROR || error == STRICT_OUTPUT_ERROR;
                                         state.output_error = Some(error.into());
                                         let now = Instant::now();
-                                        if let Some(deadline) = reconnect_until.filter(|deadline| now < *deadline) {
+                                        if !incompatible && let Some(deadline) = reconnect_until.filter(|deadline| now < *deadline) {
                                             next_reconnect = (now + RECONNECT_INTERVAL).min(deadline);
                                             continue;
                                         }
                                         reconnect_until = None;
                                         state.output_reconnecting = false;
                                         shared.playing.store(false, Ordering::Relaxed);
+                                        drop(state);
+                                        sink.close();
                                         continue;
                                     }
                                 }
                             }
                         }
                     }
-                    let Some(open_spec) = opened.as_ref() else {
+                    let Some(open) = opened.as_ref() else {
                         std::thread::sleep(Duration::from_millis(5));
                         continue;
                     };
+                    let open_spec = &open.spec;
                     let rate = open_spec.sample_rate.max(8000);
                     let channels = open_spec.channels.max(1) as usize;
                     let gain = f32::from_bits(shared.volume_bits.load(Ordering::Relaxed));
                     let resampled = opened_resampled;
                     let out_rate = opened_out_rate;
-                    let dsd_dop = shared.dsd_dop_flag.load(Ordering::Relaxed);
                     if prefill_after_flush {
                         prefill_after_flush = false;
                         // Give the decode thread a brief window to populate the ring
@@ -547,13 +638,23 @@ impl Engine {
                             continue;
                         }
                     }
-                    sink.set_raw_passthrough(dsd_dop);
-                    let frames = (rate as usize / 100).max(64);
+                    if !shared.playing.load(Ordering::Relaxed)
+                        || shared.generation.load(Ordering::Acquire) != seen
+                        || shared.output_config_dirty.load(Ordering::Acquire)
+                    {
+                        continue;
+                    }
+                    // A sink requests and reports device frames. The ring and
+                    // the confirmed playhead stay in the source clock.
+                    let frames = (out_rate as usize).div_ceil(100).max(64);
                     let resume_error = sink.set_paused(false).err();
                     let got = if resume_error.is_none() { sink.pump(&ring, frames, gain) } else { 0 };
                     if let Some(error) = resume_error.or_else(|| sink.take_error()) {
-                        let can_reconnect = sink.can_reconnect();
+                        // A user-selected endpoint must stay silent until an
+                        // explicit retry. Never follow speakers after a USB loss.
+                        let can_reconnect = !pinned && sink.can_reconnect();
                         sink.close();
+                        acc = shared.recover_output();
                         opened = None;
                         frac = 0.0;
                         let mut state = shared.state.lock().unwrap();
@@ -580,11 +681,19 @@ impl Engine {
                     if got > 0 && reconnect_until.take().is_some() {
                         shared.state.lock().unwrap().output_reconnecting = false;
                     }
+                    let final_frame = ring.final_frame();
                     if got == 0 {
-                        let done = shared.decode_done.load(Ordering::Relaxed);
+                        let done = shared.decode_done.load(Ordering::Acquire);
                         let mut boundary = shared.format_boundary.lock().unwrap();
-                        if ring.len() == 0 && (done || boundary.is_some()) {
+                        if ring.len() == 0 && (done || boundary.is_some() || final_frame.is_some()) {
                             if sink.is_drained() && shared.generation.load(Ordering::Acquire) == seen {
+                                // A final fractional device frame can round either way.
+                                // Once drained, the producer knows the exact source end.
+                                if let Some(end) = final_frame {
+                                    shared.confirm_output(end, channels);
+                                    shared.device_padding.store(0, Ordering::Relaxed);
+                                    shared.wake_decoder();
+                                }
                                 if let Some(boundary) = boundary.as_mut().filter(|b| b.generation == seen) {
                                     boundary.drained = true;
                                     shared.format_boundary_drained.store(true, Ordering::Release);
@@ -598,7 +707,9 @@ impl Engine {
                                     }
                                 }
                             }
-                        } else {
+                        } else if ring.len() == 0 && !done && boundary.is_none()
+                            && shared.generation.load(Ordering::Acquire) == seen
+                            && shared.playing.load(Ordering::Relaxed) {
                             shared.underruns.fetch_add(1, Ordering::Relaxed);
                         }
                     }
@@ -616,7 +727,15 @@ impl Engine {
                     // advance; the next loop picks up the new position.
                     if shared.generation.load(Ordering::Acquire) == seen {
                         acc += advance;
-                        shared.frames.store(acc, Ordering::Relaxed);
+                        // A submitted period may still be entirely in WASAPI.
+                        // Subtract only observable padding and never retreat
+                        // behind an acknowledged seek or a prior playhead.
+                        let padding = sink.queued_frames();
+                        shared.device_padding.store(padding.unwrap_or(u32::MAX), Ordering::Relaxed);
+                        let pending = (u64::from(padding.unwrap_or(0)) * u64::from(rate))
+                            / u64::from(out_rate.max(1));
+                        let played = acc.saturating_sub(pending).min(final_frame.unwrap_or(u64::MAX));
+                        shared.confirm_output(played, channels);
                         if capture_output && got > 0 {
                             let now = Instant::now();
                             let mut state = shared.state.lock().unwrap();
@@ -638,8 +757,10 @@ impl Engine {
             std::thread::spawn(move || {
                 let _ = shared.decoder_thread.set(std::thread::current());
                 let mut dec: Option<Decoder> = None;
-                let mut next: Option<(PathBuf, Option<u64>)> = None;
-                let mut next_format: Option<(PathBuf, Decoder, Option<u64>)> = None;
+                let mut next: Option<NextTrack> = None;
+                let mut next_format: Option<Successor> = None;
+                let mut prepared: Option<Successor> = None;
+                let mut produced_until = 0u64;
                 let mut wait_for_output = None;
                 let mut pending_seek = None;
                 let mut stream_request = None;
@@ -652,7 +773,7 @@ impl Engine {
                 let mut section: Option<Section> = None;
                 let mut skip_frames = 0u64;
                 let mut pass = 1u32;
-                let mut dsp_proc: Option<DspProcessor> = None;
+                let mut dsp_proc: Option<LiveDsp> = None;
                 let mut comparison_gain_db = None;
                 while !shared.shutdown.load(Ordering::Acquire) {
                     let watermark = dec
@@ -662,7 +783,8 @@ impl Engine {
                     // Keep the decoder seekable until resume, instead of decoding to EOF.
                     let paused_and_buffered = !shared.playing.load(Ordering::Relaxed)
                         && (stream_request.is_none() || shared.ring.len() > watermark);
-                    let waiting_command = if dec.is_none() || paused_and_buffered {
+                    let waiting_command = if dec.is_none() || paused_and_buffered
+                        || shared.decode_done.load(Ordering::Acquire) {
                         let Ok(command) = rx.recv() else { break; };
                         Some(command)
                     } else {
@@ -785,7 +907,7 @@ impl Engine {
                                         }
                                     }
                                 } else if let (Some(position), Ok(opened)) = (paused_at, &mut decoder)
-                                    && position.is_finite() && position > 0.5
+                                    && position.is_finite() && position > 0.0
                                     && (opened.duration() <= 0.0 || position < opened.duration()) {
                                     match opened.seek_position(position) {
                                         Ok(reached) => start_frame = (reached * f64::from(opened.spec().sample_rate)).round() as u64,
@@ -807,6 +929,7 @@ impl Engine {
                                         }
                                     }
                                 }
+                                let open_error = decoder.as_ref().err().map(playback_issue);
                                 dec = decoder.ok();
                                 dsp_proc = None;
                                 stream_ready = false;
@@ -814,6 +937,8 @@ impl Engine {
                                 chunk_offset = 0;
                                 next = None;
                                 next_format = None;
+                                prepared = None;
+                                produced_until = start_frame;
                                 shared.discard_boundary();
                                 if let Some((_, seek)) = pending_seek.take() {
                                     shared.completed_seek.fetch_max(seek, Ordering::Release);
@@ -836,46 +961,84 @@ impl Engine {
                                         total_dur
                                     };
                                     let mut st = shared.state.lock().unwrap();
-                                    st.spec = d.spec().clone();
+                                    shared.request_output(&mut st, d.spec(), d.is_dop());
                                     st.exact_pcm = d.exact_pcm();
                                     st.duration = dur;
                                     st.track = path;
+                                    st.source = source;
+                                    st.frame_origin = 0;
                                     st.gapless_origin = None;
+                                    st.gapless_start = None;
                                     st.section = section;
                                     st.ended = false;
+                                    st.playback_error = None;
                                     st.stream_ready = None;
                                     st.stream_wait = d.stream_wait();
                                     st.first_output_at = None;
                                     st.comparison_gain_db = comparison_gain_db;
                                     st.dsp_active = effective_active;
                                     st.dsp_summary = summary;
-                                    st.dsd_dop = d.is_dop();
-                                    shared.dsd_dop_flag.store(st.dsd_dop, Ordering::Relaxed);
-                                    *shared.want_spec.lock().unwrap() = Some(d.spec().clone());
-                                    shared.want_spec_gen.fetch_add(1, Ordering::Release);
                                     wait_for_output = Some(reset_position(&shared, start_frame, 0, true));
                                 } else {
+                                    let mut st = shared.state.lock().unwrap();
+                                    st.track = path;
+                                    st.source = source;
+                                    st.frame_origin = 0;
+                                    st.spec.codec.clear();
+                                    st.spec.bit_depth = 0;
+                                    st.duration = 0.;
+                                    st.gapless_origin = None;
+                                    st.gapless_start = None;
+                                    st.ended = false;
+                                    st.section = None;
+                                    st.stream_ready = None;
+                                    st.stream_wait = None;
+                                    st.first_output_at = None;
+                                    st.exact_pcm = false;
+                                    st.dsd_dop = false;
+                                    st.playback_error = open_error;
                                     wait_for_output = Some(reset_position(&shared, 0, 0, true));
+                                    drop(st);
                                     report_stream_failure(&shared, stream_request.as_ref());
                                 }
                                 shared.playing.store(dec.is_some() && (paused_at.is_none() || requested_section.is_some()), Ordering::Relaxed);
                                 output.unpark();
                             }
-                            Command::QueueNext(_) | Command::QueueNextTracked { .. } | Command::ClearNext => {
+                            Command::QueueNext(_) | Command::QueueNextTracked { .. } | Command::QueueLocal { .. } | Command::ClearNext => {
+                                let requested = match cmd {
+                                    Command::QueueNext(path) => Some(NextTrack { path, origin: None, gain: Default::default(), start: None, end: None }),
+                                    Command::QueueNextTracked { path, origin } => Some(NextTrack { path, origin: Some(origin), gain: Default::default(), start: None, end: None }),
+                                    Command::QueueLocal { path, origin, start, end, gain } =>
+                                        Some(NextTrack { path, origin: Some(origin), gain, start, end }),
+                                    _ => None,
+                                };
+                                if let Some(pending) = &prepared {
+                                    if requested.as_ref() == Some(&pending.item)
+                                        || !shared.ring.withdraw_tail(pending.written) {
+                                        continue;
+                                    }
+                                    prepared = None;
+                                    shared.ring.set_final_frame(None);
+                                }
                                 if next_format.take().is_some() {
+                                    shared.ring.set_final_frame(None);
                                     shared.discard_boundary();
                                     output.unpark();
                                 }
-                                next = match cmd {
-                                    Command::QueueNext(path) => Some((path, None)),
-                                    Command::QueueNextTracked { path, origin } => Some((path, Some(origin))),
-                                    _ => None,
-                                };
+                                next = requested;
+                                if next.is_some() && shared.ring.len() > 0 {
+                                    shared.ring.set_final_frame(None);
+                                    shared.decode_done.store(false, Ordering::Release);
+                                }
                             }
                             Command::Pause => shared.playing.store(false, Ordering::Relaxed),
                             Command::Resume => {
-                                let draining = shared.decode_done.load(Ordering::Relaxed) && shared.ring.len() > 0;
-                                shared.playing.store(dec.is_some() || draining, Ordering::Relaxed);
+                                // The final audio may be in the filter or device even
+                                // after the decoder and ring have run out of samples.
+                                let draining = shared.decode_done.load(Ordering::Acquire)
+                                    && !shared.state.lock().unwrap().ended;
+                                let ready = dec.is_some() && !shared.decode_done.load(Ordering::Acquire);
+                                shared.playing.store(ready || draining, Ordering::Relaxed);
                                 output.unpark();
                             }
                             Command::Seek(s) => pending_seek = Some((s, seek)),
@@ -892,6 +1055,7 @@ impl Engine {
                                 chunk_offset = 0;
                                 next = None;
                                 next_format = None;
+                                prepared = None;
                                 wait_for_output = None;
                                 shared.discard_boundary();
                                 if let Some((_, seek)) = pending_seek.take() {
@@ -899,7 +1063,11 @@ impl Engine {
                                 }
                                 shared.decode_done.store(false, Ordering::Relaxed);
                                 let mut st = shared.state.lock().unwrap();
+                                st.source = source;
+                                st.frame_origin = 0;
+                                st.playback_error = None;
                                 st.gapless_origin = None;
+                                st.gapless_start = None;
                                 st.section = None;
                                 section = None;
                                 skip_frames = 0;
@@ -907,7 +1075,6 @@ impl Engine {
                                 st.exact_pcm = false;
                                 st.comparison_gain_db = None;
                                 st.dsd_dop = false;
-                                shared.dsd_dop_flag.store(false, Ordering::Relaxed);
                                 st.stream_ready = None;
                                 st.stream_wait = None;
                                 st.first_output_at = None;
@@ -917,19 +1084,24 @@ impl Engine {
                                 output.unpark();
                             }
                             Command::Volume(v) => {
+                                if !v.is_finite() { continue; }
                                 let clamped = v.clamp(0.0, 1.0);
                                 shared.volume_bits.store(clamped.to_bits(), Ordering::Relaxed);
                                 shared.state.lock().unwrap().volume = clamped;
                             }
                             Command::SetDsp(cfg) => {
                                 let mut guard = shared.dsp.lock().unwrap();
-                                guard.0 = cfg;
-                                shared.dsp_dirty.store(true, Ordering::Release);
+                                if guard.0 != cfg {
+                                    guard.0 = cfg;
+                                    shared.dsp_dirty.store(true, Ordering::Release);
+                                }
                             }
                             Command::SetTrackReplayGain(rg) => {
                                 let mut guard = shared.dsp.lock().unwrap();
+                                if guard.0.effective_rg_gain_db(guard.1) != guard.0.effective_rg_gain_db(rg) {
+                                    shared.dsp_dirty.store(true, Ordering::Release);
+                                }
                                 guard.1 = rg;
-                                shared.dsp_dirty.store(true, Ordering::Release);
                             }
                         }
                     }
@@ -939,14 +1111,20 @@ impl Engine {
                             continue;
                         };
                         let abs_target = range_start_secs + position.max(0.0);
-                        let Ok(reached) = decoder.seek_position(abs_target) else {
-                            shared.completed_seek.fetch_max(seek, Ordering::Release);
-                            continue;
+                        let reached = match decoder.seek_position(abs_target) {
+                            Ok(t) => t,
+                            Err(_) => {
+                                shared.state.lock().unwrap().playback_error =
+                                    Some("定位失败，已保留当前播放位置。".into());
+                                shared.completed_seek.fetch_max(seek, Ordering::Release);
+                                continue;
+                            }
                         };
-                        if let Some((path, _, origin)) = next_format.take() {
-                            next = Some((path, origin));
+                        if let Some(pending) = next_format.take().or_else(|| prepared.take()) {
+                            next = Some(pending.item);
                             shared.discard_boundary();
                         }
+                        shared.decode_done.store(false, Ordering::Release);
                         shared.ring.clear();
                         chunk.clear();
                         chunk_offset = 0;
@@ -954,29 +1132,52 @@ impl Engine {
                         let rel_secs = (reached - range_start_secs).max(0.0);
                         let rel_frames = (rel_secs * rate).round() as u64;
                         decoded_frames = rel_frames;
+                        produced_until = rel_frames;
                         skip_frames = 0;
                         section = None;
-                        if comparison_gain_db.take().is_some() {
-                            dsp_proc = None;
-                        }
+                        comparison_gain_db = None;
+                        dsp_proc = None;
                         let mut st = shared.state.lock().unwrap();
+                        st.frame_origin = 0;
+                        st.ended = false;
+                        st.playback_error = None;
                         st.section = None;
                         st.comparison_gain_db = None;
                         drop(st);
                         wait_for_output = Some(reset_position(&shared, rel_frames, seek, true));
                         output.unpark();
                     }
-                    if next_format.is_some() {
-                        let drained = shared.format_boundary.lock().unwrap().as_ref().is_some_and(|boundary| boundary.drained);
-                        if drained && let Some((path, decoder, origin)) = next_format.take() {
-                            begin_queued_track(&shared, path, &decoder, origin);
-                            shared.discard_boundary();
-                            stream_request = None;
-                            dec = Some(decoder);
-                            output.unpark();
+                    if prepared.is_some() || next_format.is_some() {
+                        let same_format = prepared.is_some();
+                        let ready = if let Some(candidate) = &mut prepared {
+                            let filled = candidate.feed(&shared);
+                            if filled && candidate.complete {
+                                let ch = u64::from(candidate.decoder.spec().channels.max(1));
+                                shared.ring.set_final_frame(Some(candidate.boundary + candidate.written as u64 / ch));
+                            }
+                            if shared.prefill_samples.load(Ordering::Acquire) != 0 {
+                                output.unpark();
+                            }
+                            filled && shared.frames.load(Ordering::Acquire) >= candidate.boundary
                         } else {
-                            std::thread::park_timeout(Duration::from_millis(8));
+                            shared.format_boundary.lock().unwrap().as_ref().is_some_and(|b| b.drained)
+                        };
+                        if !ready {
+                            std::thread::park_timeout(Duration::from_millis(3));
+                            continue;
                         }
+                        let pending = prepared.take().or_else(|| next_format.take()).unwrap();
+                        pending.present(&shared, same_format);
+                        shared.discard_boundary();
+                        range_start_secs = pending.item.start.unwrap_or(0.);
+                        range_end_secs = pending.item.end;
+                        decoded_frames = (pending.written / usize::from(pending.decoder.spec().channels.max(1))) as u64;
+                        produced_until = if same_format { pending.boundary + decoded_frames } else { 0 };
+                        stream_request = None;
+                        comparison_gain_db = None;
+                        dsp_proc = pending.dsp.map(LiveDsp::new);
+                        dec = Some(pending.decoder);
+                        output.unpark();
                         continue;
                     }
                     if let Some(generation) = wait_for_output {
@@ -996,6 +1197,7 @@ impl Engine {
                         let channels = d.spec().channels.max(1) as usize;
                         let written = shared.ring.push_available(&chunk[chunk_offset..], channels);
                         chunk_offset += written;
+                        produced_until += (written / channels) as u64;
                         let need = shared.prefill_samples.load(Ordering::Acquire);
                         if need != 0 && shared.ring.len() >= need {
                             output.unpark();
@@ -1058,15 +1260,24 @@ impl Engine {
                             }
                             decoded_frames += (chunk.len() / ch) as u64;
                             if !d.is_dop() {
-                                if shared.dsp_dirty.swap(false, Ordering::AcqRel)
+                                if shared.dsp_dirty.load(Ordering::Acquire)
                                     || dsp_proc.as_ref().is_none_or(|p| !p.matches_stream(sr, d.spec().channels))
                                 {
                                     let (cfg, rg) = playback_dsp(&shared, comparison_gain_db);
                                     let proc = DspProcessor::new(&cfg, rg, sr, d.spec().channels);
+                                    let active = proc.is_active();
+                                    let ready_at = if let Some(live) = dsp_proc.as_mut() {
+                                        live.replace(proc);
+                                        produced_until.saturating_add(live.frames_to_settle())
+                                    } else {
+                                        dsp_proc = Some(LiveDsp::new(proc));
+                                        produced_until
+                                    };
                                     let mut st = shared.state.lock().unwrap();
-                                    st.dsp_active = proc.is_active();
+                                    st.dsp_active = active;
                                     st.dsp_summary = cfg.summary(rg);
-                                    dsp_proc = Some(proc);
+                                    shared.dsp_ready_at.store(ready_at, Ordering::Release);
+                                    shared.dsp_dirty.store(false, Ordering::Release);
                                 }
                                 if let Some(proc) = &mut dsp_proc {
                                     proc.process_interleaved(&mut chunk);
@@ -1098,7 +1309,8 @@ impl Engine {
                             hit_end && chunk.is_empty()
                         }
                         Ok(true) => true,
-                        Err(_) => {
+                        Err(error) => {
+                            shared.state.lock().unwrap().playback_error = Some(playback_issue(&error));
                             report_stream_failure(&shared, stream_request.as_ref());
                             dec = None;
                             shared.playing.store(false, Ordering::Relaxed);
@@ -1113,31 +1325,28 @@ impl Engine {
                             continue;
                         }
                         section = None;
-                        // Gapless: keep the stream and ring alive, swap decoder.
-                        let queued = next.take().and_then(|(path, origin)| {
-                            Decoder::open(&path).ok().map(|decoder| (path, decoder, origin))
-                        });
-                        if let Some((path, decoder, origin)) = queued {
-                            if comparison_gain_db.take().is_some() {
-                                dsp_proc = None;
-                            }
-                            range_start_secs = 0.0;
-                            range_end_secs = None;
-                            decoded_frames = 0;
-                            if same_output_format(d.spec(), decoder.spec()) {
-                                stream_request = None;
-                                begin_queued_track(&shared, path, &decoder, origin);
-                                dec = Some(decoder);
+                        // A decoded boundary can lead the output by hundreds
+                        // of milliseconds. Keep the active track seekable.
+                        if let Some(mut candidate) = next.take().and_then(|item| Successor::open(item, produced_until)) {
+                            if d.is_dop() == candidate.decoder.is_dop()
+                                && same_output_format(d.spec(), candidate.decoder.spec()) {
+                                if candidate.prepare(&shared) {
+                                    prepared = Some(candidate);
+                                } else {
+                                    shared.ring.set_final_frame(Some(produced_until));
+                                    shared.decode_done.store(true, Ordering::Release);
+                                }
                             } else {
-                                next_format = Some((path, decoder, origin));
+                                shared.ring.set_final_frame(Some(produced_until));
+                                next_format = Some(candidate);
                                 *shared.format_boundary.lock().unwrap() = Some(FormatBoundary {
                                     generation: shared.generation.load(Ordering::Acquire),
                                     drained: false,
                                 });
                             }
                         } else {
+                            shared.ring.set_final_frame(Some(produced_until));
                             shared.decode_done.store(true, Ordering::Release);
-                            dec = None;
                         }
                         output.unpark();
                     }
@@ -1229,6 +1438,11 @@ impl Engine {
         self.snapshot_reusing(PathBuf::new(), String::new(), String::new())
     }
 
+    /// Most recently submitted source, including a load still opening in the decoder.
+    pub fn current_source(&self) -> u64 {
+        self.shared.source.load(Ordering::Acquire)
+    }
+
     /// Refresh a previously allocated snapshot without cloning path, codec, or dsp_summary each frame.
     pub fn update_snapshot(&self, snapshot: &mut Snapshot) {
         *snapshot = self.snapshot_reusing(
@@ -1257,7 +1471,14 @@ impl Engine {
         if dsp_summary != st.dsp_summary {
             dsp_summary.clone_from(&st.dsp_summary);
         }
+        let dsp_pending = !st.dsd_dop && !st.ended && !st.track.as_os_str().is_empty()
+            && st.playback_error.is_none()
+            && (self.shared.dsp_dirty.load(Ordering::Acquire)
+                || frames < self.shared.dsp_ready_at.load(Ordering::Acquire));
         let bit_perfect = st.output_open
+            && !dsp_pending
+            && st.playback_error.is_none()
+            && st.output_error.is_none()
             && !st.output_reconnecting
             && st.exact_pcm
             && !st.dsp_active
@@ -1266,6 +1487,7 @@ impl Engine {
             && st.output_rate == st.spec.sample_rate
             && (st.volume - 1.0).abs() < 1e-6
             && st.output_bits >= st.spec.bit_depth;
+        let frames = frames.saturating_sub(st.frame_origin);
         let (frames, section_pass) = st.section.map_or((frames, None), |span| span.position(frames));
         Snapshot {
             section_pass,
@@ -1284,6 +1506,12 @@ impl Engine {
             output_open: st.output_open,
             output_reconnecting: st.output_reconnecting,
             output_error: st.output_error.clone(),
+            playback_error: st.playback_error.clone(),
+            device_buffered: match self.shared.device_padding.load(Ordering::Relaxed) {
+                u32::MAX => None,
+                n if st.output_open => Some(f64::from(n) / f64::from(st.output_rate.max(1))),
+                _ => None,
+            },
             route: st.route.clone(),
             resampled: st.resampled,
             bit_perfect,
@@ -1292,23 +1520,32 @@ impl Engine {
             underruns: self.shared.underruns.load(Ordering::Relaxed),
             volume: st.volume,
             track,
+            source: st.source,
             gapless_origin: st.gapless_origin,
+            gapless_start: st.gapless_start,
             ended: st.ended,
             stream_ready: st.stream_ready,
             stream_waiting: st.stream_wait.as_ref().is_some_and(|waiting| waiting.load(Ordering::Acquire)),
             completed_seek,
             first_output_at: st.first_output_at,
             dsp_active: st.dsp_active,
+            dsp_pending,
             dsp_summary,
             comparison_gain_db: st.comparison_gain_db,
-            dsd_dop: st.dsd_dop,
+            dsd_dop: st.dsd_dop && st.output_open && !st.output_reconnecting,
         }
     }
 
     pub fn tap_mono(&self, out: &mut Vec<f32>) {
+        self.tap_mono_tail(out, usize::MAX);
+    }
+
+    /// Copy up to `limit` of the newest samples. Preserve the previous snapshot
+    /// if the decoder is busy, as for the full-length metering tap.
+    pub fn tap_mono_tail(&self, out: &mut Vec<f32>, limit: usize) {
         if let Ok(t) = self.shared.tap.try_lock() {
             out.clear();
-            out.extend_from_slice(&t);
+            out.extend_from_slice(&t[t.len().saturating_sub(limit)..]);
         }
     }
 
@@ -1377,6 +1614,8 @@ impl Drop for Engine {
 mod tests {
     use super::*;
 
+    mod dop;
+
     fn fixture_named(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join("forma_engine");
         std::fs::create_dir_all(&dir).unwrap();
@@ -1397,6 +1636,24 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("condition never held: {what}");
+    }
+
+    #[test]
+    fn mono_tail_limits_copies_and_does_not_wait_on_the_decoder() {
+        let engine = Engine::spawn(|| Box::new(crate::NullSink::new()));
+        *engine.shared.tap.lock().unwrap() = (0..8192).map(|i| i as f32).collect();
+        let mut out = Vec::new();
+        engine.tap_mono_tail(&mut out, 960);
+        assert_eq!(out.len(), 960);
+        assert_eq!((out[0], out[959]), (7232., 8191.));
+        let guard = engine.shared.tap.lock().unwrap();
+        engine.tap_mono_tail(&mut out, 8);
+        assert_eq!(out.len(), 960);
+        drop(guard);
+        engine.tap_mono_tail(&mut out, 0);
+        assert!(out.is_empty());
+        engine.tap_mono(&mut out);
+        assert_eq!(out.len(), 8192);
     }
 
     #[test]
@@ -1428,9 +1685,11 @@ mod tests {
         e.command(Command::Volume(0.37));
         e.command(Command::SetDsp(DspConfig::preset_warm()));
         e.command(Command::LoadPaused { path: last.clone(), position: 0.0 });
+        assert_ne!(e.snapshot().source, e.current_source());
         release.send(()).unwrap();
         wait_until("final source", || e.snapshot().track == last);
         let snap = e.snapshot();
+        assert_eq!(snap.source, e.current_source());
         assert_eq!(e.shared.generation.load(Ordering::Acquire), 1);
         assert!(!snap.playing && snap.dsp_active);
         assert_eq!(snap.volume, 0.37);
@@ -1558,9 +1817,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "uses the cached online audio files"]
+    #[ignore = "requires local FLAC or MP3 files longer than 30 seconds in FORMA_AUDIO_SAMPLES"]
     fn seek_cached_online_audio() {
-        let dir = std::path::Path::new(r"D:\Forma_UI\target\hifi-testlib\.forma-online\audio");
+        let dir = std::env::var_os("FORMA_AUDIO_SAMPLES").expect("set FORMA_AUDIO_SAMPLES");
         let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
             .into_iter()
             .flatten()
@@ -1647,14 +1906,14 @@ mod tests {
         engine.command(Command::Play(track.clone()));
         wait_until("initial playback", || engine.snapshot().position >= 0.15);
         let previous = engine.snapshot().position;
-        engine.configure_output(OutputPreferences { mode: OutputMode::Exclusive, device_id: Some("DAC".into()) });
+        engine.configure_output(OutputPreferences { mode: OutputMode::Exclusive, device_id: Some("DAC".into()), ..Default::default() });
         wait_until("reopened DAC", || engine.snapshot().route.endpoint.as_deref() == Some("DAC"));
         let snap = engine.snapshot();
         assert!(snap.output_open && snap.playing && snap.bit_perfect);
         assert_eq!(snap.track, track);
         assert!(snap.position >= previous);
 
-        engine.configure_output(OutputPreferences { mode: OutputMode::Shared, device_id: Some("disconnected".into()) });
+        engine.configure_output(OutputPreferences { mode: OutputMode::Shared, device_id: Some("disconnected".into()), ..Default::default() });
         wait_until("output failure", || engine.snapshot().output_error.is_some());
         let stopped = engine.snapshot();
         assert!(!stopped.playing && !stopped.output_open && !stopped.bit_perfect);

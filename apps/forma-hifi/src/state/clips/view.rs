@@ -1,5 +1,6 @@
+use forma_ui::ControlFeedback as _;
 use super::*;
-use forma_ui::{Button, ButtonVariant, ButtonVariant::*, Icon, IconKind};
+use forma_ui::{Button, ButtonVariant, ButtonVariant::*, Icon, IconKind, ReliefKind, ReliefMotion};
 use gpui::{
     AnyElement, ClickEvent, Div, ElementId, FontWeight, ListSizingBehavior, px, rgb, rgba,
     uniform_list,
@@ -34,15 +35,22 @@ impl AppState {
         action: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let step_label = match id {
+            "clip:a-" => Some(crate::i18n::text("起点提前 0.1 秒", "Move start 0.1 seconds earlier")),
+            "clip:a+" => Some(crate::i18n::text("起点延后 0.1 秒", "Move start 0.1 seconds later")),
+            "clip:b-" => Some(crate::i18n::text("终点提前 0.1 秒", "Move end 0.1 seconds earlier")),
+            "clip:b+" => Some(crate::i18n::text("终点延后 0.1 秒", "Move end 0.1 seconds later")),
+            _ => None,
+        };
         Button::new(id.into(), name)
             .variant(variant)
-            .pill()
             .on_click(cx.listener(move |s, _, _, cx| {
                 cx.stop_propagation();
                 action(s, cx);
                 cx.notify();
             }))
-            .into_element(self.palette(), self.metrics())
+            .into_animated_element(self.palette(), self.metrics(), self.reduced)
+            .when_some(step_label, |b, label| b.aria_label(label))
             .flex_none()
             .text_size(px(12.))
             .h(px(29.))
@@ -75,12 +83,12 @@ impl AppState {
             .is_some_and(|d| d.editing.is_some());
         let changed = !shelf && !active;
         let title = if editing {
-            "编辑片段"
+            crate::i18n::text("编辑片段", "Edit clip")
         } else {
-            "从当前歌曲选取"
+            crate::i18n::text("从当前歌曲选取", "Clip current track")
         };
         let status = if self.clips.db.read_failed {
-            "收藏文件读取失败，已禁止写入".to_owned()
+            crate::i18n::text("收藏文件读取失败，已禁止写入", "Couldn’t read the collection. Saving is disabled.").to_owned()
         } else if let Some(msg) = &self.clips.status {
             msg.clone()
         } else if changed {
@@ -89,10 +97,10 @@ impl AppState {
                 .draft
                 .as_ref()
                 .map_or("", |d| d.source.title.as_str());
-            format!("{title} · 试听后可选歌词")
+            crate::ui_format!("{title} · 试听后可选歌词", "{title} · Play to select lyrics")
         } else if shelf {
             if count > 0 && w > 620. {
-                "按 Ctrl+K 搜索名称、歌曲或备注".into()
+                crate::i18n::text("按 Ctrl+K 搜索名称、歌曲或备注", "Ctrl+K to search by name, song or note").into()
             } else {
                 String::new()
             }
@@ -102,7 +110,7 @@ impl AppState {
             .as_ref()
             .is_some_and(|d| d.first_line.is_some())
         {
-            "再选一句作为终点".into()
+            crate::i18n::text("再选一句作为终点", "Choose the last line").into()
         } else if w > 550.
             && self
                 .clips
@@ -110,18 +118,18 @@ impl AppState {
                 .as_ref()
                 .is_some_and(|d| !d.markers.is_empty())
         {
-            "点波形下方的色条，找回已收藏片段".into()
+            crate::i18n::text("点波形下方的色条，找回已收藏片段", "Select a colored bar below the waveform to reopen a clip.").into()
         } else if w > 550.
             && self
                 .lyric
                 .as_ref()
                 .is_some_and(|l| !l.lyrics.lines.is_empty())
         {
-            "拖动波形选段，或依次点选首尾两句歌词".into()
+            crate::i18n::text("拖动波形选段，或依次点选首尾两句歌词", "Drag across the waveform or select the first and last lyric lines.").into()
         } else if w > 550. {
-            "拖动波形选取片段，点按两侧按钮微调".into()
+            crate::i18n::text("拖动波形选取片段，点按两侧按钮微调", "Drag to select. Use the side buttons to fine-tune.").into()
         } else {
-            "拖动波形选段".into()
+            crate::i18n::text("拖动波形选段", "Drag to select").into()
         };
         let toolbar = row(31.)
             .child(self.clip_button(
@@ -141,7 +149,7 @@ impl AppState {
             ))
             .child(self.clip_button(
                 "clips:shelf",
-                format!("已收藏 {count}"),
+                crate::ui_format!("已收藏 {count}", "Saved · {count}"),
                 if shelf { Tinted } else { Ghost },
                 |s, _| {
                     s.clips.library = true;
@@ -161,7 +169,7 @@ impl AppState {
             .when(!shelf && (editing || changed), |d| {
                 d.child(self.clip_button(
                     "clips:new",
-                    "新建",
+                    crate::i18n::text("新建", "New"),
                     Ghost,
                     |s, cx| s.new_clip_draft(None, cx),
                     cx,
@@ -170,7 +178,7 @@ impl AppState {
             .when(self.listening.b.is_some(), |d| {
                 d.child(self.clip_button(
                     "clips:stop-loop",
-                    "退出循环",
+                    crate::i18n::text("退出循环", "End loop"),
                     Tinted,
                     |s, cx| s.exit_section(cx),
                     cx,
@@ -264,35 +272,37 @@ impl AppState {
                     .text_size(px(12.))
                     .text_color(rgb(p.text_muted))
                     .child(if w > 620. {
-                        format!("选取 {:.2} 秒   ·   每步 0.1 秒", d.b - d.a)
+                        crate::ui_format!("选取 {:.2} 秒   ·   每步 0.1 秒", "{:.2} s selected   ·   0.1 s steps", d.b - d.a)
                     } else {
-                        format!("{:.1} 秒", d.b - d.a)
+                        crate::ui_format!("{:.1} 秒", "{:.1} s", d.b - d.a)
                     }),
             )
             .child(self.clip_edge_controls(true, d.b, cx));
         let name_w = (w * 0.43).floor();
+        let material = self.surfaces.get(crate::surface_preferences::SurfaceTarget::Search);
         for (field, width) in [(&d.name, name_w), (&d.note, w - name_w - 6.)] {
             field.update(cx, |f, cx| {
                 f.set_width(width, cx);
                 f.set_palette(p, cx);
+                f.set_surface(material, self.reduced, cx);
             });
         }
         let fields = row(34.).child(d.name.clone()).child(d.note.clone());
         let scene_title = if let Some(scene) = &d.scene {
             format!("✓ {}", scene.scene().0.name_zh())
         } else if w < 545. {
-            "附演出".into()
+            crate::i18n::text("附演出", "Scene").into()
         } else {
-            "附上当前演出".into()
+            crate::i18n::text("附上当前演出", "Include current scene").into()
         };
         let actions = row(31.)
             .when(!both && lyrics.is_some(), |bar| {
                 bar.child(self.clip_button(
                     "clip:show-text",
                     if show_text {
-                        "波形选段"
+                        crate::i18n::text("波形选段", "Waveform")
                     } else {
-                        "歌词选段"
+                        crate::i18n::text("歌词选段", "Lyrics")
                     },
                     Tinted,
                     |s, _| {
@@ -320,7 +330,7 @@ impl AppState {
             .child(div().flex_1())
             .child(self.clip_button(
                 "clip:listen",
-                "试听",
+                crate::i18n::text("试听", "Listen"),
                 Secondary,
                 |s, cx| {
                     if let Some(d) = &s.clips.draft {
@@ -332,7 +342,7 @@ impl AppState {
             .when(self.listening.b.is_none(), |bar| {
                 bar.child(self.clip_button(
                     "clip:loop",
-                    if w > 510. { "循环试听" } else { "循环" },
+                    if w > 510. { crate::i18n::text("循环试听", "Loop clip") } else { crate::i18n::text("循环", "Loop") },
                     Secondary,
                     |s, cx| {
                         if let Some(d) = &s.clips.draft {
@@ -345,9 +355,9 @@ impl AppState {
             .child(self.clip_button(
                 "clip:save",
                 if d.editing.is_some() {
-                    "保存更改"
+                    crate::i18n::text("保存更改", "Save changes")
                 } else {
-                    "收藏这段"
+                    crate::i18n::text("收藏这段", "Save clip")
                 },
                 Primary,
                 |s, cx| s.save_clip(cx),
@@ -391,7 +401,7 @@ impl AppState {
                                 .find(|(_, a, b)| *a < line.end + offset && *b > time)
                                 .map(|m| m.0);
                             let label = if line.text.trim().is_empty() {
-                                "间奏".to_string()
+                                crate::i18n::text("间奏", "Interlude").to_string()
                             } else {
                                 line.text.clone()
                             };
@@ -410,10 +420,10 @@ impl AppState {
                                     .px(px(10.))
                                     .gap(px(12.))
                                     .rounded(px(8.))
-                                    .when(selected, |r| {
-                                        r.bg(rgba((p.accent << 8) | if anchor { 41 } else { 23 }))
-                                    })
-                                    .hover(move |r| r.bg(rgba(p.elevation().well_hover)))
+                                    .aria_selected(selected)
+                                    .when(anchor, |r| r.bg(rgba((p.accent << 8) | 18)))
+                                    .focus_visible(move |r| r.bg(rgb(p.focus_ring).opacity(0.15)))
+                                    .feedback_radius(p.accent, selected, s.reduced, 8.)
                                     .child(
                                         div()
                                             .font_family("Consolas")
@@ -435,19 +445,25 @@ impl AppState {
                                             .child(label),
                                     )
                                     .when_some(marker.filter(|_| !anchor), |r, index| {
+                                        let motion = ReliefMotion::default();
+                                        let saved = motion.lettering(crate::i18n::text("已收藏", "Saved"), p.accent, p);
                                         r.child(
                                             div()
                                                 .id(ElementId::named_usize("clip:marked-line", i))
+                                                .relative()
                                                 .cursor_pointer()
                                                 .role(gpui::Role::Button)
-                                                .aria_label("查看已收藏片段")
+                                                .aria_label(crate::i18n::text("查看已收藏片段", "View saved clips"))
                                                 .text_size(px(11.))
                                                 .text_color(rgb(p.accent))
                                                 .px(px(9.))
                                                 .py(px(3.))
-                                                .rounded_full()
-                                                .bg(rgba((p.accent << 8) | 22))
-                                                .child("已收藏")
+                                                .tab_index(0)
+                                                .rounded(px(7.))
+                                                .block_mouse_except_scroll()
+                                                .focus_visible(move |r| r.bg(rgb(p.focus_ring).opacity(0.16)))
+                                                .relief_feedback(p, false, s.reduced, ReliefKind::Inscription, motion.clone())
+                                                .child(motion.wrap(saved))
                                                 .on_click(cx.listener(
                                                     move |s, _: &ClickEvent, _, cx| {
                                                         cx.stop_propagation();
@@ -462,7 +478,7 @@ impl AppState {
                                             div()
                                                 .text_size(px(11.))
                                                 .text_color(rgb(p.accent))
-                                                .child("再选末句"),
+                                                .child(crate::i18n::text("再选末句", "Pick last line")),
                                         )
                                     })
                                     .on_click(cx.listener(move |s, _: &ClickEvent, _, cx| {
@@ -502,18 +518,18 @@ impl AppState {
                 div()
                     .text_size(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("留下喜欢的那几秒"),
+                    .child(crate::i18n::text("留下喜欢的那几秒", "Save your favorite moments")),
             )
             .child(
                 div()
                     .text_size(px(12.5))
                     .text_color(rgb(p.text_muted))
-                    .child("播放本地歌曲后，拖动波形或点两句歌词即可收藏"),
+                    .child(crate::i18n::text("播放本地歌曲后，拖动波形或点两句歌词即可收藏", "Play a local track, then drag on the waveform or select two lyric lines.")),
             )
             .when(self.current_track().is_some(), |d| {
                 d.child(self.clip_button(
                     "clips:empty",
-                    "选取片段",
+                    crate::i18n::text("选取片段", "Select clip"),
                     Primary,
                     |s, cx| s.new_clip_draft(None, cx),
                     cx,
@@ -667,10 +683,10 @@ impl AppState {
         let compact = w < 650.;
         let pending = self.clips.pending;
         let message = match pending {
-            Some(Action::Delete) => format!("移除「{}」？原曲不受影响", item.name),
+            Some(Action::Delete) => crate::ui_format!("移除「{}」？原曲不受影响", "Remove “{}”? The original track will stay intact.", item.name),
             Some(Action::Relink) => self.current_track().map_or_else(
-                || "请先播放要关联的本地曲目".to_owned(),
-                |t| format!("改为「{}」？确认后请校对时间再保存", t.title),
+                || crate::i18n::text("请先播放要关联的本地曲目", "Play the local track you want to link.").to_owned(),
+                |t| crate::ui_format!("改为「{}」？确认后请校对时间再保存", "Relink to “{}”? Check the timing before saving.", t.title),
             ),
             None => {
                 if item.note.is_empty() {
@@ -685,7 +701,7 @@ impl AppState {
                 .child(label(message, p.text))
                 .child(self.clip_button(
                     "clip:cancel",
-                    "取消",
+                    crate::i18n::text("取消", "Cancel"),
                     Ghost,
                     |s, _| s.clips.pending = None,
                     cx,
@@ -693,9 +709,9 @@ impl AppState {
                 .child(self.clip_button(
                     "clip:confirm",
                     if action == Action::Delete {
-                        "确认移除"
+                        crate::i18n::text("确认移除", "Remove clip")
                     } else {
-                        "校对时间"
+                        crate::i18n::text("校对时间", "Check timing")
                     },
                     Primary,
                     move |s, cx| s.clip_action(action, cx),
@@ -705,21 +721,21 @@ impl AppState {
             row(32.)
                 .child(self.clip_button(
                     "clip:delete",
-                    "移除",
+                    crate::i18n::text("移除", "Remove"),
                     Ghost,
                     |s, cx| s.clip_action(Action::Delete, cx),
                     cx,
                 ))
                 .child(self.clip_button(
                     "clip:relink",
-                    if compact { "关联" } else { "重新关联" },
+                    if compact { crate::i18n::text("关联", "Link") } else { crate::i18n::text("重新关联", "Relink") },
                     Ghost,
                     |s, cx| s.clip_action(Action::Relink, cx),
                     cx,
                 ))
                 .child(self.clip_button(
                     "clip:edit",
-                    "编辑",
+                    crate::i18n::text("编辑", "Edit"),
                     Ghost,
                     move |s, cx| {
                         let Some(clip) = s.clips.db.items.get(i) else {
@@ -728,7 +744,7 @@ impl AppState {
                         if s.clip_for_track(clip).is_some() {
                             s.draft_for_source(clip.source.clone(), Some(i), cx);
                         } else {
-                            s.clips.status = Some("音源已变化，请重新关联".into());
+                            s.clips.status = Some(crate::i18n::text("音源已变化，请重新关联", "Source changed. Relink this clip.").into());
                         }
                     },
                     cx,
@@ -737,7 +753,7 @@ impl AppState {
                 .when(self.listening.b.is_none(), |r| {
                     r.child(self.clip_button(
                         "clip:loop-saved",
-                        if compact { "循环" } else { "A–B 循环" },
+                        if compact { crate::i18n::text("循环", "Loop") } else { crate::i18n::text("A–B 循环", "A–B loop") },
                         Secondary,
                         move |s, cx| {
                             s.listen_saved(i, Listen::Loop, cx);
@@ -747,7 +763,7 @@ impl AppState {
                 })
                 .child(self.clip_button(
                     "clip:lead",
-                    "提前 2 秒",
+                    crate::i18n::text("提前 2 秒", "2 s earlier"),
                     Secondary,
                     move |s, cx| {
                         s.listen_saved(i, Listen::Lead, cx);
@@ -756,7 +772,7 @@ impl AppState {
                 ))
                 .child(self.clip_button(
                     "clip:play",
-                    "播放",
+                    crate::i18n::text("播放", "Play"),
                     Primary,
                     move |s, cx| s.play_clip(i, cx),
                     cx,
@@ -789,8 +805,9 @@ impl AppState {
                                 .px(px(10.))
                                 .gap(px(12.))
                                 .rounded(px(13.))
-                                .when(here, |r| r.bg(rgba((p.accent << 8) | 24)))
-                                .hover(move |r| r.bg(rgba(p.elevation().well_hover)))
+                                .aria_selected(here)
+                                .focus_visible(move |r| r.bg(rgb(p.focus_ring).opacity(0.15)))
+                                .feedback_radius(p.accent, here, s.reduced, 13.)
                                 .child(
                                     div()
                                         .flex_none()
@@ -799,16 +816,11 @@ impl AppState {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .bg(if here {
-                                            rgb(p.accent)
-                                        } else {
-                                            rgba(p.elevation().well_bg)
-                                        })
                                         .child(
                                             Icon::builtin(
                                                 IconKind::WaveScan,
                                                 16.,
-                                                if here { p.on_accent } else { p.text_muted },
+                                                if here { p.accent } else { p.text_muted },
                                             )
                                             .into_element(),
                                         ),
@@ -840,7 +852,7 @@ impl AppState {
                                         .flex_none()
                                         .text_size(px(12.))
                                         .text_color(rgb(p.text_muted))
-                                        .child(format!("{:.1} 秒", item.b - item.a)),
+                                        .child(crate::ui_format!("{:.1} 秒", "{:.1} s", item.b - item.a)),
                                 )
                                 .on_click(cx.listener(move |s, _: &ClickEvent, _, cx| {
                                     cx.stop_propagation();

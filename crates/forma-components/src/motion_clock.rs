@@ -1,6 +1,10 @@
 use std::time::Instant;
 
+use forma_layout::MorphLayout;
 use gpui::Window;
+
+mod face;
+pub(crate) use face::morph_face;
 
 /// Frame clock for caller-owned spring state such as `MorphLayout`.
 ///
@@ -21,6 +25,24 @@ impl MotionClock {
     pub fn new() -> Self {
         Self {
             last: Instant::now(),
+        }
+    }
+
+    /// A long idle period before the user clicks is not part of a morph.
+    /// With motion suppressed, callers may inspect the final geometry even
+    /// before GPUI renders the next frame.
+    pub(crate) fn retargeted(&mut self, morph: &mut MorphLayout, reduced: bool) {
+        self.last = Instant::now();
+        if reduced {
+            morph.finish();
+        }
+    }
+
+    pub(crate) fn tick_morph(&mut self, morph: &mut MorphLayout, window: &mut Window, reduced: bool) {
+        if reduced {
+            morph.finish();
+        } else {
+            self.tick(morph, window, MorphLayout::step);
         }
     }
 
@@ -51,7 +73,7 @@ impl MotionClock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forma_layout::{MorphLayout, MorphRect};
+    use forma_layout::MorphRect;
 
     #[test]
     fn advances_morph_springs() {

@@ -4,6 +4,8 @@
 //! - Local custom playlists, favorites, and `.m3u8` import/export dialogs
 //! - Windows-native Explorer reveal & Recycle Bin helpers
 
+use forma_ui::ControlFeedback as _;
+use crate::i18n::text as t;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +16,8 @@ use forma_library::{
 };
 use forma_ui::{
     Button, ButtonVariant, ControlPalette, Dialog, GlassSheet, GlassTier, Icon, IconKind,
-    IconSource, RadiusScale, SurfaceMaterial, TabLeading, Tabs, TabsVariant, TextInput,
+    IconSource, RadiusScale, ReliefKind, ReliefMotion, SurfaceMaterial, TabLeading, Tabs,
+    TabsVariant, TextInput,
 };
 use gpui::{
     div, prelude::*, px, rgb, rgba, AnyElement, ClickEvent, Context, ElementId, Entity,
@@ -23,11 +26,20 @@ use gpui::{
 
 use crate::state::AppState;
 
+mod review;
+
+const PLAYLIST_PICKER_WIDTH: f32 = 420.;
+
+fn playlist_name_width(metrics: forma_ui::ControlMetrics) -> f32 {
+    // The dialog panel has a one-pixel border on both sides.
+    PLAYLIST_PICKER_WIDTH - 2. * (metrics.card_padding + 1.)
+}
+
 fn color_alpha(hex: u32, alpha: u32) -> gpui::Rgba {
     rgba((hex << 8) | (alpha & 0xff))
 }
 
-fn format_bytes(bytes: u64) -> String {
+pub(crate) fn format_bytes(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
     const GB: f64 = MB * 1024.0;
@@ -59,13 +71,13 @@ pub(crate) fn reveal_in_explorer(path: &Path) -> Result<(), String> {
         std::process::Command::new("explorer.exe")
             .arg(arg)
             .spawn()
-            .map_err(|e| format!("无法打开资源管理器: {e}"))?;
+            .map_err(|e| crate::ui_format!("无法打开资源管理器: {e}", "Couldn’t open File Explorer. {e}"))?;
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = path;
-        Err("当前平台暂不支持定位文件".into())
+        Err(t("当前平台暂不支持定位文件", "Show in folder is unavailable on this platform").into())
     }
 }
 
@@ -100,13 +112,13 @@ pub(crate) fn move_to_recycle_bin(path: &Path) -> Result<(), String> {
         };
         let code = unsafe { SHFileOperationW(&mut op) };
         if code != 0 || op.fAnyOperationsAborted.as_bool() {
-            return Err(format!("移入回收站失败（错误码 {code}）"));
+            return Err(crate::ui_format!("移入回收站失败（错误码 {code}）", "Couldn’t move to Recycle Bin (error {code})"));
         }
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {
-        std::fs::remove_file(path).map_err(|e| format!("删除文件失败: {e}"))
+        std::fs::remove_file(path).map_err(|e| crate::ui_format!("删除文件失败: {e}", "Couldn’t delete the file. {e}"))
     }
 }
 
@@ -198,6 +210,7 @@ pub(crate) enum LibraryToolsTab {
     Folders,
     Loudness,
     Duplicates,
+    Metadata,
 }
 
 pub(crate) enum PlaylistPromptKind {
@@ -231,6 +244,7 @@ pub(crate) struct LibraryManagerUi {
     pub(crate) tools_open: bool,
     pub(crate) tools_tab: LibraryToolsTab,
     pub(crate) duplicates: Vec<DuplicateGroup>,
+    review: review::Review,
     pub(crate) loudness_job: Option<LoudnessScanJob>,
     pub(crate) playlist_prompt: Option<PlaylistPromptState>,
     pub(crate) playlist_picker: Option<PlaylistPickerState>,
@@ -245,6 +259,11 @@ impl Default for LibraryToolsTab {
 }
 
 impl LibraryManagerUi {
+    fn close_tools(&mut self) {
+        self.tools_open = false;
+        self.review = Default::default();
+    }
+
     pub(crate) fn has_open_modal(&self) -> bool {
         self.tag_editor.is_some()
             || self.tools_open
@@ -254,7 +273,7 @@ impl LibraryManagerUi {
     }
 }
 
-fn new_field(
+pub(crate) fn new_field(
     id: &'static str,
     placeholder: &str,
     initial: &str,
@@ -286,10 +305,11 @@ fn decode_preview_image(bytes: &[u8]) -> Option<Arc<RenderImage>> {
 
 impl AppState {
     pub(crate) fn has_library_modal_open(&self) -> bool {
-        self.library_mgr.has_open_modal() || self.versions_open() || self.album_info_open() || self.maintenance_open()
+        self.playlist_manager.is_some() || self.library_mgr.has_open_modal() || self.versions_open() || self.album_info_open() || self.maintenance_open()
     }
 
     pub(crate) fn close_library_modals(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.playlist_manager.is_some() { self.playlist_back(cx); return true; }
         if self.versions_open() { self.close_versions(cx); return true; }
         if self.album_info_open() { self.close_album_info(cx); return true; }
         if self.maintenance_open() { self.close_maintenance(cx); return true; }
@@ -303,7 +323,7 @@ impl AppState {
         } else if self.library_mgr.tag_editor.take().is_some() {
             closed = true;
         } else if self.library_mgr.tools_open {
-            self.library_mgr.tools_open = false;
+            self.library_mgr.close_tools();
             closed = true;
         }
         if closed {
@@ -375,11 +395,11 @@ impl AppState {
         if let Some((analyzed, written, failed, cancelled)) = finished {
             self.library_mgr.loudness_job = None;
             let msg = if cancelled {
-                format!("已取消响度扫描（已完成 {written}/{analyzed} 首）")
+                crate::ui_format!("已取消响度扫描（已完成 {written}/{analyzed} 首）", "Loudness scan canceled · {written}/{analyzed} saved")
             } else if failed > 0 {
-                format!("响度与 DR 扫描完成：{written} 首已写回，{failed} 首跳过")
+                crate::ui_format!("响度与 DR 扫描完成：{written} 首已写回，{failed} 首跳过", "Loudness and DR scan complete · {written} saved, {failed} skipped")
             } else {
-                format!("响度与 DR 扫描完成：已写入 {written} 首标签")
+                crate::ui_format!("响度与 DR 扫描完成：已写入 {written} 首标签", "Loudness and DR scan complete · {written} saved")
             };
             let accent = if cancelled {
                 self.palette().text_muted
@@ -415,7 +435,7 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         if self.library_mgr.loudness_job.is_some() {
-            self.show_toast("响度扫描正在进行中", 0xe59f24, cx);
+            self.show_toast(t("响度扫描正在进行中", "A loudness scan is already running"), 0xe59f24, cx);
             return;
         }
         let targets: Vec<Track> = indices
@@ -424,7 +444,7 @@ impl AppState {
             .filter(|t| !forma_library::is_ncm(&t.path))
             .collect();
         if targets.is_empty() {
-            self.show_toast("没有需要分析的曲目", self.palette().text_muted, cx);
+            self.show_toast(t("没有需要分析的曲目", "No tracks need analysis"), self.palette().text_muted, cx);
             return;
         }
         let total = targets.len();
@@ -536,7 +556,7 @@ impl AppState {
                 cancelled: cancel_worker.load(Ordering::Relaxed),
             });
         });
-        self.show_toast(format!("开始分析 {total} 首曲目的响度与动态范围"), 0x2fb36d, cx);
+        self.show_toast(crate::ui_format!("开始分析 {total} 首曲目的响度与动态范围", "Analyzing loudness and dynamic range · {total} in queue"), 0x2fb36d, cx);
     }
 
     pub(crate) fn cancel_loudness_scan(&mut self, cx: &mut Context<Self>) {
@@ -557,12 +577,12 @@ impl AppState {
         let palette = self.palette();
         let half_w = 236.0;
         let full_w = 486.0;
-        let title_input = new_field("tag:title", "曲目标题", &track.title, full_w, palette, cx);
-        let artist_input = new_field("tag:artist", "艺术家", &track.artist, half_w, palette, cx);
-        let album_input = new_field("tag:album", "专辑名称", &track.album, half_w, palette, cx);
+        let title_input = new_field("tag:title", t("曲目标题", "Track title"), &track.title, full_w, palette, cx);
+        let artist_input = new_field("tag:artist", t("艺术家", "Artist"), &track.artist, half_w, palette, cx);
+        let album_input = new_field("tag:album", t("专辑名称", "Album title"), &track.album, half_w, palette, cx);
         let album_artist_input = new_field(
             "tag:album-artist",
-            "专辑艺术家（可选）",
+            t("专辑艺术家（可选）", "Album artist (optional)"),
             track.album_artist.as_deref().unwrap_or(""),
             half_w,
             palette,
@@ -570,7 +590,7 @@ impl AppState {
         );
         let genre_input = new_field(
             "tag:genre",
-            "流派（如 Jazz / Classical）",
+            t("流派（如 Jazz / Classical）", "Genre, e.g. Jazz or Classical"),
             track.genre.as_deref().unwrap_or(""),
             half_w,
             palette,
@@ -578,7 +598,7 @@ impl AppState {
         );
         let track_no_input = new_field(
             "tag:track-no",
-            "音轨号",
+            t("音轨号", "Track number"),
             &if track.track_no > 0 {
                 track.track_no.to_string()
             } else {
@@ -590,7 +610,7 @@ impl AppState {
         );
         let disc_no_input = new_field(
             "tag:disc-no",
-            "碟号",
+            t("碟号", "Disc number"),
             &if track.disc_no > 0 {
                 track.disc_no.to_string()
             } else {
@@ -605,7 +625,7 @@ impl AppState {
             .and_then(crate::hub::release_year)
             .map(|y| y.to_string())
             .unwrap_or_default();
-        let year_input = new_field("tag:year", "年份（如 2025）", &year_str, 152.0, palette, cx);
+        let year_input = new_field("tag:year", t("年份（如 2025）", "Year, e.g. 2025"), &year_str, 152.0, palette, cx);
         let cover_preview = self.cover_of(index);
         let mut tech = vec![crate::hub::track_spec_tag(&track)];
         if let Some(g) = track.rg_track_gain {
@@ -618,7 +638,7 @@ impl AppState {
         self.library_mgr.tag_editor = Some(TagEditorState {
             indices: vec![index],
             batch: false,
-            header_title: "编辑曲目标签与封面".into(),
+            header_title: t("编辑曲目标签与封面", "Edit tags and artwork").into(),
             file_summary,
             tech_summary: tech.join(" · "),
             first_path: track.path,
@@ -667,10 +687,10 @@ impl AppState {
         };
         let palette = self.palette();
         let half_w = 236.0;
-        let title_input = new_field("tag:title", "批量模式保留各自标题", "", 486.0, palette, cx);
+        let title_input = new_field("tag:title", t("批量模式保留各自标题", "Each track keeps its title"), "", 486.0, palette, cx);
         let artist_input = new_field(
             "tag:artist",
-            "留空保留各曲原艺术家",
+            t("留空保留各曲原艺术家", "Leave blank to keep each artist"),
             &common_str(|t| t.artist.as_str()),
             half_w,
             palette,
@@ -678,7 +698,7 @@ impl AppState {
         );
         let album_input = new_field(
             "tag:album",
-            "批量设置专辑名称",
+            t("批量设置专辑名称", "Set album for all tracks"),
             &common_str(|t| t.album.as_str()),
             half_w,
             palette,
@@ -690,7 +710,7 @@ impl AppState {
             .all(|t| t.album_artist.as_deref().unwrap_or("") == album_artist_init);
         let album_artist_input = new_field(
             "tag:album-artist",
-            "专辑艺术家",
+            t("专辑艺术家", "Album artist"),
             if album_artist_same { album_artist_init } else { "" },
             half_w,
             palette,
@@ -702,15 +722,15 @@ impl AppState {
             .all(|t| t.genre.as_deref().unwrap_or("") == genre_init);
         let genre_input = new_field(
             "tag:genre",
-            "流派",
+            t("流派", "Genre"),
             if genre_same { genre_init } else { "" },
             half_w,
             palette,
             cx,
         );
-        let track_no_input = new_field("tag:track-no", "保留原音轨号", "", 152.0, palette, cx);
-        let disc_no_input = new_field("tag:disc-no", "留空保留碟号", "", 152.0, palette, cx);
-        let year_input = new_field("tag:year", "年份（如 2025）", "", 152.0, palette, cx);
+        let track_no_input = new_field("tag:track-no", t("保留原音轨号", "Keep track number"), "", 152.0, palette, cx);
+        let disc_no_input = new_field("tag:disc-no", t("留空保留碟号", "Keep disc number"), "", 152.0, palette, cx);
+        let year_input = new_field("tag:year", t("年份（如 2025）", "Year, e.g. 2025"), "", 152.0, palette, cx);
         let cover_preview = self.album_cover_of(&indices);
         let dir_label = first
             .path
@@ -720,9 +740,9 @@ impl AppState {
         self.library_mgr.tag_editor = Some(TagEditorState {
             indices: indices.clone(),
             batch: true,
-            header_title: format!("批量编辑专辑标签（{} 首）", tracks.len()),
+            header_title: crate::ui_format!("批量编辑专辑标签（{} 首）", "Edit album tags · {} selected", tracks.len()),
             file_summary: dir_label,
-            tech_summary: "仅写入非空字段与新选择的封面，留空字段保持原值".into(),
+            tech_summary: t("仅写入非空字段与新选择的封面，留空字段保持原值", "Only filled fields and newly selected artwork will be saved.").into(),
             first_path: first.path.clone(),
             title_input,
             artist_input,
@@ -749,7 +769,7 @@ impl AppState {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("选择嵌入封面图片（JPG / PNG / WebP）".into()),
+            prompt: Some(t("选择嵌入封面图片（JPG / PNG / WebP）", "Choose artwork to embed (JPG, PNG or WebP)").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -764,7 +784,7 @@ impl AppState {
                             editor.cover_preview = Some(img);
                             editor.error = None;
                         } else {
-                            editor.error = Some("无法解析所选图片，请选择 JPG / PNG / WebP".into());
+                            editor.error = Some(t("无法解析所选图片，请选择 JPG / PNG / WebP", "Can’t read this image. Choose a JPG, PNG or WebP.").into());
                         }
                         cx.notify();
                     }
@@ -801,10 +821,10 @@ impl AppState {
             } else {
                 raw.parse::<u32>()
                     .map(Some)
-                    .map_err(|_| format!("{name}必须是有效数字"))
+                    .map_err(|_| crate::ui_format!("{name}必须是有效数字", "{name} must be a valid number"))
             }
         };
-        let track_no = match parse_opt_u32(&track_no_raw, "音轨号") {
+        let track_no = match parse_opt_u32(&track_no_raw, t("音轨号", "Track number")) {
             Ok(v) => v,
             Err(e) => {
                 editor.error = Some(e);
@@ -812,7 +832,7 @@ impl AppState {
                 return;
             }
         };
-        let disc_no = match parse_opt_u32(&disc_no_raw, "碟号") {
+        let disc_no = match parse_opt_u32(&disc_no_raw, t("碟号", "Disc number")) {
             Ok(v) => v,
             Err(e) => {
                 editor.error = Some(e);
@@ -820,7 +840,7 @@ impl AppState {
                 return;
             }
         };
-        let year = match parse_opt_u32(&year_raw, "年份") {
+        let year = match parse_opt_u32(&year_raw, t("年份", "Year")) {
             Ok(v) => v,
             Err(e) => {
                 editor.error = Some(e);
@@ -894,12 +914,12 @@ impl AppState {
                     state.library_mgr.tag_editor = None;
                     let msg = if errs.is_empty() {
                         if ok > 1 {
-                            format!("已批量写入 {ok} 首曲目标签")
+                            crate::ui_format!("已批量写入 {ok} 首曲目标签", "Updated tags · {ok} saved")
                         } else {
-                            "已写入音频标签与封面".into()
+                            t("已写入音频标签与封面", "Tags and artwork saved").into()
                         }
                     } else {
-                        format!("已写入 {ok} 首，{} 首写入失败", errs.len())
+                        crate::ui_format!("已写入 {ok} 首，{} 首写入失败", "{ok} saved · {} failed", errs.len())
                     };
                     state.show_toast(msg, 0x2fb36d, cx);
                 }
@@ -963,15 +983,15 @@ impl AppState {
         let has_cue = tracks.iter().any(|t| t.cue_start.is_some());
         let standalone_count = tracks.iter().filter(|t| t.cue_start.is_none()).count();
         let detail = if standalone_count == 0 {
-            "所选曲目属于 CUE 整轨分轨，为防止误删整张无损镜像，请先定位文件后手动处理。".to_string()
+            t("所选曲目属于 CUE 整轨分轨，为防止误删整张无损镜像，请先定位文件后手动处理。", "These CUE tracks share one audio file. Locate the file to manage it manually and avoid deleting the whole album.").to_string()
         } else if tracks.len() == 1 {
-            format!(
-                "将把「{} — {}」移入 Windows 回收站（可随时还原），并同步从曲库和本地歌单移除。",
+            crate::ui_format!(
+                "将把「{} — {}」移入 Windows 回收站（可随时还原），并同步从曲库和本地歌单移除。", "Move “{} — {}” to the Windows Recycle Bin and remove it from your library and local playlists? You can restore the file later.",
                 tracks[0].title, tracks[0].artist
             )
         } else {
-            format!(
-                "将把 {standalone_count} 个本地音频文件安全移入 Windows 回收站（可随时还原），并同步从曲库与本地歌单移除。"
+            crate::ui_format!(
+                "将把 {standalone_count} 个本地音频文件安全移入 Windows 回收站（可随时还原），并同步从曲库与本地歌单移除。", "Move {standalone_count} local audio files to the Windows Recycle Bin and remove them from your library and local playlists? You can restore the files later."
             )
         };
         let mut sample_paths: Vec<PathBuf> = Vec::new();
@@ -1012,7 +1032,7 @@ impl AppState {
             }
         }
         if targets.is_empty() {
-            self.show_toast("未删除 CUE 分轨镜像，请定位文件后处理", 0xe59f24, cx);
+            self.show_toast(t("未删除 CUE 分轨镜像，请定位文件后处理", "CUE image kept. Locate the file to manage it manually."), 0xe59f24, cx);
             return;
         }
         let stopped_path = self
@@ -1037,16 +1057,16 @@ impl AppState {
         }
         let ok = deleted_paths.len();
         let (msg, accent) = if ok == 0 {
-            ("移入回收站失败，文件可能正被占用".to_string(), 0xe24a4a)
+            (t("移入回收站失败，文件可能正被占用", "Couldn’t move to Recycle Bin. A file may be in use.").to_string(), 0xe24a4a)
         } else if failed > 0 || skipped_cue > 0 {
             (
-                format!("已移入回收站 {ok} 个文件（跳过 {skipped_cue} 个 CUE / 失败 {failed} 个）"),
+                crate::ui_format!("已移入回收站 {ok} 个文件（跳过 {skipped_cue} 个 CUE / 失败 {failed} 个）", "{ok} moved to Recycle Bin · {skipped_cue} CUE skipped · {failed} failed"),
                 0xe59f24,
             )
         } else if ok == 1 {
-            ("已将曲目安全移入回收站".to_string(), 0x2fb36d)
+            (t("已将曲目安全移入回收站", "Track moved to Recycle Bin").to_string(), 0x2fb36d)
         } else {
-            (format!("已将 {ok} 个音频文件移入回收站"), 0x2fb36d)
+            (crate::ui_format!("已将 {ok} 个音频文件移入回收站", "Moved {ok} audio files to Recycle Bin"), 0x2fb36d)
         };
         self.show_toast(msg, accent, cx);
     }
@@ -1056,7 +1076,7 @@ impl AppState {
             return;
         };
         if track.cue_start.is_some() {
-            self.show_toast("CUE 分轨音轨共享整轨音频，请定位文件后手动处理", 0xe59f24, cx);
+            self.show_toast(t("CUE 分轨音轨共享整轨音频，请定位文件后手动处理", "CUE tracks share one audio file. Locate the file to manage it manually."), 0xe59f24, cx);
             return;
         }
         let was_playing = self.selected == Some(track_index);
@@ -1067,7 +1087,7 @@ impl AppState {
         match move_to_recycle_bin_with_retry(&track.path, was_playing) {
             Ok(()) => {
                 self.prune_deleted_local_tracks(&[track.path.clone()], cx);
-                self.show_toast(format!("已移入回收站：{}", track.title), 0x2fb36d, cx);
+                self.show_toast(crate::ui_format!("已移入回收站：{}", "Moved to Recycle Bin · {}", track.title), 0x2fb36d, cx);
             }
             Err(e) => {
                 self.show_toast(e, 0xe24a4a, cx);
@@ -1083,7 +1103,7 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let palette = self.palette();
-        let input = new_field("pl:name", "输入歌单名称（如 深夜试音）", "", 360.0, palette, cx);
+        let input = new_field("pl:name", t("输入歌单名称（如 深夜试音）", "Playlist name, e.g. Late Night"), "", 360.0, palette, cx);
         self.library_mgr.playlist_prompt = Some(PlaylistPromptState {
             kind: PlaylistPromptKind::Create { initial_track },
             input,
@@ -1099,7 +1119,7 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let palette = self.palette();
-        let input = new_field("pl:rename", "输入新歌单名称", current_name, 360.0, palette, cx);
+        let input = new_field("pl:rename", t("输入新歌单名称", "New playlist name"), current_name, 360.0, palette, cx);
         self.library_mgr.playlist_prompt = Some(PlaylistPromptState {
             kind: PlaylistPromptKind::Rename { id },
             input,
@@ -1113,7 +1133,7 @@ impl AppState {
             return;
         };
         let palette = self.palette();
-        let quick_input = new_field("pl:quick-new", "或输入新歌单名直接创建…", "", 270.0, palette, cx);
+        let quick_input = new_field("pl:quick-new", t("或输入新歌单名直接创建…", "Or type a new playlist name…"), "", playlist_name_width(self.metrics()), palette, cx);
         self.library_mgr.playlist_picker = Some(PlaylistPickerState {
             track_index,
             track_title: track.title.clone(),
@@ -1127,7 +1147,7 @@ impl AppState {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("导入 M3U8 / M3U 播放列表".into()),
+            prompt: Some(t("导入 M3U8 / M3U 播放列表", "Import M3U8 or M3U playlist").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -1146,7 +1166,7 @@ impl AppState {
                             }
                             state.persist_playlists();
                             state.show_toast(
-                                format!("已导入本地歌单（匹配当前曲库 {matched} 首）"),
+                                crate::ui_format!("已导入本地歌单（匹配当前曲库 {matched} 首）", "Local playlist imported · {matched} matched in your library"),
                                 0x2fb36d,
                                 cx,
                             );
@@ -1178,7 +1198,7 @@ impl AppState {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("选择导出 M3U8 的文件夹".into()),
+            prompt: Some(t("选择导出 M3U8 的文件夹", "Choose a folder for the M3U8 file").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -1207,9 +1227,10 @@ impl AppState {
                         .export_m3u8(Some(&pl.id), &state.tracks, &out)
                     {
                         Ok(count) => state.show_toast(
-                            format!(
-                                "已导出 {}（{count} 首）",
-                                out.file_name().unwrap_or_default().to_string_lossy()
+                            crate::ui_format!(
+                                "已导出 {}（{}）", "Exported {} · {}",
+                                out.file_name().unwrap_or_default().to_string_lossy(),
+                                crate::i18n::tracks(count)
                             ),
                             0x2fb36d,
                             cx,
@@ -1229,6 +1250,7 @@ impl AppState {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.playlist_manager.is_some() { return self.render_playlist_manager(cx); }
         if self.versions_open() { return self.render_versions(cx); }
         if self.album_info_open() { return self.render_album_info(cx); }
         if self.maintenance_open() { return self.render_maintenance(cx); }
@@ -1292,6 +1314,7 @@ impl AppState {
             input.update(cx, |ti, cx| {
                 ti.set_width(width, cx);
                 ti.set_palette(palette, cx);
+                ti.set_surface(SurfaceMaterial::DewFrost, self.reduced, cx);
             });
         }
 
@@ -1353,47 +1376,44 @@ impl AppState {
                             .gap(px(6.0))
                             .pt(px(2.0))
                             .child(
-                                Button::new("tag:pick-cover".into(), "更换封面")
+                                Button::new("tag:pick-cover".into(), t("更换封面", "Change cover"))
                                     .leading_icon(IconSource::builtin(IconKind::Image), 13.0)
                                     .variant(ButtonVariant::Secondary)
-                                    .pill()
                                     .disabled(saving)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.pick_tag_editor_cover(window, cx);
                                     }))
-                                    .into_element(palette, metrics),
+                                    .into_animated_element(palette, metrics, self.reduced),
                             )
                             .child(
-                                Button::new("tag:reveal".into(), "定位文件")
+                                Button::new("tag:reveal".into(), t("定位文件", "Show in folder"))
                                     .leading_icon(IconSource::builtin(IconKind::External), 12.5)
                                     .variant(ButtonVariant::Ghost)
-                                    .pill()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         if let Err(e) = reveal_in_explorer(&first_path) {
                                             this.show_toast(e, 0xe24a4a, cx);
                                         }
                                     }))
-                                    .into_element(palette, metrics),
+                                    .into_animated_element(palette, metrics, self.reduced),
                             )
                             .when(!batch, |row| {
                                 let del_indices = editor.indices.clone();
                                 row.child(
-                                    Button::new("tag:delete".into(), "移入回收站")
+                                    Button::new("tag:delete".into(), t("移入回收站", "Move to Recycle Bin"))
                                         .leading_icon(IconSource::builtin(IconKind::Trash), 12.5)
                                         .variant(ButtonVariant::Ghost)
-                                        .pill()
                                         .disabled(saving)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
                                             this.request_delete_tracks(
                                                 del_indices.clone(),
-                                                "删除本地曲目",
+                                                t("删除本地曲目", "Delete local track"),
                                                 cx,
                                             );
                                         }))
-                                        .into_element(palette, metrics),
+                                        .into_animated_element(palette, metrics, self.reduced),
                                 )
                             }),
                     ),
@@ -1401,30 +1421,30 @@ impl AppState {
 
         let mut form = div().w_full().flex().flex_col().gap(px(10.0)).child(top_row);
         if !batch {
-            form = form.child(labeled("标题", title_input));
+            form = form.child(labeled(t("标题", "Title"), title_input));
         }
         form = form
             .child(
                 div()
                     .flex()
                     .gap(px(12.0))
-                    .child(labeled("艺术家", artist_input))
-                    .child(labeled("专辑", album_input)),
+                    .child(labeled(t("艺术家", "Artist"), artist_input))
+                    .child(labeled(t("专辑", "Album"), album_input)),
             )
             .child(
                 div()
                     .flex()
                     .gap(px(12.0))
-                    .child(labeled("专辑艺术家", album_artist_input))
-                    .child(labeled("流派", genre_input)),
+                    .child(labeled(t("专辑艺术家", "Album artist"), album_artist_input))
+                    .child(labeled(t("流派", "Genre"), genre_input)),
             )
             .child(
                 div()
                     .flex()
                     .gap(px(12.0))
-                    .when(!batch, |row| row.child(labeled("音轨号", track_no_input)))
-                    .child(labeled("碟号", disc_no_input))
-                    .child(labeled("发行年份", year_input)),
+                    .when(!batch, |row| row.child(labeled(t("音轨号", "Track number"), track_no_input)))
+                    .child(labeled(t("碟号", "Disc number"), disc_no_input))
+                    .child(labeled(t("发行年份", "Release year"), year_input)),
             );
 
         if let Some(err) = error {
@@ -1441,26 +1461,24 @@ impl AppState {
         }
 
         let focus = self.focus.get("hub.tag.dialog", cx);
-        let cancel_btn = Button::new("tag:cancel".into(), "取消")
+        let cancel_btn = Button::new("tag:cancel".into(), t("取消", "Cancel"))
             .variant(ButtonVariant::Ghost)
-            .pill()
             .disabled(saving)
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.library_mgr.tag_editor = None;
                 cx.notify();
             }))
-            .into_element(palette, metrics);
-        let save_btn = Button::new("tag:save".into(), if saving { "正在写入…" } else { "保存到音频文件" })
+            .into_animated_element(palette, metrics, self.reduced);
+        let save_btn = Button::new("tag:save".into(), if saving { t("正在写入…", "Saving…") } else { t("保存到音频文件", "Save to file") })
             .leading_icon(IconSource::builtin(IconKind::Check), 13.5)
             .variant(ButtonVariant::Primary)
-            .pill()
             .disabled(saving)
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.save_tag_editor(cx);
             }))
-            .into_element(palette, metrics);
+            .into_animated_element(palette, metrics, self.reduced);
 
         Dialog::<Self>::new(ElementId::Name("hub:tag:dlg".into()), header_title, &focus)
             .width(dialog_width)
@@ -1468,7 +1486,7 @@ impl AppState {
                 div()
                     .id("hub:tag:scroll")
                     .w_full()
-                    .max_h(px((self.vh + crate::immersive::DOCK_RESERVE - 156.).max(132.)))
+                    .max_h(px((self.vh - 156.).max(132.)))
                     .overflow_y_scroll()
                     .child(form),
             )
@@ -1495,11 +1513,13 @@ impl AppState {
             LibraryToolsTab::Folders => 0,
             LibraryToolsTab::Loudness => 1,
             LibraryToolsTab::Duplicates => 2,
+            LibraryToolsTab::Metadata => 3,
         };
         let tab_focus = self.focus.get("hub.tools.tabs", cx);
         let tabs = Tabs::<Self>::new(
             ElementId::Name("hub:tools:tabs".into()),
-            vec!["曲库目录".into(), "响度与 DR".into(), "重复曲目".into()],
+            vec![t("曲库目录", "Folders").into(), t("响度与 DR", "Loudness & DR").into(),
+                t("重复曲目", "Duplicates").into(), t("资料缺项", "Missing tags").into()],
             tab_idx,
             &tab_focus,
             |this, idx, _, cx| {
@@ -1507,6 +1527,7 @@ impl AppState {
                     LibraryToolsTab::Folders,
                     LibraryToolsTab::Loudness,
                     LibraryToolsTab::Duplicates,
+                    LibraryToolsTab::Metadata,
                 ][idx];
                 this.library_mgr.tools_tab = next;
                 if next == LibraryToolsTab::Duplicates {
@@ -1520,6 +1541,7 @@ impl AppState {
             Some(TabLeading::Icon(IconSource::builtin(IconKind::Folder))),
             Some(TabLeading::Icon(IconSource::builtin(IconKind::WaveScan))),
             Some(TabLeading::Icon(IconSource::builtin(IconKind::CopyCheck))),
+            Some(TabLeading::Icon(IconSource::builtin(IconKind::Tag))),
         ])
         .reduced_motion(self.reduced)
         .into_element(palette, metrics, cx);
@@ -1528,6 +1550,7 @@ impl AppState {
             LibraryToolsTab::Folders => self.render_tools_folders(palette, metrics, cx),
             LibraryToolsTab::Loudness => self.render_tools_loudness(palette, metrics, cx),
             LibraryToolsTab::Duplicates => self.render_tools_duplicates(palette, metrics, cx),
+            LibraryToolsTab::Metadata => self.render_metadata_review(palette, metrics, cx),
         };
 
         let body = div()
@@ -1540,17 +1563,16 @@ impl AppState {
             .child(panel);
 
         let focus = self.focus.get("hub.tools.dialog", cx);
-        let close_btn = Button::new("tools:close".into(), "完成")
+        let close_btn = Button::new("tools:close".into(), t("完成", "Done"))
             .variant(ButtonVariant::Elevated)
-            .pill()
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
-                this.library_mgr.tools_open = false;
+                this.library_mgr.close_tools();
                 cx.notify();
             }))
-            .into_element(palette, metrics);
+            .into_animated_element(palette, metrics, self.reduced);
 
-        Dialog::<Self>::new(ElementId::Name("hub:tools:dlg".into()), "曲库管理与音频体检", &focus)
+        Dialog::<Self>::new(ElementId::Name("hub:tools:dlg".into()), t("曲库管理与音频体检", "Library tools"), &focus)
             .width((self.vw - 32.).clamp(310., 610.))
             .content(body)
             .action(close_btn)
@@ -1561,7 +1583,7 @@ impl AppState {
                     .backdrop(self.surface_backdrop(false)),
             )
             .on_close(|this, _, cx| {
-                this.library_mgr.tools_open = false;
+                this.library_mgr.close_tools();
                 cx.notify();
             })
             .into_element(palette, metrics, cx)
@@ -1578,7 +1600,13 @@ impl AppState {
         let mut list = div()
             .id("tools:folders:list")
             .w_full()
-            .max_h(px((self.vh + crate::immersive::DOCK_RESERVE - 320.).clamp(90., 280.)))
+            .when(dir_count > 0, |list| {
+                list.rounded(px(RadiusScale::TILE))
+                    .bg(rgba(palette.elevation().well_bg))
+                    .border_1()
+                    .border_color(rgba(palette.elevation().hairline))
+            })
+            .max_h(px((self.vh - 320.).clamp(90., 280.)))
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -1596,10 +1624,6 @@ impl AppState {
                     .w_full()
                     .px(px(10.0))
                     .py(px(8.0))
-                    .rounded(px(RadiusScale::TILE))
-                    .bg(rgba(palette.elevation().well_bg))
-                    .border_1()
-                    .border_color(rgba(palette.elevation().hairline))
                     .flex()
                     .items_center()
                     .gap(px(8.0))
@@ -1638,7 +1662,7 @@ impl AppState {
                                                 .text_size(px(9.5))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(rgb(palette.accent))
-                                                .child("主目录"),
+                                                .child(t("主目录", "Main folder")),
                                         )
                                     }),
                             )
@@ -1646,35 +1670,33 @@ impl AppState {
                                 div()
                                     .text_size(px(10.5))
                                     .text_color(rgb(palette.text_muted))
-                                    .child(format!("已索引 {count} 首曲目")),
+                                    .child(crate::ui_format!("已索引 {count} 首曲目", "Indexed · {count}")),
                             ),
                     )
                     .child(
-                        Button::new(ElementId::Name(format!("tools:dir:open:{i}").into()), "打开")
+                        Button::new(ElementId::Name(format!("tools:dir:open:{i}").into()), t("打开", "Open"))
                             .with_icon(IconSource::builtin(IconKind::External), 13.5)
                             .variant(ButtonVariant::Ghost)
                             .square(true)
-                            .pill()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 if let Err(e) = reveal_in_explorer(&reveal_dir) {
                                     this.show_toast(e, 0xe24a4a, cx);
                                 }
                             }))
-                            .into_element(palette, metrics),
+                            .into_animated_element(palette, metrics, self.reduced),
                     )
                     .child(
-                        Button::new(ElementId::Name(format!("tools:dir:del:{i}").into()), "移除目录")
+                        Button::new(ElementId::Name(format!("tools:dir:del:{i}").into()), t("移除目录", "Remove"))
                             .with_icon(IconSource::builtin(IconKind::Trash), 13.5)
                             .variant(ButtonVariant::Ghost)
                             .square(true)
-                            .pill()
                             .disabled(!can_remove)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.remove_library_dir(i, cx);
                             }))
-                            .into_element(palette, metrics),
+                            .into_animated_element(palette, metrics, self.reduced),
                     ),
             );
         }
@@ -1694,8 +1716,8 @@ impl AppState {
                         div()
                             .text_size(px(11.5))
                             .text_color(rgb(palette.text_muted))
-                            .child(format!(
-                                "{dir_count} 个目录 · {} 首曲目",
+                            .child(crate::ui_format!(
+                                "{dir_count} 个目录 · {} 首曲目", "Folders {dir_count} · Tracks {}",
                                 self.tracks.len()
                             )),
                     )
@@ -1705,27 +1727,25 @@ impl AppState {
                             .items_center()
                             .gap(px(6.0))
                             .child(
-                                Button::new("tools:dir:add".into(), "添加目录")
+                                Button::new("tools:dir:add".into(), t("添加目录", "Add folder"))
                                     .leading_icon(IconSource::builtin(IconKind::FolderPlus), 13.5)
                                     .variant(ButtonVariant::Primary)
-                                    .pill()
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.pick_add_library_folder(window, cx);
                                     }))
-                                    .into_element(palette, metrics),
+                                    .into_animated_element(palette, metrics, self.reduced),
                             )
                             .child(
-                                Button::new("tools:dir:rescan".into(), if self.scan_rx.is_some() { "扫描中…" } else { "增量扫描" })
+                                Button::new("tools:dir:rescan".into(), if self.scan_rx.is_some() { t("扫描中…", "Scanning…") } else { t("增量扫描", "Scan changes") })
                                     .disabled(self.scan_rx.is_some())
                                     .leading_icon(IconSource::builtin(IconKind::Refresh), 13.0)
                                     .variant(ButtonVariant::Secondary)
-                                    .pill()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.rescan_library(cx);
                                     }))
-                                    .into_element(palette, metrics),
+                                    .into_animated_element(palette, metrics, self.reduced),
                             ),
                     ),
             )
@@ -1749,14 +1769,10 @@ impl AppState {
             .count();
         let running = self.library_mgr.loudness_job.is_some();
 
-        let stat_card = |label: &str, value: String| {
+        let stat = |label: &str, value: String| {
             div()
                 .flex_1()
                 .p(px(10.0))
-                .rounded(px(RadiusScale::TILE))
-                .bg(rgba(palette.elevation().well_bg))
-                .border_1()
-                .border_color(rgba(palette.elevation().hairline))
                 .flex()
                 .flex_col()
                 .gap(px(3.0))
@@ -1784,18 +1800,22 @@ impl AppState {
             .child(
                 div()
                     .w_full()
+                    .rounded(px(RadiusScale::TILE))
+                    .bg(rgba(palette.elevation().well_bg))
+                    .border_1()
+                    .border_color(rgba(palette.elevation().hairline))
                     .flex()
                     .gap(px(8.0))
-                    .child(stat_card("本地总曲目", format!("{total}")))
-                    .child(stat_card("已含 ReplayGain", format!("{with_rg}")))
-                    .child(stat_card("已含 DR 动态范围", format!("{with_dr}")))
-                    .child(stat_card("待补齐", format!("{missing_count}"))),
+                    .child(stat(t("本地总曲目", "Local tracks"), format!("{total}")))
+                    .child(stat(t("已含 ReplayGain", "ReplayGain"), format!("{with_rg}")))
+                    .child(stat(t("已含 DR 动态范围", "DR tagged"), format!("{with_dr}")))
+                    .child(stat(t("待补齐", "Missing tags"), format!("{missing_count}"))),
             )
             .child(
                 div()
                     .text_size(px(11.5))
                     .text_color(rgb(palette.text_muted))
-                    .child("采用 ITU-R BS.1770-4 / EBU R128 K-计权算法计算音轨/专辑响度增益、峰值与 TT-DR 动态范围，结果直接写回音频文件标签，可被 DSP 响度均衡实时读取。"),
+                    .child(t("采用 ITU-R BS.1770-4 / EBU R128 K-计权算法计算音轨/专辑响度增益、峰值与 TT-DR 动态范围，结果直接写回音频文件标签，可被 DSP 响度均衡实时读取。", "Uses ITU-R BS.1770-4 and EBU R128 K-weighting to measure track and album gain, peaks and TT-DR dynamic range. Saves tags in each file for live DSP normalization.")),
             );
 
         if let Some(job) = &self.library_mgr.loudness_job {
@@ -1826,7 +1846,7 @@ impl AppState {
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(palette.text))
-                                    .child(format!("正在分析：{}", job.current)),
+                                    .child(crate::ui_format!("正在分析：{}", "Analyzing {}", job.current)),
                             )
                             .child(
                                 div()
@@ -1837,19 +1857,12 @@ impl AppState {
                             ),
                     )
                     .child(
-                        div()
-                            .w_full()
-                            .h(px(6.0))
-                            .rounded(px(3.0))
-                            .bg(rgba((palette.border << 8) | 0x55))
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(gpui::relative(ratio))
-                                    .rounded(px(3.0))
-                                    .bg(rgb(palette.accent)),
-                            ),
+                        forma_ui::ProgressBar::new("tools:loudness:progress".into(), ratio)
+                            .surface(SurfaceMaterial::DewFrost)
+                            .height(6.)
+                            .indeterminate(job.total == 0)
+                            .label(t("响度分析进度", "Loudness analysis progress"))
+                            .into_element(palette, metrics),
                     ),
             );
         }
@@ -1861,10 +1874,9 @@ impl AppState {
                 .items_center()
                 .gap(px(8.0))
                 .child(
-                    Button::new("tools:rg:missing".into(), format!("补写缺失标签（{missing_count}）"))
+                    Button::new("tools:rg:missing".into(), crate::ui_format!("补写缺失标签（{missing_count}）", "Fill missing tags ({missing_count})"))
                         .leading_icon(IconSource::builtin(IconKind::WaveScan), 14.0)
                         .variant(ButtonVariant::Primary)
-                        .pill()
                         .disabled(running || missing_count == 0)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -1874,31 +1886,29 @@ impl AppState {
                                 .collect();
                             this.start_loudness_scan(indices, cx);
                         }))
-                        .into_element(palette, metrics),
+                        .into_animated_element(palette, metrics, self.reduced),
                 )
                 .child(
-                    Button::new("tools:rg:all".into(), "全库分析并写入")
+                    Button::new("tools:rg:all".into(), t("全库分析并写入", "Scan and save all"))
                         .leading_icon(IconSource::builtin(IconKind::Refresh), 13.0)
                         .variant(ButtonVariant::Secondary)
-                        .pill()
                         .disabled(running || total == 0)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.start_loudness_scan((0..this.tracks.len()).collect(), cx);
                         }))
-                        .into_element(palette, metrics),
+                        .into_animated_element(palette, metrics, self.reduced),
                 )
                 .when(running, |row| {
                     row.child(
-                        Button::new("tools:rg:cancel".into(), "取消扫描")
+                        Button::new("tools:rg:cancel".into(), t("取消扫描", "Cancel scan"))
                             .leading_icon(IconSource::builtin(IconKind::Close), 12.5)
                             .variant(ButtonVariant::Ghost)
-                            .pill()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.cancel_loudness_scan(cx);
                             }))
-                            .into_element(palette, metrics),
+                            .into_animated_element(palette, metrics, self.reduced),
                     )
                 }),
         );
@@ -1924,30 +1934,29 @@ impl AppState {
                     .text_size(px(11.5))
                     .text_color(rgb(palette.text_muted))
                     .child(if groups.is_empty() {
-                        "未检测到重复曲目，曲库整洁度极佳".to_string()
+                        t("未检测到重复曲目，曲库整洁度极佳", "No duplicate tracks found").to_string()
                     } else {
-                        format!(
-                            "发现 {} 组相似曲目，共 {extra_copies} 个候选版本 · 可对比试听后判断",
+                        crate::ui_format!(
+                            "发现 {} 组相似曲目，共 {extra_copies} 个候选版本 · 可对比试听后判断", "Similar groups · {}    Extra versions · {extra_copies}    Preview to compare",
                             groups.len()
                         )
                     }),
             )
             .child(
-                Button::new("tools:dedupe:refresh".into(), "重新检测")
+                Button::new("tools:dedupe:refresh".into(), t("重新检测", "Scan again"))
                     .leading_icon(IconSource::builtin(IconKind::Refresh), 13.0)
                     .variant(ButtonVariant::Secondary)
-                    .pill()
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.refresh_duplicates(cx);
                     }))
-                    .into_element(palette, metrics),
+                    .into_animated_element(palette, metrics, self.reduced),
             );
 
         let mut list = div()
             .id("tools:dedupe:list")
             .w_full()
-            .max_h(px((self.vh + crate::immersive::DOCK_RESERVE - 312.).clamp(112., 300.)))
+            .max_h(px((self.vh - 312.).clamp(112., 300.)))
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -1971,7 +1980,7 @@ impl AppState {
                             .text_size(px(13.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(palette.text))
-                            .child("没有发现重复曲目"),
+                            .child(t("没有发现重复曲目", "No duplicate tracks found")),
                     ),
             );
         } else {
@@ -2001,14 +2010,13 @@ impl AppState {
                             )
                             .child(
                                 Button::new(ElementId::Name(format!("tools:compare:{gi}").into()),
-                                    format!("对比试听 · {} 版", group.items.len()))
+                                    crate::ui_format!("对比试听 · {} 版", "Compare · {} versions", group.items.len()))
                                     .variant(ButtonVariant::Tinted)
-                                    .pill()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.open_version_group(gi, cx);
                                     }))
-                                    .into_element(palette, metrics),
+                                    .into_animated_element(palette, metrics, self.reduced),
                             ),
                     );
 
@@ -2025,13 +2033,9 @@ impl AppState {
                             .w_full()
                             .px(px(8.0))
                             .py(px(6.0))
-                            .rounded(px(RadiusScale::CONTROL))
-                            .bg(rgba(palette.elevation().cap_bg))
-                            .border_1()
-                            .border_color(if item.keep_recommended {
-                                color_alpha(0x2fb36d, 0x70)
-                            } else {
-                                rgba(palette.elevation().hairline)
+                            .when(item.keep_recommended, |row| {
+                                row.rounded(px(RadiusScale::CONTROL))
+                                    .bg(color_alpha(0x2fb36d, 0x12))
                             })
                             .flex()
                             .items_center()
@@ -2052,14 +2056,10 @@ impl AppState {
                                                 row.child(
                                                     div()
                                                         .flex_none()
-                                                        .px(px(6.0))
-                                                        .py(px(1.5))
-                                                        .rounded(px(99.0))
-                                                        .bg(color_alpha(0x2fb36d, 0x28))
-                                                        .text_size(px(9.5))
+                                                        .text_size(px(10.5))
                                                         .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(rgb(0x2fb36d))
-                                                        .child("推荐保留"),
+                                                        .text_color(rgb(palette.text))
+                                                        .child(t("推荐保留", "Best copy")),
                                                 )
                                             })
                                             .child(
@@ -2081,39 +2081,37 @@ impl AppState {
                             .child(
                                 Button::new(
                                     ElementId::Name(format!("tools:dup:play:{gi}:{ii}").into()),
-                                    "试听",
+                                    t("试听", "Preview"),
                                 )
                                 .with_icon(IconSource::builtin(IconKind::Play), 12.5)
                                 .variant(ButtonVariant::Ghost)
                                 .square(true)
-                                .pill()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.play_index_in(ti, false, cx);
                                 }))
-                                .into_element(palette, metrics),
+                                .into_animated_element(palette, metrics, self.reduced),
                             )
                             .child(
                                 Button::new(
                                     ElementId::Name(format!("tools:dup:open:{gi}:{ii}").into()),
-                                    "定位",
+                                    t("定位", "Locate"),
                                 )
                                 .with_icon(IconSource::builtin(IconKind::External), 12.5)
                                 .variant(ButtonVariant::Ghost)
                                 .square(true)
-                                .pill()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     if let Err(e) = reveal_in_explorer(&reveal_path) {
                                         this.show_toast(e, 0xe24a4a, cx);
                                     }
                                 }))
-                                .into_element(palette, metrics),
+                                .into_animated_element(palette, metrics, self.reduced),
                             )
                             .child(
                                 Button::new(
                                     ElementId::Name(format!("tools:dup:del:{gi}:{ii}").into()),
-                                    "回收站",
+                                    t("回收站", "Recycle"),
                                 )
                                 .with_icon(IconSource::builtin(IconKind::Trash), 12.5)
                                 .variant(if item.keep_recommended {
@@ -2122,12 +2120,11 @@ impl AppState {
                                     ButtonVariant::Recessed
                                 })
                                 .square(true)
-                                .pill()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.delete_track_to_recycle_bin(ti, cx);
                                 }))
-                                .into_element(palette, metrics),
+                                .into_animated_element(palette, metrics, self.reduced),
                             ),
                     );
                 }
@@ -2154,12 +2151,45 @@ impl AppState {
         let track_index = picker.track_index;
         let track_title = picker.track_title.clone();
         let quick_input = picker.quick_input.clone();
-        quick_input.update(cx, |ti, cx| ti.set_palette(palette, cx));
+        quick_input.update(cx, |ti, cx| {
+            ti.set_width(playlist_name_width(metrics), cx);
+            ti.set_placeholder(t("或输入新歌单名直接创建…", "Or type a new playlist name…"), cx);
+            ti.set_palette(palette, cx);
+            ti.set_surface(SurfaceMaterial::DewFrost, self.reduced, cx);
+        });
 
         let key = self.tracks.get(track_index).map(TrackKey::from_track);
         let is_fav = self.is_local_track_favorite(track_index);
         let playlists = self.playlist_store.playlists.clone();
 
+        let legend = |motion: &ReliefMotion, icon: Icon, name: &str, detail: String, ink| {
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(icon.relief(motion.clone(), palette).into_element())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(motion.lettering(name, palette.text, palette)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.))
+                        .child(motion.lettering(detail, ink, palette)),
+                )
+        };
+        let fav = ReliefMotion::default();
+        let fav_ink = if is_fav { 0xe24a4a } else { palette.text_muted };
+        let heart = if is_fav { IconKind::HeartFilled } else { IconKind::Heart };
+        let fav_title = t("我喜欢的音乐", "Liked songs");
+        let fav_status = if is_fav { t("已收藏", "Liked") } else { t("点击收藏", "Like") };
         let mut list = div()
             .id("pl:picker:list")
             .w_full()
@@ -2171,78 +2201,48 @@ impl AppState {
             .child(
                 div()
                     .id("pl:picker:fav")
+                    .relative()
                     .w_full()
                     .px(px(10.0))
                     .py(px(8.0))
                     .rounded(px(RadiusScale::CONTROL))
                     .cursor_pointer()
-                    .bg(if is_fav {
-                        color_alpha(0xe24a4a, 0x1a)
-                    } else {
-                        rgba(palette.elevation().well_bg)
-                    })
-                    .border_1()
-                    .border_color(rgba(palette.elevation().hairline))
-                    .hover(move |s| s.bg(rgb(palette.card_hover)))
+                    .role(gpui::Role::CheckBox)
+                    .aria_label(fav_title)
+                    .aria_toggled(if is_fav { gpui::Toggled::True } else { gpui::Toggled::False })
+                    .tab_index(0)
+                    .focus_visible(move |s| s.bg(rgb(palette.focus_ring).opacity(0.15)))
+                    .relief_feedback(palette, is_fav, self.reduced, ReliefKind::Inscription, fav.clone())
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.toggle_local_favorite(track_index, cx);
                     }))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                Icon::new(
-                                    IconSource::builtin(if is_fav {
-                                        IconKind::HeartFilled
-                                    } else {
-                                        IconKind::Heart
-                                    }),
-                                    15.0,
-                                    if is_fav { 0xe24a4a } else { palette.text_muted },
-                                )
-                                .into_element(),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(palette.text))
-                                    .child("我喜欢的音乐"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(if is_fav { 0xe24a4a } else { palette.text_muted }))
-                            .child(if is_fav { "已收藏" } else { "点击收藏" }),
-                    ),
+                    .child(fav.wrap(legend(
+                        &fav, Icon::builtin(heart, 15., fav_ink), fav_title, fav_status.to_owned(), fav_ink,
+                    ))),
             );
 
-        for (i, pl) in playlists.into_iter().enumerate() {
+        for pl in playlists {
             let contains = key.as_ref().is_some_and(|k| pl.tracks.contains(k));
             let pl_id = pl.id.clone();
+            let motion = ReliefMotion::default();
+            let icon = if contains { IconKind::Check } else { IconKind::Playlist };
+            let ink = if contains { palette.accent } else { palette.text_muted };
             list = list.child(
                 div()
-                    .id(ElementId::Name(format!("pl:picker:item:{i}").into()))
+                    .id(ElementId::Name(format!("pl:picker:item:{pl_id}").into()))
+                    .relative()
                     .w_full()
                     .px(px(10.0))
                     .py(px(8.0))
                     .rounded(px(RadiusScale::CONTROL))
                     .cursor_pointer()
-                    .bg(if contains {
-                        color_alpha(palette.accent, 0x1a)
-                    } else {
-                        rgba(palette.elevation().well_bg)
-                    })
-                    .border_1()
-                    .border_color(rgba(palette.elevation().hairline))
-                    .hover(move |s| s.bg(rgb(palette.card_hover)))
+                    .role(gpui::Role::CheckBox)
+                    .aria_label(pl.name.clone())
+                    .aria_toggled(if contains { gpui::Toggled::True } else { gpui::Toggled::False })
+                    .tab_index(0)
+                    .focus_visible(move |s| s.bg(rgb(palette.focus_ring).opacity(0.15)))
+                    .relief_feedback(palette, contains, self.reduced, ReliefKind::Inscription, motion.clone())
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         if contains {
@@ -2251,42 +2251,10 @@ impl AppState {
                             this.add_track_to_playlist(&pl_id, track_index, cx);
                         }
                     }))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .min_w_0()
-                            .child(
-                                Icon::new(
-                                    IconSource::builtin(if contains {
-                                        IconKind::Check
-                                    } else {
-                                        IconKind::Playlist
-                                    }),
-                                    14.5,
-                                    if contains { palette.accent } else { palette.text_muted },
-                                )
-                                .into_element(),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(palette.text))
-                                    .child(pl.name.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(palette.text_muted))
-                            .child(format!("{} 首", pl.tracks.len())),
-                    ),
+                    .child(motion.wrap(legend(
+                        &motion, Icon::builtin(icon, 14.5, ink), &pl.name,
+                        crate::i18n::tracks(pl.tracks.len()), palette.text_muted,
+                    ))),
             );
         }
 
@@ -2301,51 +2269,41 @@ impl AppState {
                     .truncate()
                     .text_size(px(11.5))
                     .text_color(rgb(palette.text_muted))
-                    .child(format!("曲目：{track_title}")),
+                    .child(crate::ui_format!("曲目：{track_title}", "Track · {track_title}")),
             )
             .child(list)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(quick_input)
-                    .child(
-                        Button::new("pl:picker:create".into(), "新建并加入")
-                            .leading_icon(IconSource::builtin(IconKind::Plus), 12.5)
-                            .variant(ButtonVariant::Primary)
-                            .pill()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                let name = quick_create_input.read(cx).value().trim().to_string();
-                                if name.is_empty() {
-                                    this.show_toast("请输入歌单名称", 0xe59f24, cx);
-                                    return;
-                                }
-                                let id = this.create_local_playlist(name, cx);
-                                if let Some(id) = id {
-                                    this.add_track_to_playlist(&id, track_index, cx);
-                                    quick_create_input.update(cx, |ti, cx| ti.set_value("", cx));
-                                }
-                            }))
-                            .into_element(palette, metrics),
-                    ),
-            );
+            .child(quick_input);
+        let create_btn = Button::new("pl:picker:create".into(), t("新建并加入", "Create and add"))
+            .leading_icon(IconSource::builtin(IconKind::Plus), 12.5)
+            .variant(ButtonVariant::Primary)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let name = quick_create_input.read(cx).value().trim().to_string();
+                if name.is_empty() {
+                    this.show_toast(t("请输入歌单名称", "Enter a playlist name"), 0xe59f24, cx);
+                    return;
+                }
+                if let Some(id) = this.create_local_playlist(name, cx) {
+                    this.add_track_to_playlist(&id, track_index, cx);
+                    quick_create_input.update(cx, |ti, cx| ti.set_value("", cx));
+                }
+            }))
+            .into_animated_element(palette, metrics, self.reduced);
 
         let focus = self.focus.get("hub.pl.picker", cx);
-        let done_btn = Button::new("pl:picker:done".into(), "完成")
+        let done_btn = Button::new("pl:picker:done".into(), t("完成", "Done"))
             .variant(ButtonVariant::Elevated)
-            .pill()
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.library_mgr.playlist_picker = None;
                 cx.notify();
             }))
-            .into_element(palette, metrics);
+            .into_animated_element(palette, metrics, self.reduced);
 
-        Dialog::<Self>::new(ElementId::Name("hub:pl:picker:dlg".into()), "添加到本地歌单", &focus)
-            .width(420.0)
+        Dialog::<Self>::new(ElementId::Name("hub:pl:picker:dlg".into()), t("添加到本地歌单", "Add to local playlist"), &focus)
+            .width(PLAYLIST_PICKER_WIDTH)
             .content(body)
+            .action(create_btn)
             .action(done_btn)
             .reduced_motion(self.reduced)
             .backed_glass(
@@ -2370,7 +2328,16 @@ impl AppState {
         let is_create = matches!(prompt.kind, PlaylistPromptKind::Create { .. });
         let input = prompt.input.clone();
         let error = prompt.error.clone();
-        input.update(cx, |ti, cx| ti.set_palette(palette, cx));
+        input.update(cx, |ti, cx| {
+            let hint = if is_create {
+                t("输入歌单名称（如 深夜试音）", "Playlist name, e.g. Late Night")
+            } else {
+                t("输入新歌单名称", "New playlist name")
+            };
+            ti.set_placeholder(hint, cx);
+            ti.set_palette(palette, cx);
+            ti.set_surface(SurfaceMaterial::DewFrost, self.reduced, cx);
+        });
 
         let mut body = div().w_full().flex().flex_col().gap(px(8.0)).child(input);
         if let Some(err) = error {
@@ -2383,19 +2350,17 @@ impl AppState {
         }
 
         let focus = self.focus.get("hub.pl.prompt", cx);
-        let cancel = Button::new("pl:prompt:cancel".into(), "取消")
+        let cancel = Button::new("pl:prompt:cancel".into(), t("取消", "Cancel"))
             .variant(ButtonVariant::Ghost)
-            .pill()
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.library_mgr.playlist_prompt = None;
                 cx.notify();
             }))
-            .into_element(palette, metrics);
-        let confirm = Button::new("pl:prompt:ok".into(), if is_create { "创建" } else { "保存" })
+            .into_animated_element(palette, metrics, self.reduced);
+        let confirm = Button::new("pl:prompt:ok".into(), if is_create { t("创建", "Create") } else { t("保存", "Save") })
             .leading_icon(IconSource::builtin(IconKind::Check), 13.0)
             .variant(ButtonVariant::Primary)
-            .pill()
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 let Some(prompt) = this.library_mgr.playlist_prompt.as_ref() else {
@@ -2404,7 +2369,7 @@ impl AppState {
                 let name = prompt.input.read(cx).value().trim().to_string();
                 if name.is_empty() {
                     if let Some(p) = this.library_mgr.playlist_prompt.as_mut() {
-                        p.error = Some("歌单名称不能为空".into());
+                        p.error = Some(t("歌单名称不能为空", "Enter a playlist name").into());
                     }
                     cx.notify();
                     return;
@@ -2426,11 +2391,11 @@ impl AppState {
                     }
                 }
             }))
-            .into_element(palette, metrics);
+            .into_animated_element(palette, metrics, self.reduced);
 
         Dialog::<Self>::new(
             ElementId::Name("hub:pl:prompt:dlg".into()),
-            if is_create { "新建本地歌单" } else { "重命名歌单" },
+            if is_create { t("新建本地歌单", "New local playlist") } else { t("重命名歌单", "Rename playlist") },
             &focus,
         )
         .width(400.0)
@@ -2494,7 +2459,7 @@ impl AppState {
                 div()
                     .text_size(px(10.5))
                     .text_color(rgb(palette.text_muted))
-                    .child(format!("…… 以及其余 {} 首曲目", total_selected - paths.len())),
+                    .child(crate::ui_format!("…… 以及其余 {} 首曲目", "… and {} more", total_selected - paths.len())),
             );
         }
 
@@ -2512,22 +2477,20 @@ impl AppState {
             .child(path_list);
 
         let focus = self.focus.get("hub.del.confirm", cx);
-        let cancel = Button::new("del:confirm:cancel".into(), "取消")
+        let cancel = Button::new("del:confirm:cancel".into(), t("取消", "Cancel"))
             .variant(ButtonVariant::Ghost)
-            .pill()
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.library_mgr.delete_confirm = None;
                 cx.notify();
             }))
-            .into_element(palette, metrics);
+            .into_animated_element(palette, metrics, self.reduced);
 
         let action_btn = if only_cue {
             let reveal_target = first_path.clone();
-            Button::new("del:confirm:reveal".into(), "定位整轨文件")
+            Button::new("del:confirm:reveal".into(), t("定位整轨文件", "Locate source file"))
                 .leading_icon(IconSource::builtin(IconKind::External), 13.0)
                 .variant(ButtonVariant::Primary)
-                .pill()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.library_mgr.delete_confirm = None;
@@ -2538,22 +2501,21 @@ impl AppState {
                     }
                     cx.notify();
                 }))
-                .into_element(palette, metrics)
+                .into_animated_element(palette, metrics, self.reduced)
         } else {
             let mut danger_palette = palette;
             danger_palette.accent = 0xc93535;
             danger_palette.accent_hover = 0xb52828;
             danger_palette.accent_pressed = 0x992020;
             danger_palette.on_accent = 0xffffff;
-            Button::new("del:confirm:ok".into(), "移入回收站")
+            Button::new("del:confirm:ok".into(), t("移入回收站", "Move to Recycle Bin"))
                 .leading_icon(IconSource::builtin(IconKind::Trash), 13.0)
                 .variant(ButtonVariant::Primary)
-                .pill()
                 .on_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.confirm_delete_tracks(cx);
                 }))
-                .into_element(danger_palette, metrics)
+                .into_animated_element(danger_palette, metrics, self.reduced)
         };
 
         Dialog::<Self>::new(ElementId::Name("hub:del:confirm:dlg".into()), heading, &focus)

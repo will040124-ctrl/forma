@@ -1,3 +1,4 @@
+use forma_ui::ControlFeedback as _;
 use super::{
     exchange::{Export, stamp},
     *,
@@ -55,13 +56,12 @@ impl AppState {
     ) -> AnyElement {
         Button::new(id.into(), label)
             .variant(v)
-            .pill()
             .on_click(cx.listener(move |s, _, w, cx| {
                 cx.stop_propagation();
                 action(s, w, cx);
                 cx.notify();
             }))
-            .into_element(self.palette(), self.metrics())
+            .into_animated_element(self.palette(), self.metrics(), self.reduced)
             .h(px(29.))
             .px(px(9.))
             .py_0()
@@ -81,7 +81,7 @@ impl AppState {
                 .items_center()
                 .justify_center()
                 .text_center()
-                .child(hint(p, "暂无歌词，导入 LRC 或 TTML 开始校准"))
+                .child(hint(p, crate::i18n::text("暂无歌词，导入 LRC 或 TTML 开始校准", "Import LRC or TTML lyrics to adjust timing.")))
                 .into_any_element();
         }
         let position = self.lyric_time();
@@ -96,21 +96,21 @@ impl AppState {
                     let mut details = String::new();
                     if let Some(part) = &l.song_part {
                         details.push_str(match part.as_str() {
-                            "Chorus" => "副歌",
-                            "Pre-Chorus" | "PreChorus" => "预副歌",
-                            "Intro" => "前奏",
-                            "Outro" => "尾奏",
-                            "Verse" => "主歌",
-                            "Interlude" => "间奏",
-                            "Bridge" => "桥段",
+                            "Chorus" => crate::i18n::text("副歌", "Chorus"),
+                            "Pre-Chorus" | "PreChorus" => crate::i18n::text("预副歌", "Pre-chorus"),
+                            "Intro" => crate::i18n::text("前奏", "Intro"),
+                            "Outro" => crate::i18n::text("尾奏", "Outro"),
+                            "Verse" => crate::i18n::text("主歌", "Verse"),
+                            "Interlude" => crate::i18n::text("间奏", "Interlude"),
+                            "Bridge" => crate::i18n::text("桥段", "Bridge"),
                             _ => part,
                         });
                     }
                     if let Some(agent) = &l.agent_id {
                         let voice = match agent.as_str() {
-                            "v1" => "主唱 A",
-                            "v2" => "主唱 B",
-                            "group" => "合唱",
+                            "v1" => crate::i18n::text("主唱 A", "Lead A"),
+                            "v2" => crate::i18n::text("主唱 B", "Lead B"),
+                            "group" => crate::i18n::text("合唱", "Group"),
                             _ => agent,
                         };
                         details.push_str(&format!("  {voice}"));
@@ -138,7 +138,7 @@ impl AppState {
                                 })
                                 .truncate()
                                 .child(if l.text == folia_core::INTERLUDE_TEXT {
-                                    "器乐间奏".to_owned()
+                                    crate::i18n::text("器乐间奏", "Instrumental").to_owned()
                                 } else {
                                     l.text.clone()
                                 }),
@@ -150,7 +150,7 @@ impl AppState {
                         div()
                             .id(ElementId::named_usize("workshop:line", i))
                             .role(gpui::Role::Button)
-                            .aria_label(format!("选择第 {} 行 {}", i + 1, l.text))
+                            .aria_label(crate::ui_format!("选择第 {} 行 {}", "Select line {} · {}", i + 1, l.text))
                             .cursor_pointer()
                             .rounded(px(11.))
                             .flex()
@@ -159,8 +159,10 @@ impl AppState {
                             .h(px(if compact { 39. } else { 54. }))
                             .w_full()
                             .pr(px(8.))
-                            .when(active, |d| d.bg(ink(p.accent, 31)))
-                            .hover(move |d| d.bg(ink(p.accent, 22)))
+                            .aria_selected(active)
+                            .tab_index(0)
+                            .focus_visible(move |d| d.bg(rgb(p.focus_ring).opacity(0.15)))
+                            .feedback_radius(p.accent, active, s.reduced, 11.)
                             .child(
                                 div()
                                     .flex_none()
@@ -179,8 +181,10 @@ impl AppState {
                             )
                             .child(text)
                             .on_click(cx.listener(move |s, _, _, cx| {
-                                s.workshop.select(i);
-                                s.workshop.message.clear();
+                                if s.workshop.finish_text(cx) {
+                                    s.workshop.select(i);
+                                    s.workshop.message.clear();
+                                }
                                 cx.notify();
                             })),
                     )
@@ -196,17 +200,115 @@ impl AppState {
         .into_any_element()
     }
 
+    fn text_panel(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let a = &self.workshop;
+        let Some(line) = a.lines().get(a.selected) else {
+            return hint(p, crate::i18n::text("先在「对照」中选择要校准的歌词。", "Choose lyrics in Compare first.")).into_any_element();
+        };
+        let next = a.next_sung();
+        let mut panel = group().gap(px(if compact { 8. } else { 15. }))
+            .child(row().justify_between()
+                .child(heading(p, crate::ui_format!("第 {} 行", "Line {}", a.selected + 1)))
+                .child(hint(p, format!("{} – {}", stamp(line.start), stamp(line.end)))));
+        let mut actions = row();
+        if let Some(editor) = &a.editor {
+            for (i, (field, caption)) in editor.fields.iter().zip(editing::captions()).enumerate() {
+                panel = panel.child(group().gap(px(4.))
+                    .child(hint(p, caption))
+                    .child(div()
+                        .id(ElementId::named_usize("ws:field", i))
+                        .max_w_full()
+                        .overflow_x_scroll()
+                        .child(field.clone())));
+            }
+            actions = actions.child(self.workshop_button(
+                "ws:apply-text",
+                crate::i18n::text("写入草稿", "Apply to draft"),
+                Tinted,
+                |s, _, cx| { s.workshop.finish_text(cx); },
+                cx,
+            ));
+        } else {
+            panel = panel.child(hint(p, crate::i18n::text("器乐间奏", "Instrumental")));
+        }
+        if let Some(next) = next {
+            actions = actions.child(self.workshop_button(
+                "ws:next-line",
+                crate::i18n::text("下一行", "Next line"),
+                Secondary,
+                move |s, _, cx| {
+                    if s.workshop.finish_text(cx) {
+                        s.workshop.select(next);
+                    }
+                },
+                cx,
+            ));
+        }
+        if a.text_pending(cx) {
+            actions = actions.child(self.workshop_button(
+                "ws:cancel-text",
+                crate::i18n::text("取消", "Cancel"),
+                Ghost,
+                |s, _, _| {
+                    s.workshop.editor = None;
+                    s.workshop.message.clear();
+                },
+                cx,
+            ));
+        }
+        panel.child(actions)
+            .when(a.text_pending(cx) && !a.message.is_empty(), |d| {
+                d.child(hint(p, a.message.clone()).text_color(rgb(p.error)))
+            })
+            .when(a.editor.is_some(), |d| d.child(hint(p, crate::i18n::text(
+                "回车或换行时写入草稿。改动原文后请核对字时，译文和罗马音留空可删除。",
+                "Press Enter or select another line to apply. Check word times after editing the lead. Clear either alternate field to remove it.",
+            ))))
+            .on_key_down(cx.listener(|s, event: &gpui::KeyDownEvent, window, cx| {
+                let key = event.keystroke.key.as_str();
+                let Some(editor) = &s.workshop.editor else { return };
+                if editor.fields.iter().any(|field| field.read(cx).is_composing()) {
+                    if key == "escape" {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                if key == "enter" && !event.is_held {
+                    cx.stop_propagation();
+                    s.workshop.finish_text(cx);
+                    cx.notify();
+                } else if key == "tab" {
+                    let index = editor.fields.iter().position(|f| f.read(cx).focus_handle().is_focused(window));
+                    if let Some(index) = index {
+                        let step = if event.keystroke.modifiers.shift { 2 } else { 1 };
+                        editor.fields[(index + step) % 3].read(cx).focus_handle().focus(window, cx);
+                        cx.stop_propagation();
+                    }
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn mark_workshop_line(&mut self, advance: bool) {
+        if !self.snapshot_matches_track(&self.snap) || !self.workshop_matches() {
+            self.workshop.message = crate::i18n::text("请先播放本曲", "Play this track first").into();
+            return;
+        }
+        self.workshop.mark(self.lyric_time(), advance);
+    }
+
     fn timing_panel(&self, compact: bool, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let a = &self.workshop;
         let Some(l) = a.lines().get(a.selected) else {
-            return hint(p, "先在「对照」中选择要校准的歌词。").into_any_element();
+            return hint(p, crate::i18n::text("先在「对照」中选择要校准的歌词。", "Choose lyrics in Compare first.")).into_any_element();
         };
         let t = a.target().unwrap_or(0.);
         let unit = if let Some(j) = a.glyph {
-            format!("第 {} 字", j + 1)
+            crate::ui_format!("第 {} 字", "Word {}", j + 1)
         } else {
-            format!("第 {} 行", a.selected + 1)
+            crate::ui_format!("第 {} 行", "Line {}", a.selected + 1)
         };
         let rest = l.text == folia_core::INTERLUDE_TEXT;
         let clock = if rest { Vec::new() } else { glyph_clock(l) };
@@ -214,7 +316,7 @@ impl AppState {
             .gap(px(if compact { 2. } else { 5. }))
             .child(self.workshop_button(
                 "ws:line",
-                "整行",
+                crate::i18n::text("整行", "Line"),
                 choice(a.glyph.is_none()),
                 |s, _, _| s.workshop.glyph = None,
                 cx,
@@ -235,7 +337,7 @@ impl AppState {
         if first > 0 {
             glyphs = glyphs.child(self.workshop_button(
                 "ws:gprev",
-                "上一组",
+                crate::i18n::text("上一组", "Previous"),
                 Secondary,
                 move |s, _, _| s.workshop.glyph = Some(first - 36),
                 cx,
@@ -244,7 +346,7 @@ impl AppState {
         if first + 36 < clock.len() {
             glyphs = glyphs.child(self.workshop_button(
                 "ws:gnext",
-                "下一组",
+                crate::i18n::text("下一组", "Next"),
                 Secondary,
                 move |s, _, _| s.workshop.glyph = Some(first + 36),
                 cx,
@@ -279,7 +381,7 @@ impl AppState {
             let active = a.glyph == Some(i);
             strip = strip.child(
                 div()
-                    .id(ElementId::named_usize("ws:interval", i))
+                    .id(ElementId::Name(format!("ws:interval:{}:{i}", a.selected).into()))
                     .absolute()
                     .left(gpui::relative(x))
                     .w(gpui::relative(fraction))
@@ -290,7 +392,10 @@ impl AppState {
                     .justify_center()
                     .cursor_pointer()
                     .role(gpui::Role::Button)
-                    .aria_label(format!("{} 选择 {}", stamp(*start), text))
+                    .aria_label(crate::ui_format!("{} 选择 {}", "{} select {}", stamp(*start), text))
+                    .aria_selected(active)
+                    // The grouped glyph buttons provide keyboard access to these same intervals.
+                    .feedback_radius(if active { p.on_accent } else { p.accent }, false, self.reduced, 0.)
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.workshop.glyph = Some(i);
                         s.workshop.message.clear();
@@ -305,7 +410,6 @@ impl AppState {
                                 p.accent,
                                 if now >= *start && now < *end { 75 } else { 27 },
                             ))
-                            .hover(move |d| d.bg(ink(p.accent, 55)))
                     })
                     .when(width * fraction > if compact { 15. } else { 19. }, |d| {
                         d.text_size(px(if compact { 13. } else { 17. }))
@@ -323,7 +427,7 @@ impl AppState {
                     .bg(rgb(p.accent)),
             );
         }
-        let unit = if rest { "器乐间奏".into() } else { unit };
+        let unit = if rest { crate::i18n::text("器乐间奏", "Instrumental").into() } else { unit };
         div()
             .flex()
             .flex_col()
@@ -339,7 +443,7 @@ impl AppState {
                                 .text_color(rgb(p.text))
                                 .truncate()
                                 .child(if rest {
-                                    "器乐间奏".into()
+                                    crate::i18n::text("器乐间奏", "Instrumental").into()
                                 } else {
                                     l.text.clone()
                                 }),
@@ -348,7 +452,7 @@ impl AppState {
                     .child(
                         row()
                             .justify_between()
-                            .child(hint(p, format!("{unit}  ·  起点")))
+                            .child(hint(p, crate::ui_format!("{unit}  ·  起点", "{unit}  ·  Start")))
                             .child(
                                 div()
                                     .text_color(rgb(p.accent))
@@ -368,43 +472,45 @@ impl AppState {
             .when(!rest, |d| {
                 d.child(
                     group()
-                        .when(!compact, |d| d.child(heading(p, "选择字或整行")))
+                        .when(!compact, |d| d.child(heading(p, crate::i18n::text("选择字或整行", "Select a word or line"))))
                         .child(glyphs),
                 )
             })
             .child(
                 group()
-                    .when(!compact, |d| d.child(heading(p, "微调起点 · 毫秒")))
+                    .when(!compact, |d| d.child(heading(p, crate::i18n::text("微调起点 · 毫秒", "Adjust start · ms"))))
                     .child(nudges.when(compact, |d| d.child(hint(p, "ms"))))
                     .child(
                         row()
                             .child(self.workshop_button(
                                 "ws:hear",
-                                "跳到起点",
+                                crate::i18n::text("跳到起点", "Go to start"),
                                 Tinted,
                                 move |s, _, cx| s.commit_lyric_seek(t, cx),
                                 cx,
                             ))
                             .child(self.workshop_button(
                                 "ws:mark",
-                                "对齐播放头",
+                                crate::i18n::text("对齐播放头", "Set to playhead"),
                                 Secondary,
-                                move |s, _, _| {
-                                    if !s.snapshot_matches_track(&s.snap) {
-                                        s.workshop.message = "请先播放本曲".into();
-                                        return;
-                                    }
-                                    let dt = s.lyric_time() - t;
-                                    s.workshop.nudge(dt);
-                                },
+                                |s, _, _| s.mark_workshop_line(false),
                                 cx,
-                            )),
+                            ))
+                            .when(!rest && a.glyph.is_none() && a.next_sung().is_some(), |d| {
+                                d.child(self.workshop_button(
+                                    "ws:mark-next",
+                                    crate::i18n::text("对齐并下一行", "Set and advance"),
+                                    Secondary,
+                                    |s, _, _| s.mark_workshop_line(true),
+                                    cx,
+                                ))
+                            }),
                     ),
             )
             .when(!compact, |d| {
                 d.child(hint(
                     p,
-                    "在时间轴上点选一个字，再微调起唱时间。移动整行会同时移动和声。",
+                    crate::i18n::text("在时间轴上点选一个字，再微调起唱时间。移动整行会同时移动和声。", "Select a word on the timeline to adjust its start. Moving a line also moves its backing vocals."),
                 ))
             })
             .into_any_element()
@@ -417,12 +523,12 @@ impl AppState {
         if let Some(line) = a.lines().get(a.selected) {
             let mut parts = row();
             for (j, (part, name)) in [
-                (None, "无"),
-                (Some("Verse"), "主歌"),
-                (Some("Pre-Chorus"), "预副歌"),
-                (Some("Chorus"), "副歌"),
-                (Some("Bridge"), "桥段"),
-                (Some("Interlude"), "间奏"),
+                (None, crate::i18n::text("无", "None")),
+                (Some("Verse"), crate::i18n::text("主歌", "Verse")),
+                (Some("Pre-Chorus"), crate::i18n::text("预副歌", "Pre-chorus")),
+                (Some("Chorus"), crate::i18n::text("副歌", "Chorus")),
+                (Some("Bridge"), crate::i18n::text("桥段", "Bridge")),
+                (Some("Interlude"), crate::i18n::text("间奏", "Interlude")),
             ]
             .into_iter()
             .enumerate()
@@ -442,10 +548,10 @@ impl AppState {
             }
             let mut voices = row();
             for (j, (agent, name)) in [
-                (None, "原声"),
-                (Some("v1"), "主唱 A"),
-                (Some("v2"), "主唱 B"),
-                (Some("group"), "合唱"),
+                (None, crate::i18n::text("原声", "Original")),
+                (Some("v1"), crate::i18n::text("主唱 A", "Lead A")),
+                (Some("v2"), crate::i18n::text("主唱 B", "Lead B")),
+                (Some("group"), crate::i18n::text("合唱", "Group")),
             ]
             .into_iter()
             .enumerate()
@@ -474,7 +580,7 @@ impl AppState {
             {
                 shot = shot.child(self.workshop_button(
                     ElementId::named_usize("ws:shot", j),
-                    framing.map_or("自动", Framing::name),
+                    framing.map_or(crate::i18n::text("自动", "Auto"), Framing::name),
                     choice(line.framing == framing),
                     move |s, _, _| s.workshop.edit_line(|l| l.framing = framing),
                     cx,
@@ -483,17 +589,17 @@ impl AppState {
             panel = panel
                 .child(
                     group()
-                        .child(heading(p, format!("第 {} 行  ·  段落", a.selected + 1)))
+                        .child(heading(p, crate::ui_format!("第 {} 行  ·  段落", "Line {}  ·  Section", a.selected + 1)))
                         .child(parts),
                 )
-                .child(group().child(heading(p, "演唱者")).child(voices))
+                .child(group().child(heading(p, crate::i18n::text("演唱者", "Voice"))).child(voices))
                 .child(
                     group()
-                        .child(heading(p, "本行构图"))
+                        .child(heading(p, crate::i18n::text("本行构图", "Framing")))
                         .child(shot)
                         .child(hint(
                             p,
-                            "演出主题中生效，经典、手写和减少动效模式沿用原有排版。",
+                            crate::i18n::text("演出主题中生效，经典、手写和减少动效模式沿用原有排版。", "Used by cinematic scenes. Scroll, handwriting and reduced motion keep their own layout."),
                         )),
                 );
         }
@@ -516,7 +622,7 @@ impl AppState {
                 cx,
             ));
         }
-        panel = panel.child(group().child(heading(p, "单曲主题")).child(themes));
+        panel = panel.child(group().child(heading(p, crate::i18n::text("单曲主题", "Track scene"))).child(themes));
         if scene == LyricStyle::Mad {
             let mut elements = row();
             for (i, element) in MadElement::ALL.into_iter().enumerate() {
@@ -532,13 +638,13 @@ impl AppState {
                     cx,
                 ));
             }
-            panel = panel.child(group().child(heading(p, "MAD 元素")).child(elements));
+            panel = panel.child(group().child(heading(p, crate::i18n::text("MAD 元素", "MAD element"))).child(elements));
         }
         let mut performance = row();
         for version in [1u8, 2] {
             performance = performance.child(self.workshop_button(
                 format!("ws:v{version}"),
-                format!("编排 {version}"),
+                crate::ui_format!("编排 {version}", "Take {version}"),
                 choice(a.draft.scene.performance.version.max(1) == version),
                 move |s, _, _| {
                     s.workshop.remember_draft();
@@ -549,9 +655,9 @@ impl AppState {
             ));
         }
         for (i, (value, label)) in [
-            (Intensity::Static, "静态"),
-            (Intensity::Gentle, "柔和"),
-            (Intensity::Standard, "标准"),
+            (Intensity::Static, crate::i18n::text("静态", "Still")),
+            (Intensity::Gentle, crate::i18n::text("柔和", "Gentle")),
+            (Intensity::Standard, crate::i18n::text("标准", "Standard")),
         ]
         .into_iter()
         .enumerate()
@@ -569,7 +675,7 @@ impl AppState {
             ));
         }
         panel
-            .child(group().child(heading(p, "编排与强度")).child(performance))
+            .child(group().child(heading(p, crate::i18n::text("编排与强度", "Motion and arrangement"))).child(performance))
             .into_any_element()
     }
 
@@ -583,19 +689,19 @@ impl AppState {
         let mut sources = vec![];
         if let Some(lyrics) = &s.automatic {
             sources.push((
-                "自动",
+                crate::i18n::text("自动", "Auto"),
                 SavedLyrics {
                     lyrics: lyrics.clone(),
-                    label: "自动匹配".into(),
+                    label: crate::i18n::text("自动匹配", "Auto match").into(),
                 },
             ));
         }
         for (label, source) in [
-            ("已导入", prefs.imported.as_ref()),
-            ("在线", prefs.online.as_ref()),
-            ("已校准", prefs.workshop_copy()),
-            ("已载入", a.imported.as_ref()),
-            ("在线预览", s.preview.as_ref()),
+            (crate::i18n::text("已导入", "Imported"), prefs.source().imported.as_ref()),
+            (crate::i18n::text("在线", "Online"), prefs.source().online.as_ref()),
+            (crate::i18n::text("已校准", "Edited"), prefs.workshop_copy()),
+            (crate::i18n::text("已载入", "Loaded"), a.imported.as_ref()),
+            (crate::i18n::text("在线预览", "Preview"), s.preview.as_ref()),
         ] {
             if let Some(source) = source {
                 sources.push((label, source.clone()));
@@ -617,27 +723,30 @@ impl AppState {
                 cx,
             ));
         }
-        panel = panel.child(group().child(heading(p, "对照来源")).child(list));
+        panel = panel.child(group().child(heading(p, crate::i18n::text("对照来源", "Compare source"))).child(list));
         if let Some(source) = &a.reference {
             let lyrics = source.lyrics.clone();
             let n = lyrics.lines.len();
             let clock = if lyrics.word_timed {
-                "逐字"
+                crate::i18n::text("逐字", "Word timing")
             } else {
-                "逐行"
+                crate::i18n::text("逐行", "Line timing")
             };
             let mut reference = group().child(hint(p, source.label.clone())).child(
                 row()
-                    .child(heading(p, format!("{n} 行 · {clock}")))
+                    .child(heading(p, crate::ui_format!("{n} 行 · {clock}", "{n} lines · {clock}")))
                     .child(self.workshop_button(
                         "ws:replace",
-                        "用此版",
+                        crate::i18n::text("用此版", "Use this"),
                         Tinted,
                         move |s, _, _| {
                             let time = s.lyric_time();
                             let a = &mut s.workshop;
-                            a.remember_draft();
-                            a.draft.lyrics = lyrics.clone();
+                            if !Arc::ptr_eq(&a.draft.lyrics, &lyrics) {
+                                a.remember_draft();
+                                a.draft.lyrics = lyrics.clone();
+                                a.draft.edit_lyrics = true;
+                            }
                             a.select_sung(time);
                             a.tab = Tab::Timing;
                         },
@@ -661,12 +770,16 @@ impl AppState {
                         .cursor_pointer()
                         .rounded(px(9.))
                         .p(px(7.))
-                        .when(i == index, |d| d.bg(ink(p.accent, 31)))
-                        .hover(move |d| d.bg(ink(p.accent, 21)))
+                        .role(gpui::Role::Button)
+                        .aria_label(crate::ui_format!("跳至 {} · {}", "Seek to {} · {}", stamp(t), l.text))
+                        .aria_selected(i == index)
+                        .tab_index(0)
+                        .focus_visible(move |d| d.bg(rgb(p.focus_ring).opacity(0.15)))
+                        .feedback(p.accent, i == index, self.reduced)
                         .child(hint(p, stamp(t)))
                         .child(div().text_size(px(14.)).text_color(rgb(p.text)).child(
                             if l.text == folia_core::INTERLUDE_TEXT {
-                                "器乐间奏".to_owned()
+                                crate::i18n::text("器乐间奏", "Instrumental").to_owned()
                             } else {
                                 l.text.clone()
                             },
@@ -678,16 +791,16 @@ impl AppState {
         } else {
             panel = panel.child(hint(
                 p,
-                "导入歌词，或选取在线版本。对照栏会跟随左侧选中的时间。",
+                crate::i18n::text("导入歌词，或选取在线版本。对照栏会跟随左侧选中的时间。", "Import lyrics or choose an online version. Comparison follows the selected time."),
             ));
         }
         if self.netease.is_some() {
             panel = panel.child(row().child(self.workshop_button(
                 "ws:search",
                 if s.searching {
-                    "正在搜索…"
+                    crate::i18n::text("正在搜索…", "Searching…")
                 } else {
-                    "查找在线版本"
+                    crate::i18n::text("查找在线版本", "Find online lyrics")
                 },
                 Secondary,
                 |s, _, cx| s.search_lyric_versions(cx),
@@ -695,20 +808,24 @@ impl AppState {
             )));
         }
         if s.preview_loading {
-            panel = panel.child(hint(p, "正在载入在线版本…"));
+            panel = panel.child(hint(p, crate::i18n::text("正在载入在线版本…", "Loading online lyrics…")));
         }
         if let Some(status) = &s.status {
             panel = panel.child(hint(p, status.clone()));
         }
-        for (i, song) in s.candidates.iter().enumerate().take(12) {
+        for song in s.candidates.iter().take(12) {
             let target = song.clone();
             panel = panel.child(
                 div()
-                    .id(ElementId::named_usize("ws:version", i))
+                    .id(ElementId::Name(format!("ws:version:{}:{}", song.provider, song.id).into()))
+                    .role(gpui::Role::Button)
+                    .aria_label(crate::ui_format!("试听歌词 {} · {}", "Preview lyrics for {} · {}", song.title, song.artist))
+                    .tab_index(0)
                     .cursor_pointer()
                     .rounded(px(8.))
                     .p(px(6.))
-                    .hover(move |d| d.bg(ink(p.accent, 18)))
+                    .focus_visible(move |d| d.bg(rgb(p.focus_ring).opacity(0.15)))
+                    .feedback_radius(p.accent, false, self.reduced, 8.)
                     .child(heading(p, format!("{} · {}",crate::catalog::short(&song.provider),song.title)).truncate())
                     .child(hint(p, format!("{} · {}", song.artist, song.album)))
                     .on_click(
@@ -724,25 +841,30 @@ impl AppState {
         let mut panel = div().flex().flex_col().gap(px(15.));
         for (i, (name, description, format)) in [
             (
-                "保存为 LRC",
-                "主唱歌词与时间轴，已校准的字时以增强 LRC 导出。",
+                crate::i18n::text("保存歌词草稿", "Save lyric draft"),
+                crate::i18n::text("Forma JSON 保留原文、译文、罗马音、精确字时、和声与分镜。导入后在「对照」中选择「用此版」继续编辑。", "Forma JSON keeps the text, translations, romanization, exact timing, backing vocals and shots. Import it and select “Use this” in Compare to resume editing."),
+                Export::Draft,
+            ),
+            (
+                crate::i18n::text("保存为 LRC", "Save LRC"),
+                crate::i18n::text("主唱歌词与时间轴，已校准的字时以增强 LRC 导出。", "Lead vocals and timing. Edited word timing is saved as enhanced LRC."),
                 Export::Lrc,
             ),
             (
-                "保存为 TTML",
-                "包含字时、段落、演唱者、翻译、罗马音和和声。",
+                crate::i18n::text("保存为 TTML", "Save TTML"),
+                crate::i18n::text("包含字时、段落、演唱者、翻译、罗马音和和声。", "Includes word timing, sections, voices, translations, romanization and harmonies."),
                 Export::Ttml,
             ),
             (
-                "分享演出配置",
-                "保存主题、编排、动效强度和分镜为 JSON，不含歌词、音频或文件路径。",
+                crate::i18n::text("分享演出配置", "Share scene"),
+                crate::i18n::text("保存主题、编排、动效强度和分镜为 JSON，不含歌词、音频或文件路径。", "Save the theme, motion and shots as JSON. Lyrics, music and file paths are excluded."),
                 Export::Scene,
             ),
         ]
         .into_iter()
         .enumerate()
         {
-            if i != 2 && self.workshop.lines().is_empty() {
+            if !matches!(format, Export::Scene) && self.workshop.lines().is_empty() {
                 continue;
             }
             panel = panel.child(
@@ -757,7 +879,7 @@ impl AppState {
                     .child(hint(p, description)),
             );
         }
-        panel.child(hint(p,"导出保留草稿时间，不叠加播放器偏移。请保存为新文件。可通过顶部「导入」载入歌词或配置。")).into_any_element()
+        panel.child(hint(p,crate::i18n::text("导出保留草稿时间，不叠加播放器偏移。请保存为新文件。可通过顶部「导入」载入歌词或配置。", "Export uses draft times without the playback offset. Save to a new file. Use Import to load lyrics or a scene."))).into_any_element()
     }
 
     pub(crate) fn render_workshop(
@@ -769,6 +891,7 @@ impl AppState {
     ) -> AnyElement {
         if self.lyric_sources.ready
             && !self.workshop.dirty
+            && !self.workshop.text_pending(cx)
             && (!self.workshop_matches()
                 || self.workshop.lines().is_empty()
                     && self.lyric_sources.current_lyrics().is_some()
@@ -776,19 +899,23 @@ impl AppState {
         {
             self.load_workshop();
         }
+        let compact = w < 670. || h < 330.;
+        let right_width = w * 0.54 - if compact { 15. } else { 36. };
+        self.prepare_line_editor(right_width, cx);
         let p = self.palette();
         let a = &self.workshop;
-        let compact = w < 670. || h < 330.;
+        let pending = a.text_pending(cx);
+        let dirty = a.dirty || pending;
         if !self.workshop_matches() {
-            let message = if a.dirty {
-                format!(
-                    "已切换歌曲，《{}》的草稿已暂停。可导出草稿或切回原曲继续编辑。",
+            let message = if dirty {
+                crate::ui_format!(
+                    "已切换歌曲，《{}》的草稿已暂停。可导出草稿或切回原曲继续编辑。", "Draft for “{}” paused. Export it or return to that track to continue.",
                     a.title
                 )
             } else if self.lyric_sources.key.is_none() {
-                "请先选择歌曲，再导入歌词或编辑演出。".into()
+                crate::i18n::text("请先选择歌曲，再导入歌词或编辑演出。", "Choose a track to import lyrics or edit a scene.").into()
             } else {
-                "正在读取歌词…".into()
+                crate::i18n::text("正在读取歌词…", "Reading lyrics…").into()
             };
             return div()
                 .w_full()
@@ -799,28 +926,35 @@ impl AppState {
                 .justify_center()
                 .gap(px(10.))
                 .child(hint(p, message))
-                .when(a.dirty, |d| {
+                .when(dirty, |d| {
                     d.child(
                         row()
-                            .child(self.workshop_button(
-                                "ws:rescue",
-                                "导出 TTML",
-                                Secondary,
-                                |s, w, cx| s.workshop_export(Export::Ttml, w, cx),
+                            .when(!a.lines().is_empty(), |d| d.child(self.workshop_button(
+                                "ws:rescue-draft",
+                                crate::i18n::text("保存歌词草稿", "Save lyric draft"),
+                                Tinted,
+                                |s, w, cx| s.workshop_export(Export::Draft, w, cx),
                                 cx,
                             ))
                             .child(self.workshop_button(
+                                "ws:rescue",
+                                crate::i18n::text("导出 TTML", "Export TTML"),
+                                Secondary,
+                                |s, w, cx| s.workshop_export(Export::Ttml, w, cx),
+                                cx,
+                            )))
+                            .child(self.workshop_button(
                                 "ws:config",
-                                "导出配置",
+                                crate::i18n::text("导出配置", "Export scene"),
                                 Secondary,
                                 |s, w, cx| s.workshop_export(Export::Scene, w, cx),
                                 cx,
                             ))
                             .child(self.workshop_button(
                                 "ws:discard",
-                                "放弃草稿",
+                                crate::i18n::text("放弃草稿", "Discard draft"),
                                 Ghost,
-                                |s, _, _| s.load_workshop(),
+                                |s, _, _| s.confirm_workshop_reset(),
                                 cx,
                             )),
                     )
@@ -830,15 +964,17 @@ impl AppState {
         }
         let mut bar = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(if compact { 2. } else { 5. }))
             .flex_none()
             .w_full();
         for (i, (tab, label)) in [
-            (Tab::Compare, "对照"),
-            (Tab::Timing, "校时"),
-            (Tab::Direct, "分镜"),
-            (Tab::Export, "导出"),
+            (Tab::Compare, crate::i18n::text("对照", "Compare")),
+            (Tab::Text, crate::i18n::text("文本", "Text")),
+            (Tab::Timing, crate::i18n::text("校时", "Timing")),
+            (Tab::Direct, crate::i18n::text("分镜", "Shots")),
+            (Tab::Export, crate::i18n::text("导出", "Export")),
         ]
         .into_iter()
         .enumerate()
@@ -847,9 +983,11 @@ impl AppState {
                 ElementId::named_usize("ws:tab", i),
                 label,
                 choice(a.tab == tab),
-                move |s, _, _| {
-                    s.workshop.tab = tab;
-                    s.workshop.message.clear();
+                move |s, _, cx| {
+                    if s.workshop.finish_text(cx) {
+                        s.workshop.tab = tab;
+                        s.workshop.message.clear();
+                    }
                 },
                 cx,
             ));
@@ -858,49 +996,70 @@ impl AppState {
             .child(div().flex_1())
             .child(self.workshop_button(
                 "ws:import",
-                "导入",
+                crate::i18n::text("导入", "Import"),
                 Secondary,
                 |s, win, cx| s.workshop_import(win, cx),
                 cx,
             ))
-            .when(!a.undo.is_empty(), |d| {
+            .when(!a.undo.is_empty() || pending, |d| {
                 d.child(self.workshop_button(
                     "ws:undo",
-                    "撤销",
+                    crate::i18n::text("撤销", "Undo"),
                     Ghost,
-                    |s, _, _| s.workshop.undo(),
+                    |s, _, cx| {
+                        if s.workshop.finish_text(cx) {
+                            s.workshop.undo();
+                        }
+                    },
+                    cx,
+                ))
+            })
+            .when(!pending && !a.redo.is_empty(), |d| {
+                d.child(self.workshop_button(
+                    "ws:redo",
+                    crate::i18n::text("重做", "Redo"),
+                    Ghost,
+                    |s, _, _| s.workshop.redo(),
                     cx,
                 ))
             })
             .child(self.workshop_button(
                 "ws:save",
-                if compact { "保存" } else { "保存到本曲" },
+                if a.message == replace_prompt() {
+                    crate::i18n::text("替换", "Replace")
+                } else if compact {
+                    crate::i18n::text("保存", "Save")
+                } else {
+                    crate::i18n::text("保存到本曲", "Save to track")
+                },
                 Primary,
                 |s, _, cx| {
+                    if !s.workshop.finish_text(cx) {
+                        return;
+                    }
                     if s.workshop.dirty {
                         s.commit_workshop(cx);
                     } else {
-                        s.workshop.message = "当前版本已保存".into();
+                        s.workshop.message = crate::i18n::text("当前版本已保存", "Saved").into();
                     }
                 },
                 cx,
             ));
         let right = match a.tab {
-            Tab::Timing => {
-                self.timing_panel(compact, w * 0.54 - if compact { 15. } else { 36. }, cx)
-            }
+            Tab::Timing => self.timing_panel(compact, right_width, cx),
+            Tab::Text => self.text_panel(compact, cx),
             Tab::Compare => self.compare_panel(cx),
             Tab::Direct => self.direct_panel(cx),
             Tab::Export => self.export_panel(cx),
         };
-        let title = if a.dirty {
-            "校准草稿"
+        let title = if dirty {
+            crate::i18n::text("校准草稿", "Draft")
         } else if self.lyric_sources.preferences.workshop_active() {
-            "工作室校准版"
+            crate::i18n::text("工作室校准版", "Studio edit")
         } else if a.draft.lyrics.word_timed {
-            "逐字歌词"
+            crate::i18n::text("逐字歌词", "Word timing")
         } else {
-            "逐行歌词"
+            crate::i18n::text("逐行歌词", "Line timing")
         };
         let left = div()
             .flex()
@@ -921,7 +1080,7 @@ impl AppState {
                     .flex_none()
                     .px(px(7.))
                     .child(heading(p, title).flex_1().min_w_0().truncate())
-                    .child(hint(p, format!("{} 行", a.lines().len()))),
+                    .child(hint(p, crate::ui_format!("{} 行", "{} lines", a.lines().len()))),
             )
             .child(self.workshop_lines(compact, cx));
         let right = div()
@@ -934,19 +1093,21 @@ impl AppState {
             .child(right);
         let mut status = if !a.message.is_empty() {
             a.message.clone()
-        } else if a.dirty {
-            "草稿仅暂存于本次会话".into()
+        } else if dirty {
+            crate::i18n::text("草稿仅暂存于本次会话", "Draft kept for this session only").into()
         } else if a.tab == Tab::Compare {
-            "导入只用于对照，原文件保留".into()
+            crate::i18n::text("导入只用于对照，原文件保留", "Import to compare. The original stays unchanged.").into()
+        } else if a.tab == Tab::Text {
+            crate::i18n::text("保存到本曲后生效，原文件保留", "Save to track to apply. The original file is kept.").into()
         } else if a.tab == Tab::Direct {
-            "选择歌词行，设置本行构图或整首歌的主题".into()
+            crate::i18n::text("选择歌词行，设置本行构图或整首歌的主题", "Select a lyric line for framing or choose a scene for the song.").into()
         } else if a.tab == Tab::Export {
-            "导出为新文件，保留原件".into()
+            crate::i18n::text("导出为新文件，保留原件", "Export to a new file to keep the original.").into()
         } else {
-            "点击歌词行或时间轴上的字进行校准".into()
+            crate::i18n::text("点击歌词行或时间轴上的字进行校准", "Select a line or word to adjust timing.").into()
         };
         if self.lyric_sources.load_failed {
-            status = "歌词记录读取失败，当前仅可导出".into();
+            status = crate::i18n::text("歌词记录读取失败，当前仅可导出", "Can’t read lyric data. Export only.").into();
         }
         let footer = div()
             .flex()
@@ -957,9 +1118,9 @@ impl AppState {
             .child(self.workshop_button(
                 "ws:play",
                 if self.snap.playing {
-                    "暂停"
+                    crate::i18n::text("暂停", "Pause")
                 } else {
-                    "播放"
+                    crate::i18n::text("播放", "Play")
                 },
                 Tinted,
                 |s, _, cx| s.toggle_play_in(false, cx),
@@ -974,38 +1135,34 @@ impl AppState {
             )
             .child(self.workshop_button(
                 "ws:locate",
-                "定位",
+                crate::i18n::text("定位", "Locate"),
                 Ghost,
-                |s, _, _| {
-                    s.workshop.select_sung(s.lyric_time());
+                |s, _, cx| {
+                    if s.workshop.finish_text(cx) {
+                        s.workshop.select_sung(s.lyric_time());
+                    }
                 },
                 cx,
             ))
             .child(hint(p, status).flex_1().min_w_0().truncate())
-            .when(a.dirty, |d| {
+            .when(dirty, |d| {
                 d.child(self.workshop_button(
                     "ws:reset",
-                    "还原草稿",
+                    crate::i18n::text("还原草稿", "Restore"),
                     Ghost,
-                    |s, _, _| {
-                        if s.workshop.message == "再点一次放弃更改" {
-                            s.load_workshop();
-                        } else {
-                            s.workshop.message = "再点一次放弃更改".into();
-                        }
-                    },
+                    |s, _, _| s.confirm_workshop_reset(),
                     cx,
                 ))
             })
             .when(
-                !a.dirty && self.lyric_sources.preferences.workshop_active(),
+                !dirty && self.lyric_sources.preferences.workshop_active(),
                 |d| {
                     d.child(self.workshop_button(
                         "ws:original",
-                        "切回原版",
+                        crate::i18n::text("切回原版", "Use original"),
                         Ghost,
                         |s, _, cx| {
-                            let choice = s.lyric_sources.preferences.choice;
+                            let choice = s.lyric_sources.preferences.source().choice;
                             s.use_lyric_source(choice, cx);
                             s.load_workshop();
                         },
@@ -1032,15 +1189,24 @@ impl AppState {
             .child(footer)
             .into_any_element()
     }
+
+    fn confirm_workshop_reset(&mut self) {
+        let prompt = crate::i18n::text("再点一次放弃更改", "Click again to discard");
+        if self.workshop.message == prompt {
+            self.load_workshop();
+        } else {
+            self.workshop.message = prompt.into();
+        }
+    }
 }
 
 impl Framing {
     fn name(self) -> &'static str {
         match self {
-            Self::Close => "近景",
-            Self::Wide => "远景",
-            Self::Left => "偏左",
-            Self::Right => "偏右",
+            Self::Close => crate::i18n::text("近景", "Close"),
+            Self::Wide => crate::i18n::text("远景", "Wide"),
+            Self::Left => crate::i18n::text("偏左", "Left"),
+            Self::Right => crate::i18n::text("偏右", "Right"),
         }
     }
 }

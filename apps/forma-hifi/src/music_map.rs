@@ -36,11 +36,11 @@ impl MadElement {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "自动",
-            Self::Sun => "日轮",
-            Self::Orbit => "星轨",
-            Self::Rift => "断层",
-            Self::Tide => "潮汐",
+            Self::Auto => crate::i18n::text("自动", "Auto"),
+            Self::Sun => crate::i18n::text("日轮", "Sun"),
+            Self::Orbit => crate::i18n::text("星轨", "Orbit"),
+            Self::Rift => crate::i18n::text("断层", "Rift"),
+            Self::Tide => crate::i18n::text("潮汐", "Tide"),
         }
     }
 

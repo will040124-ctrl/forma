@@ -146,6 +146,6 @@ cargo run --locked -p forma-hifi -- --library target/hifi-testlib
 
 ## 7. 相关资料
 
-- [前端交接文档](../../FORMA_HIFI_HANDOFF.md)
-- [现有组件覆盖矩阵](../../component-coverage.md)
+- 前端交接文档（本地资料 `FORMA_HIFI_HANDOFF.md`）
+- 组件覆盖矩阵（本地资料 `component-coverage.md`）
 - [原播放器实施计划](../plans/2026-11-30-forma-hifi.md)

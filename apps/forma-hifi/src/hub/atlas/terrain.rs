@@ -4,6 +4,9 @@ use super::world::{Pt, World};
 
 pub(super) const W: usize = 1440;
 pub(super) const H: usize = 648;
+pub(super) const COLORS: [u32; 8] = [
+    0x239d83, 0x4d82c5, 0xe99a37, 0xd56551, 0x946bb5, 0x3d98a4, 0xaf8b61, 0x78848e,
+];
 
 pub(super) struct Shore {
     pub regions: [[f32; 4]; 8],
@@ -46,13 +49,12 @@ impl Shore {
             tones: [[0.; 4]; 8],
             count: world.regions.len(),
         };
-        let colors = [0x239d83_u32, 0x4d82c5, 0xe99a37, 0xd56551, 0x946bb5];
         for (i, r) in world.regions.iter().enumerate() {
             let [cx, cy] = r.center;
             let [a, b] = r.axes;
             out.regions[i] = [cx, cy, 1. / a, 1. / b];
             let [red, green, blue] =
-                [16, 8, 0].map(|s| ((colors[r.color] >> s) & 255) as f32 / 255.);
+                [16, 8, 0].map(|s| ((COLORS[r.color] >> s) & 255) as f32 / 255.);
             out.tones[i] = [red, green, blue, 0.];
             // One headland per quadrant, placed at a real track. Cost per
             // fragment is bounded even for a library of hundreds of albums.

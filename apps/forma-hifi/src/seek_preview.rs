@@ -6,10 +6,10 @@ use std::sync::{
 };
 
 use forma_audio::Decoder;
-use forma_ui::ScrubInspector;
-use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px, rgb, rgba};
+use forma_ui::{GlassSheet, GlassTier, RadiusScale, ScrubInspector};
+use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px, rgb};
 
-use crate::{immersive::DOCK_RESERVE, state::AppState, visual::clock};
+use crate::{immersive::LINE_CLEARANCE, state::AppState, surface_preferences::SurfaceTarget, visual::clock};
 
 #[derive(Default)]
 pub(crate) struct SeekPreview {
@@ -84,15 +84,18 @@ impl AppState {
             self.seek_ui.song = song;
         }
         let seconds = self.transport_duration();
-        if !window.is_window_active()
-            || seconds <= 0.0
+        // A pointer can inspect an inactive player without giving it keyboard
+        // focus. Keep the readout while it is actually on the rail, but do not
+        // start a background file decode for this hover alone.
+        let idle = !window.is_window_active() && self.full_seek_preview.get().is_none();
+        if (idle && !self.over_seek_bar()) || seconds <= 0.0
             || self.immersive.sheet_open
             || self.search_open
         {
             self.seek_ui.inspector.clear();
             return;
         }
-        if self.seek_ui.inspector.point().is_none()
+        if idle || self.seek_ui.inspector.point().is_none()
             || self.seek_ui.request.is_some()
             || self.now_online.is_some()
         {
@@ -133,7 +136,7 @@ impl AppState {
         let width = if line.is_some() {
             268.0
         } else if active {
-            166.0
+            if crate::i18n::wide() { 218.0 } else { 174.0 }
         } else {
             84.0
         };
@@ -150,20 +153,23 @@ impl AppState {
         Some(
             div()
                 .absolute()
-                .bottom(px(DOCK_RESERVE + 5.0))
+                .bottom(px(LINE_CLEARANCE + 5.0))
                 .left(px(x))
                 .w(px(width))
-                .px(px(12.0))
-                .py(px(7.0))
-                .rounded(px(forma_ui::RadiusScale::TILE))
-                .shadow_md()
-                .bg(rgb(palette.surface))
-                .border_1()
-                .border_color(rgba(palette.elevation().cap_border))
+                .px(px(13.0))
+                .py(px(8.0))
+                .rounded(px(RadiusScale::TILE))
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(2.0))
+                .child(
+                    GlassSheet::new("seek:hint:face".into(), GlassTier::Popover)
+                        .material_config(self.surfaces.sheet(SurfaceTarget::Dock, self.reduced))
+                        .backdrop(self.surface_backdrop(self.immersive.stage_visible()))
+                        .radius(RadiusScale::TILE)
+                        .background(palette),
+                )
                 .child(
                     div()
                         .flex()
@@ -181,11 +187,11 @@ impl AppState {
                             d.child(
                                 div()
                                     .text_size(px(10.5))
-                                    .text_color(rgb(palette.text_muted))
+                                    .text_color(rgb(palette.glass_text_muted()))
                                     .child(if point.fine {
-                                        "精细定位 ×0.1"
+                                        crate::i18n::text("精细定位 ×0.1", "Fine seek ×0.1")
                                     } else {
-                                        "上拖精细定位"
+                                        crate::i18n::text("上拖精细定位", "Drag up for fine seek")
                                     }),
                             )
                         }),

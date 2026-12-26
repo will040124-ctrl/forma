@@ -1,6 +1,6 @@
 # Forma UI 2.0 分阶段 Codex 执行任务书
 
-> 使用方式：本任务书对应规格书 [2026-12-05-forma-ui-2.0-glass-and-immersive-spec.md](file:///d:/Forma_UI/docs/superpowers/specs/2026-12-05-forma-ui-2.0-glass-and-immersive-spec.md)。
+> 本任务书对应[玻璃材质与沉浸模式规格书](../specs/2026-12-05-forma-ui-2.0-glass-and-immersive-spec.md)。
 > 按 **Milestone 1 → Milestone 2 → Milestone 3 → Milestone 4** 顺序，每次复制对应里程碑的提示词发给 Codex 即可。每个里程碑完成后跑通对应校验，再进入下一阶段。
 
 ---

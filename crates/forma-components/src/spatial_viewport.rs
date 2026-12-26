@@ -9,7 +9,10 @@ use gpui::{
     prelude::*, px, rgb, rgba,
 };
 
-use crate::material_state::{MaterialState, MaterialSurfaceState};
+use crate::{ControlFeedback, ReliefKind, ReliefMotion};
+use crate::dialog::selected_material;
+use crate::material_state::MaterialState;
+use crate::motion_clock::morph_face;
 use crate::primitives::{Shape, ShapeOutline};
 
 #[derive(Clone)]
@@ -46,6 +49,21 @@ impl SpatialItem {
         self.material = Some(material);
         self
     }
+
+    fn displayed_rect(&self, selection: Option<u64>, scale: f32) -> MorphRect {
+        if selection != Some(self.id) || scale == 1. {
+            return self.rect;
+        }
+        let [x, y] = self.rect.center();
+        let (w, h) = (self.rect.w * scale, self.rect.h * scale);
+        MorphRect::new(x - w * 0.5, y - h * 0.5, w, h)
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct Pan {
+    last: Option<(f32, f32)>,
+    distance: f32,
 }
 
 /// Transformed screen rect for a world-space item.
@@ -118,6 +136,7 @@ pub struct SpatialViewport<V> {
     background: Option<Rc<dyn Fn() -> AnyElement>>,
     follow_zoom: Option<f32>,
     selection_scale: f32,
+    reduced: bool,
     transparent_bg: bool,
     focus: FocusHandle,
     width: f32,
@@ -146,6 +165,7 @@ impl<V: 'static> SpatialViewport<V> {
             background: None,
             follow_zoom: None,
             selection_scale: 1.0,
+            reduced: false,
             transparent_bg: false,
             focus: focus.clone(),
             width: 640.0,
@@ -166,6 +186,11 @@ impl<V: 'static> SpatialViewport<V> {
 
     pub fn selected(mut self, selected: Option<u64>) -> Self {
         self.selected = selected;
+        self
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced = reduced;
         self
     }
 
@@ -236,13 +261,69 @@ impl<V: 'static> SpatialViewport<V> {
         let viewport_id = self.id.clone();
         let width = self.width;
         let height = self.height;
-        let canvas_state = self.canvas;
+        let reduced = self.reduced || cx.reduce_motion();
+        let mut canvas_state = self.canvas;
+        if reduced {
+            canvas_state.settle_to_target();
+        }
         let camera = canvas_state.camera();
         let items = Rc::new(self.items);
         let origin = Rc::new(Cell::new((0.0f32, 0.0f32)));
         let paint_origin = origin.clone();
-        let drag = Rc::new(Cell::new(None::<(f32, f32)>));
-        let moved = Rc::new(Cell::new(0.0f32));
+        let pan = Rc::new(Cell::new(Pan::default()));
+        let retain_pan = pan.clone();
+        let selected_id = self.selected;
+        let scale = self.selection_scale;
+        let pointer_hit = {
+            let origin = origin.clone();
+            let items = items.clone();
+            Rc::new(move |p: gpui::Point<gpui::Pixels>| {
+                let (ox, oy) = origin.get();
+                let screen = [f32::from(p.x) - ox, f32::from(p.y) - oy];
+                items.iter().rev().find_map(|item| {
+                    canvas_state.hit_superellipse(
+                        screen, item.displayed_rect(selected_id, scale), item.exponent,
+                    ).then_some(item.id)
+                })
+            })
+        };
+        let pending = Rc::new(Cell::new(canvas_state));
+        let on_canvas = {
+            let pending = pending.clone();
+            let report = self.on_canvas;
+            Rc::new(move |view: &mut V, mut next: SpatialCanvas, w: &mut Window, cx: &mut Context<V>| {
+                if reduced || cx.reduce_motion() {
+                    next.settle_to_target();
+                }
+                pending.set(next);
+                report(view, next, w, cx);
+            })
+        };
+        let can_select = self.on_select.is_some() || self.follow_zoom.is_some();
+        let can_activate = self.on_activate.is_some();
+        let choose = {
+            let items = items.clone();
+            let pending = pending.clone();
+            let on_canvas = on_canvas.clone();
+            let on_select = self.on_select;
+            let on_activate = self.on_activate;
+            let zoom = self.follow_zoom;
+            Rc::new(move |view: &mut V, index: usize, w: &mut Window, cx: &mut Context<V>| {
+                let item = &items[index];
+                if selected_id == Some(item.id) && let Some(activate) = &on_activate {
+                    activate(view, item.id, w, cx);
+                    return;
+                }
+                if let Some(select) = &on_select {
+                    select(view, item.id, w, cx);
+                }
+                if let Some(zoom) = zoom {
+                    let mut next = pending.get();
+                    next.focus(item.rect.center(), zoom);
+                    on_canvas(view, next, w, cx);
+                }
+            })
+        };
 
         let mut root = div()
             .id(viewport_id.clone())
@@ -255,9 +336,9 @@ impl<V: 'static> SpatialViewport<V> {
             .rounded(px(metrics.card_radius))
             .border_1()
             .border_color(rgba(0x00000000))
-            .focus(move |style| style.border_color(rgb(palette.focus_ring)))
             .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
-            .track_focus(&self.focus);
+            .track_focus(&self.focus.clone().tab_stop(true))
+            .tab_index(0);
         if !self.transparent_bg {
             root = root.bg(rgb(palette.canvas));
         }
@@ -265,7 +346,17 @@ impl<V: 'static> SpatialViewport<V> {
             .child(
                 canvas(
                     move |bounds, _, _| bounds,
-                    move |_outer, bounds, _window, _| {
+                    move |_outer, bounds, window, _| {
+                        // Pan callbacks can repaint the entire stage between
+                        // moves. Retain distance until the eventual click.
+                        window.with_global_id("pan".into(), |id, w| {
+                            w.with_element_state(id, |old: Option<Rc<Cell<Pan>>>, _| {
+                                if let Some(old) = old {
+                                    retain_pan.set(old.get());
+                                }
+                                ((), retain_pan)
+                            })
+                        });
                         paint_origin.set((
                             f32::from(bounds.origin.x),
                             f32::from(bounds.origin.y),
@@ -280,30 +371,21 @@ impl<V: 'static> SpatialViewport<V> {
             root = root.child(background());
         }
 
-        for item in items.iter() {
-            if !canvas_state.is_visible(&item.rect) {
+        for (index, item) in items.iter().enumerate() {
+            let rect = item.displayed_rect(selected_id, scale);
+            if !canvas_state.is_visible(&rect) {
                 continue;
             }
-            let (mut x, mut y, mut w, mut h) = item_screen_rect(&canvas_state, item.rect);
-            if w < 1.0 || h < 1.0 {
+            let (x, y, w, h) = item_screen_rect(&canvas_state, rect);
+            if w < 1. || h < 1. {
                 continue;
             }
-            let selected = self.selected == Some(item.id);
-            if selected && self.selection_scale > 1.0 {
-                let nw = w * self.selection_scale;
-                let nh = h * self.selection_scale;
-                x -= (nw - w) * 0.5;
-                y -= (nh - h) * 0.5;
-                w = nw;
-                h = nh;
-            }
+            let selected = selected_id == Some(item.id);
+            let enabled = can_select || (selected && can_activate);
             let dimmed = self.level == SemanticLevel::Focus && !selected;
-            let exponent = item.exponent.clamp(1.0, 16.0);
-            let fill = if selected {
-                palette.surface_hover
-            } else {
-                palette.card
-            };
+            let exponent = item.exponent.clamp(1., 16.);
+            let fill = if selected { palette.surface_hover } else { palette.card };
+            let motion = ReliefMotion::default();
             let mut card = div()
                 .id(ElementId::Name(format!("{:?}:item:{}", viewport_id, item.id).into()))
                 .absolute()
@@ -311,314 +393,209 @@ impl<V: 'static> SpatialViewport<V> {
                 .top(px(y))
                 .w(px(w))
                 .h(px(h))
-                .role(Role::Button)
+                .role(if enabled { Role::Button } else { Role::Group })
                 .aria_label(item.label.clone())
                 .aria_selected(selected)
-                .on_click(|_, _, _| {})
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_center();
-            card = card.child(
-                Shape::new(w, h, exponent, fill)
-                    .into_element()
-                    .absolute()
-                    .top(px(0.0))
-                    .left(px(0.0)),
-            );
-            if selected {
-                card = card.child(
-                    ShapeOutline::new(w, h, exponent, palette.focus_ring, 1.5)
-                        .into_element()
-                        .absolute()
-                        .top(px(0.0))
-                        .left(px(0.0)),
-                );
-            }
-            if dimmed {
-                card = card.opacity(0.35);
+            if enabled {
+                let id = item.id;
+                let choose = choose.clone();
+                let pan = pan.clone();
+                let hit = pointer_hit.clone();
+                let focus = self.focus.clone();
+                card = card
+                    .cursor_pointer()
+                    .relief_feedback(
+                        palette, selected, reduced, ReliefKind::Inscription, motion.clone(),
+                    )
+                    .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                        match event {
+                            ClickEvent::Keyboard(_) => (),
+                            ClickEvent::Mouse(mouse)
+                                if pan.get().distance > 6. || hit(mouse.down.position) != Some(id) =>
+                            {
+                                return;
+                            }
+                            _ if hit(event.position()) != Some(id) => return,
+                            _ => (),
+                        }
+                        focus.focus(window, cx);
+                        choose(view, index, window, cx);
+                        cx.stop_propagation();
+                    }));
             }
             if let Some(material) = &item.material {
                 debug_assert!(
                     (material.exponent(cx) - exponent).abs() < 0.01,
                     "SpatialItem material exponent must match the item exponent"
                 );
-                let hover = material.clone();
-                let press = material.clone();
-                let release = material.clone();
-                let out = material.clone();
-                card = card
-                    .on_hover(cx.listener(move |_: &mut V, hovered: &bool, _, cx| {
-                        hover.animate(
-                            if *hovered {
-                                MaterialSurfaceState::Hover
-                            } else {
-                                MaterialSurfaceState::Idle
-                            },
-                            cx,
-                        );
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |_: &mut V, _: &MouseDownEvent, _, cx| {
-                            press.animate(MaterialSurfaceState::Press, cx);
-                        }),
-                    )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(move |_: &mut V, _: &MouseUpEvent, _, cx| {
-                            release.animate(MaterialSurfaceState::Hover, cx);
-                        }),
-                    )
-                    .on_mouse_up_out(
-                        MouseButton::Left,
-                        cx.listener(move |_: &mut V, _: &MouseUpEvent, _, cx| {
-                            out.animate(MaterialSurfaceState::Idle, cx);
-                        }),
-                    )
-                    .child(material.layer(metrics.card_radius));
-            }
-
-            if let Some(detail) = &self.detail {
-                card = card.child(detail(item.id, self.level));
+                card = card.child(Shape::new(w, h, exponent, fill).into_element().absolute().inset_0());
+                card = if enabled {
+                    selected_material(card, material.clone(), metrics.card_radius, None, selected, reduced)
+                } else {
+                    card.child(material.layer(metrics.card_radius))
+                };
             } else {
-                let show_label = !item.label.is_empty()
-                    && w > 48.0
-                    && (self.level != SemanticLevel::Collection || selected);
-                if show_label {
-                    card = card.child(
-                        div()
-                            .relative()
-                            .text_size(px((11.0_f32 * camera.zoom * if selected { self.selection_scale } else { 1.0 }).clamp(8.0_f32, 18.0_f32)))
-                            .text_color(rgb(if selected {
-                                palette.text
-                            } else {
-                                palette.text_muted
-                            }))
-                            .max_w(px((w - 12.0).max(10.0)))
-                            .truncate()
-                            .child(item.label.clone()),
-                    );
-                }
+                let light = motion.clone();
+                card = card.child(canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| {
+                        let pose = light.pose();
+                        morph_face(
+                            ControlPalette { card: fill, ..palette },
+                            exponent, pose.press, pose.hover, bounds, window,
+                        );
+                    },
+                ).absolute().inset_0());
+            }
+            if selected {
+                card = card.child(
+                    ShapeOutline::new(w, h, exponent, palette.focus_ring, 1.)
+                        .into_element().absolute().inset_0(),
+                );
+            }
+            if dimmed {
+                card = card.opacity(0.35);
+            }
+            if let Some(detail) = &self.detail {
+                card = card.child(motion.wrap(detail(item.id, self.level)));
+            } else if !item.label.is_empty() && w > 48.
+                && (self.level != SemanticLevel::Collection || selected)
+            {
+                let ink = if selected { palette.text } else { palette.text_muted };
+                let zoom = camera.zoom * if selected { scale } else { 1. };
+                card = card.child(motion.wrap(
+                    div()
+                        .relative()
+                        .text_size(px((11. * zoom).clamp(8., 18.)))
+                        .text_color(rgb(ink))
+                        .max_w(px((w - 12.).max(10.)))
+                        .truncate()
+                        .child(motion.lettering(item.label.clone(), ink, palette)),
+                ));
             }
             root = root.child(card);
         }
 
-        let on_canvas = self.on_canvas.clone();
         let scroll_canvas = on_canvas.clone();
-        let follow_canvas = on_canvas.clone();
-        let key_canvas = on_canvas.clone();
-        let key_follow = on_canvas.clone();
-        let on_select = self.on_select.clone();
-        let key_select = on_select.clone();
-        let on_activate = self.on_activate.clone();
-        let click_activate = on_activate.clone();
-        let key_activate = on_activate.clone();
-        let selected_click = self.selected;
-        let follow_zoom = self.follow_zoom;
-        let selected_key = self.selected;
-        let handle = self.canvas;
-        let items_click = items.clone();
-        let items_keys = items_click.clone();
+        let scroll_pending = pending.clone();
         let origin_wheel = origin.clone();
-        let origin_click = origin.clone();
-
         root = root
-            .on_scroll(cx.listener(
-                move |view: &mut V,
-                      event: &ScrollEvent,
-                      window: &mut Window,
-                      cx: &mut Context<V>| {
-                    let lines = match event.delta {
-                        ScrollDelta::Lines(p) => p.y,
-                        ScrollDelta::Pixels(p) => f32::from(p.y) / 36.0,
-                    };
-                    if lines.abs() < 1e-3 {
-                        return;
-                    }
-                    let (ox, oy) = origin_wheel.get();
-                    let z0 = handle.zoom.target;
-                    let z1 = (z0 * (lines * 0.08).exp()).clamp(handle.min_zoom, handle.max_zoom);
-                    if (z1 - z0).abs() < 1e-4 {
-                        return;
-                    }
-                    let mut next = handle;
-                    next.zoom_at(
-                        z1,
-                        [f32::from(event.position.x) - ox, f32::from(event.position.y) - oy],
-                    );
-                    scroll_canvas(view, next, window, cx);
-                    cx.stop_propagation();
-                },
-            ))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener({
-                    let on_canvas = on_canvas.clone();
-                    let focus = self.focus.clone();
-                    let drag = drag.clone();
-                    let moved = moved.clone();
-                    move |view: &mut V,
-                          event: &MouseDownEvent,
-                          window: &mut Window,
-                          cx: &mut Context<V>| {
-                        focus.focus(window, cx);
-                        drag.set(Some((
-                            f32::from(event.position.x),
-                            f32::from(event.position.y),
-                        )));
-                        moved.set(0.0);
-                        let mut next = handle;
+            .on_scroll(cx.listener(move |view, event: &ScrollEvent, window, cx| {
+                let lines = match event.delta {
+                    ScrollDelta::Lines(p) => p.y,
+                    ScrollDelta::Pixels(p) => f32::from(p.y) / 36.,
+                };
+                if lines.abs() < 1e-3 {
+                    return;
+                }
+                let (ox, oy) = origin_wheel.get();
+                let mut next = scroll_pending.get();
+                let z0 = next.zoom.target;
+                let z1 = (z0 * (lines * 0.08).exp()).clamp(next.min_zoom, next.max_zoom);
+                if (z1 - z0).abs() < 1e-4 {
+                    return;
+                }
+                next.zoom_at(z1, [f32::from(event.position.x) - ox, f32::from(event.position.y) - oy]);
+                scroll_canvas(view, next, window, cx);
+                cx.stop_propagation();
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener({
+                let focus = self.focus;
+                let pan = pan.clone();
+                let pending = pending.clone();
+                let report = on_canvas.clone();
+                move |view, event: &MouseDownEvent, window, cx| {
+                    focus.focus(window, cx);
+                    pan.set(Pan {
+                        last: Some((f32::from(event.position.x), f32::from(event.position.y))),
+                        distance: 0.,
+                    });
+                    let mut next = pending.get();
+                    if next.inertia != [0., 0.] {
                         next.stop_inertia();
-                        on_canvas(view, next, window, cx);
+                        report(view, next, window, cx);
                     }
-                }),
-            )
+                }
+            }))
             .on_mouse_move(cx.listener({
-                let on_canvas = on_canvas.clone();
-                let drag = drag.clone();
-                let moved = moved.clone();
-                move |view: &mut V,
-                      event: &MouseMoveEvent,
-                      window: &mut Window,
-                      cx: &mut Context<V>| {
-                    let Some((lx, ly)) = drag.get() else {
+                let report = on_canvas.clone();
+                let pending = pending.clone();
+                let pan = pan.clone();
+                move |view, event: &MouseMoveEvent, window, cx| {
+                    let mut drag = pan.get();
+                    let Some((lx, ly)) = drag.last else { return };
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        pan.set(Pan::default());
                         return;
-                    };
+                    }
                     let x = f32::from(event.position.x);
                     let y = f32::from(event.position.y);
-                    let dx = x - lx;
-                    let dy = y - ly;
+                    let (dx, dy) = (x - lx, y - ly);
                     if dx.abs() + dy.abs() < 0.01 {
                         return;
                     }
-                    moved.set(moved.get() + (dx * dx + dy * dy).sqrt());
-                    drag.set(Some((x, y)));
-                    let mut next = handle;
+                    drag.distance += dx.hypot(dy);
+                    drag.last = Some((x, y));
+                    pan.set(drag);
+                    let mut next = pending.get();
                     next.pan_by([dx, dy]);
-                    on_canvas(view, next, window, cx);
+                    report(view, next, window, cx);
                 }
             }))
             .on_mouse_up(MouseButton::Left, {
-                let drag = drag.clone();
-                cx.listener(move |_: &mut V, _: &MouseUpEvent, _: &mut Window, _: &mut Context<V>| {
-                    drag.set(None);
-                })
+                let pan = pan.clone();
+                move |_: &MouseUpEvent, _, _| pan.set(Pan { last: None, ..pan.get() })
             })
-            .on_mouse_up_out(MouseButton::Left, {
-                let drag = drag.clone();
-                cx.listener(move |_: &mut V, _: &MouseUpEvent, _: &mut Window, _: &mut Context<V>| {
-                    drag.set(None);
-                })
+            .on_mouse_up_out(MouseButton::Left, move |_: &MouseUpEvent, _, _| {
+                pan.set(Pan { last: None, ..pan.get() });
             })
-            .on_click(cx.listener(move |view: &mut V, event: &ClickEvent, window: &mut Window, cx: &mut Context<V>| {
-                if moved.get() > 6.0 || on_select.is_none() {
+            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                let key = event.keystroke.key.as_str();
+                let index = selected_id.and_then(|id| items.iter().position(|item| item.id == id));
+                if matches!(key, "enter" | "space") {
+                    let target = match index {
+                        Some(i) if can_activate => i,
+                        None if can_select && !items.is_empty() => 0,
+                        _ => return,
+                    };
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        choose(view, target, window, cx);
+                    }
                     return;
                 }
-                let (ox, oy) = origin_click.get();
-                let position = event.position();
-                let local = (
-                    f32::from(position.x) - ox,
-                    f32::from(position.y) - oy,
-                );
-                if let Some(id) = spatial_hit(&handle, &items_click, [local.0, local.1]) {
-                    if selected_click == Some(id) {
-                        if let Some(activate) = click_activate.as_ref() {
-                            activate(view, id, window, cx);
-                            return;
+                if can_select && !items.is_empty() {
+                    let target = match key {
+                        "left" | "up" => index.map(|i| i.saturating_sub(1)),
+                        "right" | "down" => index.map(|i| (i + 1).min(items.len() - 1)),
+                        "home" => Some(0),
+                        "end" => Some(items.len() - 1),
+                        _ => None,
+                    };
+                    if let Some(target) = target {
+                        cx.stop_propagation();
+                        if index != Some(target) {
+                            choose(view, target, window, cx);
                         }
-                    }
-                    if let Some(select) = on_select.as_ref() {
-                        select(view, id, window, cx);
-                    }
-                    for item in items_click.iter() {
-                        if let Some(material) = &item.material {
-                            material.animate(
-                                if item.id == id {
-                                    MaterialSurfaceState::Focus
-                                } else {
-                                    MaterialSurfaceState::Idle
-                                },
-                                cx,
-                            );
-                        }
-                    }
-                    if let Some(zoom) = follow_zoom {
-                        if let Some(item) = items_click.iter().find(|item| item.id == id) {
-                            let mut next = handle;
-                            next.focus(item.rect.center(), zoom);
-                            follow_canvas(view, next, window, cx);
-                        }
+                        return;
                     }
                 }
-            }))
-            .on_key_down(cx.listener({
-                let items = items_keys.clone();
-                let on_select = key_select.clone();
-                let follow = key_follow.clone();
-                move |view: &mut V,
-                      event: &KeyDownEvent,
-                      window: &mut Window,
-                      cx: &mut Context<V>| {
-                    let key = event.keystroke.key.as_str();
-                    if let Some(current) = selected_key
-                        && let Some(index) = items.iter().position(|item| item.id == current)
-                    {
-                        if matches!(key, "enter" | "space") {
-                            cx.stop_propagation();
-                            if let Some(activate) = key_activate.as_ref() {
-                                activate(view, current, window, cx);
-                            }
-                            return;
-                        }
-                        let target = match key {
-                            "left" | "up" => Some(index.saturating_sub(1)),
-                            "right" | "down" => Some((index + 1).min(items.len() - 1)),
-                            "home" => Some(0),
-                            "end" => Some(items.len().saturating_sub(1)),
-                            _ => None,
-                        };
-                        if let Some(target) = target {
-                            cx.stop_propagation();
-                            if target != index {
-                                let id = items[target].id;
-                                if let Some(select) = on_select.as_ref() {
-                                    select(view, id, window, cx);
-                                }
-                                for item in items.iter() {
-                                    if let Some(material) = &item.material {
-                                        material.animate(
-                                            if item.id == id {
-                                                MaterialSurfaceState::Focus
-                                            } else {
-                                                MaterialSurfaceState::Idle
-                                            },
-                                            cx,
-                                        );
-                                    }
-                                }
-                                if let Some(zoom) = follow_zoom {
-                                    let mut next = handle;
-                                    next.focus(items[target].rect.center(), zoom);
-                                    follow(view, next, window, cx);
-                                }
-                            }
-                            return;
-                        }
-                    }
-                    let mut next = handle;
-                    match key {
-                        "left" => next.pan_by([40.0, 0.0]),
-                        "right" => next.pan_by([-40.0, 0.0]),
-                        "up" => next.pan_by([0.0, 40.0]),
-                        "down" => next.pan_by([0.0, -40.0]),
-                        "plus" | "=" => next.zoom_to(handle.zoom.target * 1.1),
-                        "minus" => next.zoom_to(handle.zoom.target / 1.1),
-                        _ => return,
-                    }
-                    cx.stop_propagation();
-                    key_canvas(view, next, window, cx);
+                let mut next = pending.get();
+                match key {
+                    "left" => next.pan_by([40., 0.]),
+                    "right" => next.pan_by([-40., 0.]),
+                    "up" => next.pan_by([0., 40.]),
+                    "down" => next.pan_by([0., -40.]),
+                    "plus" | "=" => next.zoom_to(next.zoom.target * 1.1),
+                    "minus" => next.zoom_to(next.zoom.target / 1.1),
+                    _ => return,
                 }
+                cx.stop_propagation();
+                on_canvas(view, next, window, cx);
             }));
 
         root.child(

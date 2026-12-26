@@ -1,5 +1,6 @@
 //! A station borrows the normal scoped queue and its transport controls.
 //! Only the original return point is retained across subsequent station changes.
+use crate::i18n::text as t;
 use super::*;
 use crate::sonic::Profile;
 use forma_library::Track;
@@ -133,10 +134,10 @@ impl AppState {
         let station = self.radio.0.as_ref()?;
         let track = self.tracks.get(index)?;
         Some(match station.reason(track)? {
-            Reason::Seed => "电台起点",
-            Reason::Selected => "来自地图选区",
-            Reason::Favorite => "声音相近 · 已收藏",
-            Reason::Recent => "声音相近 · 近 30 天完整听过",
+            Reason::Seed => t("电台起点", "Radio seed"),
+            Reason::Selected => t("来自地图选区", "From your map selection"),
+            Reason::Favorite => t("声音相近 · 已收藏", "Similar sound · Liked"),
+            Reason::Recent => t("声音相近 · 近 30 天完整听过", "Similar sound · Played in full in the last 30 days"),
             // Preserve the original explanation across rescans and cache eviction.
             Reason::Similar(a, b) => a.reason(b),
         })
@@ -285,7 +286,7 @@ impl AppState {
         if selected.iter().any(|&i| self.sonic.profile(i).is_none()) {
             self.analyze_tracks(selected, cx);
             self.show_toast(
-                "请等所选歌曲分析完成后再启动电台",
+                t("请等所选歌曲分析完成后再启动电台", "Wait for analysis to finish before starting radio"),
                 self.palette().text_muted,
                 cx,
             );
@@ -297,7 +298,7 @@ impl AppState {
             .any(|(_, why)| matches!(why, Reason::Similar(..)))
         {
             self.show_toast(
-                "暂无选区以外的推荐，可以直接播放选区",
+                t("暂无选区以外的推荐，可以直接播放选区", "No other matches. You can play the selection directly."),
                 self.palette().text_muted,
                 cx,
             );
@@ -315,8 +316,8 @@ impl AppState {
                 Some((
                     i,
                     match r {
-                        Reason::Favorite => "声音相近 · 已收藏",
-                        Reason::Recent => "声音相近 · 最近听过",
+                        Reason::Favorite => t("声音相近 · 已收藏", "Similar sound · Liked"),
+                        Reason::Recent => t("声音相近 · 最近听过", "Similar sound · Recently played"),
                         Reason::Similar(a, b) => a.reason(b),
                         _ => return None,
                     },
@@ -362,9 +363,9 @@ impl AppState {
         let order = self.radio_order(seed, selection);
         if order.len() < 2 {
             let message = if selection.is_empty() {
-                "暂时没有可播的相似曲目，请先分析更多本地歌曲"
+                t("暂时没有可播的相似曲目，请先分析更多本地歌曲", "Analyze more local tracks to find similar music")
             } else {
-                "请在地图上选择至少两首不同的歌曲"
+                t("请在地图上选择至少两首不同的歌曲", "Select at least two different tracks on the map")
             };
             self.show_toast(message, self.palette().text_muted, cx);
             return;
@@ -396,7 +397,7 @@ impl AppState {
                 self.refresh_playback_successor();
             }
             self.save_queue(false);
-            self.show_toast(format!("已加入 {count} 首在线歌曲"),self.palette().accent,cx);
+            self.show_toast(crate::ui_format!("已加入 {count} 首在线歌曲", "Online tracks queued · {count}"),self.palette().accent,cx);
         }else{
             let snapshot=self.engine.snapshot();
             self.sync_gapless_track(&snapshot,cx);
@@ -429,7 +430,7 @@ impl AppState {
         }));
         self.save_queue(false);
         self.show_toast(
-            format!("已将 {count} 首加入原队列"),
+            crate::ui_format!("已将 {}加入原队列", "Added to original queue · {}", crate::i18n::tracks(count)),
             self.palette().accent,
             cx,
         );
@@ -484,12 +485,12 @@ impl AppState {
         }
         if order.len() > 1 {
             let label = if matches!(reason, Reason::Selected) {
-                "音乐地图"
+                t("音乐地图", "Music Map")
             } else {
-                "私人电台"
+                t("私人电台", "My radio")
             };
             self.show_toast(
-                format!("{label} · {} 首", order.len()),
+                format!("{label} · {}", crate::i18n::tracks(order.len())),
                 self.palette().accent,
                 cx,
             );
@@ -508,7 +509,7 @@ impl AppState {
         let missing = local.is_none() && matches!(saved.current, Some(QueueTrack::Local(..)));
         if missing && self.scan_rx.is_some() {
             self.show_toast(
-                "正在扫描曲库，请稍后返回原队列",
+                t("正在扫描曲库，请稍后返回原队列", "Library scan in progress. Restore the queue when it finishes."),
                 self.palette().text_muted,
                 cx,
             );
@@ -590,9 +591,9 @@ impl AppState {
         self.save_queue(false);
         self.refresh_playback_successor();
         let message = if missing {
-            "原曲暂时不可用，已保留在待播首位"
+            t("原曲暂时不可用，已保留在待播首位", "Original track unavailable. It remains first in the queue.")
         } else {
-            "已返回原队列"
+            t("已返回原队列", "Original queue restored")
         };
         self.show_toast(message, self.palette().accent, cx);
     }
@@ -835,6 +836,7 @@ mod tests {
             s.shuffle_played.insert(47);
             let mut snap = s.engine.snapshot();
             snap.playing = false;
+            snap.source = s.engine.current_source();
             snap.track = s.tracks[1].path.clone();
             snap.position = 45.25;
             snap.ended = false;
@@ -850,6 +852,7 @@ mod tests {
             assert_eq!(s.manual_queue.len(), 1);
             assert!(s.itinerary.previous.is_empty());
             Arc::make_mut(s.radio.0.as_mut().unwrap()).original = Arc::new(saved);
+            snap.source = s.engine.current_source();
             snap.track = s.tracks[4].path.clone();
             snap.first_output_at = Some(Instant::now());
             s.record_output(&snap, cx);
@@ -871,6 +874,7 @@ mod tests {
                 s.last_checkpoint,
                 Some(LastSession::Local(_, 45.25, Some(188.)))
             ));
+            snap.source = s.engine.current_source();
             snap.track = s.tracks[5].path.clone();
             snap.first_output_at = Some(Instant::now());
             s.record_output(&snap, cx);
@@ -891,6 +895,9 @@ mod tests {
         let (_events,rx)=mpsc::channel();
         state.update(cx, |s,cx|{
             catalog(s);
+            // The live map is built only from the user's added providers.
+            s.sources.selection.select("qq");
+            s.sources.selection.select("netease");
             let seed=crate::catalog::fixture("netease","71","One","J",126.);
             let other=crate::catalog::fixture("qq","71","Two","G",188.);
             s.online_queue=vec![seed.clone()];

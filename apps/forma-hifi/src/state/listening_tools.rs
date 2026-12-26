@@ -86,7 +86,7 @@ impl AppState {
                 }
                 self.engine.command(Command::Pause);
                 self.checkpoint_playback(playback);
-                self.show_toast("定时结束，播放已暂停", self.palette().accent, cx);
+                self.show_toast(crate::i18n::text("定时结束，播放已暂停", "Sleep timer ended. Playback paused."), self.palette().accent, cx);
                 return true;
             }
             if self.listening.last_second != Some(left) {
@@ -107,9 +107,7 @@ impl AppState {
             if !self.manual_queue.is_empty() {
                 self.play_next_manual(cx);
             } else if !self.online_queue.is_empty() {
-                self.online_queue_pos += 1;
-                let song = self.online_queue[self.online_queue_pos].clone();
-                self.send_play(song, false, cx);
+                self.play_online_at(self.online_queue_pos + 1, false, cx);
             } else if let Some(index) = self.selected {
                 self.play_index_in(index + 1, false, cx);
             }
@@ -117,7 +115,7 @@ impl AppState {
         }
         self.listening.stop = None;
         self.checkpoint_playback(&self.engine.snapshot());
-        self.show_toast("已按计划停止播放", self.palette().accent, cx);
+        self.show_toast(crate::i18n::text("已按计划停止播放", "Playback stopped as scheduled."), self.palette().accent, cx);
         true
     }
 
@@ -146,6 +144,7 @@ impl AppState {
             };
             return next.is_some_and(|u| {
                 t.provider == u.provider
+                    && self.can_start_online(u)
                     && match (&t.album_id, &u.album_id) {
                         (Some(a), Some(b)) => a == b,
                         _ => !t.album.is_empty() && t.album == u.album,
@@ -158,7 +157,7 @@ impl AppState {
     pub(crate) fn mark_section(&mut self, end: bool, cx: &mut Context<Self>) {
         let snap = self.engine.snapshot();
         if !self.snapshot_matches_track(&snap) || self.selected.is_none() || snap.duration <= 0. {
-            self.show_toast("请先播放可定位的本地曲目", self.palette().text_muted, cx);
+            self.show_toast(crate::i18n::text("请先播放可定位的本地曲目", "Play a local track that supports seeking."), self.palette().text_muted, cx);
             return;
         }
         let at = self.position_with_seek(&snap).clamp(0., snap.duration);
@@ -173,14 +172,14 @@ impl AppState {
         let Some(a) = self.listening.a else { return };
         if at - a < 0.25 {
             self.show_toast(
-                "B 点应在 A 点之后至少 0.25 秒",
+                crate::i18n::text("B 点应在 A 点之后至少 0.25 秒", "Set B at least 0.25 seconds after A."),
                 self.palette().text_muted,
                 cx,
             );
             return;
         }
         if matches!(self.listening.stop, Some(StopAt::Track | StopAt::Album)) {
-            self.show_toast("请先取消播完停止", self.palette().text_muted, cx);
+            self.show_toast(crate::i18n::text("请先取消播完停止", "Turn off the sleep timer first."), self.palette().text_muted, cx);
             return;
         }
         let Some(t) = self.current_track() else {

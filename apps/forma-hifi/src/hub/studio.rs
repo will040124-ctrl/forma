@@ -1,11 +1,15 @@
 //! The date is typeset on the same glass as the controls. On expansion
 //! the number glides inwards, making room for the station action.
+use forma_ui::ControlFeedback as _;
+use crate::i18n::text as t;
 use super::*;
 use crate::netease::discover::Purpose;
 use crate::state::studio::{Pick, Report, Section, Selection};
 use chrono::Datelike;
 use gpui::point;
 use std::sync::Arc;
+
+mod recordings;
 
 const SECTIONS: [Section; 5] = [
     Section::Today,
@@ -61,6 +65,7 @@ fn date_type(day: String, ink: u32, open: f32, travel: f32) -> impl IntoElement 
 impl AppState {
     pub(super) fn show_studio(&mut self, section: Section, cx: &mut Context<Self>) {
         self.studio.section = section;
+        self.studio.expanded_saved = None;
         self.studio.limit = 50;
         self.hub_playlist = None;
         self.hub_recommendations_scroll
@@ -78,10 +83,11 @@ impl AppState {
             .iter()
             .position(|section| *section == self.studio.section)
             .unwrap_or(0);
-        let labels = if width < 520. {
-            ["今日", "收藏", "相似", "报告", "歌单"]
+        let wide = if crate::i18n::wide() { 620. } else { 520. };
+        let labels = if width < wide {
+            [t("今日", "Today"), t("收藏", "Saved"), t("相似", "Similar"), t("报告", "Stats"), t("歌单", "Lists")]
         } else {
-            ["今日推荐", "本机收藏", "相似歌曲", "听歌报告", "推荐歌单"]
+            [t("今日推荐", "Daily picks"), t("本机收藏", "Favorites"), t("相似歌曲", "Similar tracks"), t("听歌报告", "Listening report"), t("推荐歌单", "Playlist picks")]
         };
         let filters = Tabs::new(
             "studio:section".into(),
@@ -110,45 +116,45 @@ impl AppState {
         let section = self.studio.section;
         let now = chrono::Local::now();
         let day = now.format("%d").to_string();
-        let weekday = ["一", "二", "三", "四", "五", "六", "日"]
-            [now.weekday().num_days_from_monday() as usize];
         let (title, tag) = match section {
             Section::Saved => (
-                "本机收藏".to_owned(),
-                format!(
-                    "{} 首 · 仅保存在这台设备",
-                    selection.map_or_else(
-                        || self.playlist_store.favorites.len() + self.saved_online().len(),
-                        |s| s.saved.len()
-                    )
+                t("本机收藏", "Favorites").to_owned(),
+                selection.map_or_else(
+                    || {
+                        crate::ui_format!(
+                            "{} 个收藏版本", "Saved versions · {}",
+                            self.playlist_store.favorites.len() + self.saved_online().len()
+                        )
+                    },
+                    |s| crate::ui_format!("{} 首 · {} 个版本", "Tracks {} · Versions {}", s.saved.len(), s.saved_version_count()),
                 ),
             ),
             Section::Related => (
                 selection
                     .and_then(|s| s.seed.as_ref())
-                    .map_or("相似歌曲".into(), |p| p.title.clone()),
+                    .map_or(t("相似歌曲", "Similar tracks").into(), |p| p.title.clone()),
                 selection
                     .and_then(|s| s.seed.as_ref())
-                    .map_or("从正在听的歌出发".into(), |p| {
-                        format!("从 {} 出发", p.artist)
+                    .map_or(t("从正在听的歌出发", "Based on what’s playing").into(), |p| {
+                        crate::ui_format!("从 {} 出发", "Inspired by {}", p.artist)
                     }),
             ),
             Section::Report => (
-                "听歌报告".into(),
-                format!(
-                    "最近 {} 天 · 本机记录",
+                t("听歌报告", "Listening report").into(),
+                crate::ui_format!(
+                    "最近 {} 天 · 本机记录", "Last {} days · On this device",
                     [7, 30, 365][self.studio.period.min(2)]
                 ),
             ),
             _ => (
-                "今日推荐".into(),
+                t("今日推荐", "Daily picks").into(),
                 if self.mixed_fm() {
-                    format!("混合漫游 · {}", self.fm_caption())
+                    crate::ui_format!("混合漫游 · {}", "Mix · {}", self.fm_caption())
                 } else if self.sources.selection.added.is_empty() {
-                    "本地曲库与聆听偏好".into()
+                    t("本地曲库与聆听偏好", "Your library and listening habits").into()
                 } else {
-                    format!(
-                        "本地曲库  /  {} 个在线平台",
+                    crate::ui_format!(
+                        "本地曲库  /  {} 个在线平台", "Library  /  Sources {}",
                         self.sources.selection.added.len()
                     )
                 },
@@ -165,6 +171,11 @@ impl AppState {
             (width * 0.57 - inset).min(lerp(width, height * 0.78 + 50., inner))
         } else {
             width - inset * 2.
+        };
+        let font = if crate::i18n::wide() && is_day {
+            font.min((measure / 5.4).max(12.))
+        } else {
+            font
         };
         let gap = (height * 0.056).clamp(2., 11.);
         let stack = height > 45. && width > 129.;
@@ -201,7 +212,9 @@ impl AppState {
                                 .line_height(px((font * 0.57).clamp(13., 20.)))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.text_muted))
-                                .child(format!("{} 月   ·   周{}", now.month(), weekday)),
+                                .child(crate::i18n::month_weekday(
+                                    now.month(), now.weekday().num_days_from_monday(),
+                                )),
                         )
                         .when(width >= 210., |s| {
                             s.child(
@@ -255,9 +268,25 @@ impl AppState {
                 )
             });
         if expanded && width > 765. && section == Section::Today {
+            let label = if self.mixed_fm() {
+                t("停止补歌", "Stop adding")
+            } else if self.studio.pending == Some(Purpose::Start) {
+                t("取消加载", "Cancel")
+            } else {
+                t("混合漫游", "Play mix")
+            };
+            let motion = ReliefMotion::default();
+            let content = div()
+                .flex().items_center().gap(px(6.))
+                .child(Icon::builtin(IconKind::Shuffle, 13., p.text)
+                    .relief(motion.clone(), p).into_element())
+                .child(motion.lettering(label, p.text, p));
             art = art.child(
                 div()
                     .id("studio:art:roam")
+                    .role(gpui::Role::Button)
+                    .aria_label(label)
+                    .tab_index(0)
                     .absolute()
                     .top(px((height - 31.) * 0.5))
                     .right(px(6.))
@@ -265,22 +294,14 @@ impl AppState {
                     .rounded_full()
                     .h(px(31.))
                     .px(px(15.))
-                    .bg(rgba(p.elevation().cap_bg))
                     .text_color(rgb(p.text))
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .flex()
-                    .gap(px(6.))
                     .items_center()
-                    .hover(move |d| d.bg(rgba(p.elevation().cap_hover)))
-                    .child(Icon::builtin(IconKind::Shuffle, 13., p.text).into_element())
-                    .child(if self.mixed_fm() {
-                        "停止补歌"
-                    } else if self.studio.pending == Some(Purpose::Start) {
-                        "取消加载"
-                    } else {
-                        "混合漫游"
-                    })
+                    .focus_visible(move |d| d.bg(rgb(p.focus_ring).opacity(0.16)))
+                    .relief_feedback(p, false, self.reduced, ReliefKind::Inscription, motion.clone())
+                    .child(motion.wrap(content))
                     .on_click(cx.listener(|s, _, _, cx| {
                         cx.stop_propagation();
                         s.toggle_station(cx);
@@ -292,7 +313,7 @@ impl AppState {
     fn toggle_station(&mut self, cx: &mut Context<Self>) {
         if self.mixed_fm() {
             self.stop_personal_fm();
-            self.studio.message = "已停止补歌，当前队列仍会继续播放".into();
+            self.studio.message = t("已停止补歌，当前队列仍会继续播放", "Stopped adding tracks. Your queue will keep playing.").into();
             cx.notify();
         } else if self.studio.pending == Some(Purpose::Start) {
             self.cancel_discovery(cx);
@@ -348,26 +369,42 @@ impl AppState {
         if rows.is_empty() {
             body = body.child(div().py(px(12.)).child(subtitle(
                 match section {
-                    Section::Saved => "在搜索结果或播放器点爱心，即可收藏到本机",
-                    Section::Related => "暂时没有合适的曲目，试试查找同歌手作品",
-                    Section::Report => "开始听歌后，会在这里显示你的常听歌曲",
-                    _ => "导入本地音乐，或从已添加的平台获取推荐",
+                    Section::Saved => t("在搜索结果或播放器点爱心，即可收藏到本机", "Tap the heart in search results or the player to save a favorite"),
+                    Section::Related => t("暂时没有合适的曲目，试试查找同歌手作品", "No matches yet. Try more by this artist."),
+                    Section::Report => t("开始听歌后，会在这里显示你的常听歌曲", "Your top tracks will appear here as you listen"),
+                    _ => t("导入本地音乐，或从已添加的平台获取推荐", "Import music or get picks from your connected sources"),
                 },
                 self.palette(),
             )));
         } else {
             let cols = if avail > 912. { 2 } else { 1 };
             let limit = self.studio.limit.max(50).min(rows.len());
+            let scroll = if progress > 0.99 {
+                (-f32::from(self.hub_recommendations_scroll.offset().y)).max(0.)
+            } else {
+                0.
+            };
+            // Reports and expanded versions insert variable-height content.
+            // Fixed-height sections reserve a full row even when its artwork,
+            // labels and controls are far offscreen.
+            let fixed_rows = section != Section::Report && self.studio.expanded_saved.is_none();
+            #[cfg(test)]
+            let fixed_rows = fixed_rows && !self.studio.draw_all_rows;
+            let viewport = (h - 2. * pad - 53. * content).max(0.);
             let mut table = div().w_full().flex_none().flex().flex_col().gap(px(2.));
             for chunk in (0..limit).step_by(cols) {
                 let mut line = div().flex().w_full().flex_none().gap(px(16.));
+                let visible = !fixed_rows || row_might_show(chunk / cols, scroll, height, viewport);
                 for i in chunk..chunk + cols {
-                    if let Some(item) = rows.get(i) {
+                    if i < limit
+                        && let Some(item) = rows.get(i)
+                    {
                         line = line.child(self.studio_row(
                             i,
                             item,
                             selection.clone(),
                             (avail - 16. * (cols - 1) as f32) / cols as f32,
+                            visible,
                             cx,
                         ));
                     } else {
@@ -375,20 +412,28 @@ impl AppState {
                     }
                 }
                 table = table.child(line);
+                if section == Section::Saved
+                    && let Some(i) = self.studio.expanded_saved
+                    && (chunk..chunk + cols).contains(&i)
+                    && let Some(versions) = selection.saved_versions.get(&i)
+                {
+                    table =
+                        table.child(self.saved_recording_panel(i, versions, &selection, avail, cx));
+                }
             }
             body = body.child(table);
             if rows.len() > limit {
                 body = body.child(
                     Button::new(
                         "studio:more".into(),
-                        format!("显示更多 · 余 {} 首", rows.len() - limit),
+                        crate::ui_format!("显示更多 · 余 {} 首", "More · {} left", rows.len() - limit),
                     )
                     .variant(ButtonVariant::Ghost)
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.studio.limit = s.studio.limit.max(50) + 50;
                         cx.notify();
                     }))
-                    .into_element(self.palette(), self.metrics()),
+                    .into_animated_element(self.palette(), self.metrics(), self.reduced),
                 );
             }
         }
@@ -436,33 +481,33 @@ impl AppState {
         let mut area = div().flex().flex_col().gap(px(7.)).w_full().flex_none();
         let mut actions = div().w_full().flex().items_center().flex_wrap().gap(px(7.));
         let section = self.studio.section;
-        if !items.is_empty() {
+        let playable = section != Section::Saved || selection.saved_unavailable < items.len();
+        if !items.is_empty() && playable {
             let page = selection.clone();
             actions = actions.child(
                 Button::new(
                     "studio:play".into(),
                     if section == Section::Report {
-                        "重听常听歌曲"
+                        t("重听常听歌曲", "Replay top tracks")
                     } else {
-                        "播放全部"
+                        t("播放全部", "Play all")
                     },
                 )
                 .leading_icon(IconSource::builtin(IconKind::Play), 12.)
                 .variant(ButtonVariant::Primary)
-                .pill()
                 .on_click(cx.listener(move |s, _, _, cx| {
                     cx.stop_propagation();
                     s.play_history_queue(page.queue(section, 0), cx);
                 }))
-                .into_element(p, m),
+                .into_animated_element(p, m, self.reduced),
             );
         }
         if section == Section::Report {
             actions = actions.child(
                 ChipGroup::new(
                     "studio:report:range".into(),
-                    "统计周期",
-                    ["7 天", "30 天", "365 天"]
+                    t("统计周期", "Period"),
+                    [t("7 天", "7 days"), t("30 天", "30 days"), t("365 天", "365 days")]
                         .into_iter()
                         .enumerate()
                         .map(|(i, name)| {
@@ -479,21 +524,45 @@ impl AppState {
                 )
                 .selection(ChipSelection::Single)
                 .compact(true)
-                .into_element(p, m),
+                .into_animated_element(p, m, self.reduced),
             );
         } else if section == Section::Saved {
+            if playable {
+                let page = selection.clone();
+                actions = actions.child(
+                    Button::new("studio:save-list".into(), t("存为歌单", "Save playlist"))
+                        .variant(ButtonVariant::Tinted)
+                        .disabled(!self.can_save_collection(cx))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.save_collection_playlist(page.queue(Section::Saved, 0), cx);
+                        }))
+                        .into_animated_element(p, m, self.reduced),
+                );
+            }
             actions = actions
                 .child(
-                    Button::new("studio:search".into(), "搜索歌曲")
+                    Button::new("studio:search".into(), t("搜索歌曲", "Search"))
                         .variant(ButtonVariant::Tinted)
-                        .pill()
                         .on_click(cx.listener(|s, _, _, cx| {
                             cx.stop_propagation();
                             s.open_search(cx);
                         }))
-                        .into_element(p, m),
+                        .into_animated_element(p, m, self.reduced),
                 )
-                .child(subtitle("爱心保存在本机，平台喜欢在搜索详情中单独设置", p));
+                .child(subtitle(
+                    if selection.saved_unavailable > 0 {
+                        crate::ui_format!(
+                            "{} 首未添加音源，播放和存为歌单时会跳过", "Missing sources · {} skipped during playback and saving",
+                            selection.saved_unavailable
+                        )
+                    } else if selection.saved_versions.is_empty() {
+                        t("收藏仅保存在本机", "Favorites are stored on this device").into()
+                    } else {
+                        t("同一录音只播一次，展开版本可设置首选", "Each recording plays once. Expand versions to choose a preferred one.").into()
+                    },
+                    p,
+                ));
         } else {
             let related = section == Section::Related;
             let artist = selection
@@ -503,18 +572,17 @@ impl AppState {
             let loading = self.studio.pending.is_some();
             let ready = !self.sources.selection.added.is_empty();
             let action = if loading {
-                "取消请求"
+                t("取消请求", "Cancel")
             } else if !ready {
-                "添加音乐源"
+                t("添加音乐源", "Add source")
             } else if related {
-                "查找同歌手作品"
+                t("查找同歌手作品", "More by artist")
             } else {
-                "获取平台推荐"
+                t("获取平台推荐", "Get picks")
             };
             actions = actions.child(
                 Button::new("studio:request".into(), action)
                     .variant(ButtonVariant::Tinted)
-                    .pill()
                     .disabled(!loading && related && artist.is_empty())
                     .on_click(cx.listener(move |s, _, _, cx| {
                         cx.stop_propagation();
@@ -533,35 +601,34 @@ impl AppState {
                             );
                         }
                     }))
-                    .into_element(p, m),
+                    .into_animated_element(p, m, self.reduced),
             );
             if width <= 765. && !related {
                 actions = actions.child(
                     Button::new(
                         "studio:roam".into(),
                         if self.mixed_fm() {
-                            "停止补歌"
+                            t("停止补歌", "Stop adding")
                         } else {
-                            "混合漫游"
+                            t("混合漫游", "Play mix")
                         },
                     )
                     .variant(ButtonVariant::Secondary)
-                    .pill()
                     .on_click(cx.listener(|s, _, _, cx| {
                         cx.stop_propagation();
                         s.toggle_station(cx)
                     }))
-                    .into_element(p, m),
+                    .into_animated_element(p, m, self.reduced),
                 );
             }
             let msg = if loading {
-                "正在从已添加的平台选歌…".to_owned()
+                t("正在从已添加的平台选歌…", "Finding tracks from connected sources…").to_owned()
             } else if !self.studio.message.is_empty() {
                 self.studio.message.clone()
             } else if related {
-                "参考歌手、专辑与本地声音分析".into()
+                t("参考歌手、专辑与本地声音分析", "Based on artist, album and local audio analysis").into()
             } else {
-                format!("{} 首 · 根据收藏与聆听记录排序", items.len())
+                crate::ui_format!("{} · 根据收藏与聆听记录排序", "{} · Ranked by likes and listening history", crate::i18n::tracks(items.len()))
             };
             actions = actions.child(subtitle(msg, p));
         }
@@ -574,17 +641,29 @@ impl AppState {
         item: &Pick,
         page: Arc<Selection>,
         width: f32,
+        visible: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette();
         let m = self.metrics();
         let section = self.studio.section;
         let track = item.track.clone();
+        let available = item.available;
+        let version_count = if section == Section::Saved {
+            page.saved_versions.get(&index).map_or(1, Vec::len)
+        } else {
+            1
+        };
         let mut row = div()
-            .id(ElementId::named_usize("studio:pick", index))
+            .id(ElementId::Name(format!("studio:pick:{section:?}:{index}").into()))
             .role(gpui::Role::Button)
             .tab_index(0)
-            .aria_label(format!("播放 {} · {}", item.title, item.artist))
+            .aria_label(format!(
+                "{} {} · {}",
+                if available { t("播放", "Play") } else { t("添加音源", "Add source") },
+                item.title,
+                item.artist
+            ))
             .flex()
             .flex_1()
             .min_w_0()
@@ -594,64 +673,69 @@ impl AppState {
             .h(px(57.))
             .px(px(8.))
             .cursor_pointer()
-            .hover(move |d| d.bg(rgb(p.surface_hover)))
+            .focus_visible(move |d| d.bg(rgb(p.focus_ring).opacity(0.15)))
+            .when(visible, |d| d.feedback_radius(p.accent, false, self.reduced, 13.))
             .on_click(cx.listener(move |s, _, _, cx| {
                 cx.stop_propagation();
-                s.play_history_queue(page.queue(section, index), cx);
-            }))
-            .when(width > 480., |d| {
-                d.child(
-                    div()
-                        .w(px(21.))
-                        .text_size(px(11.))
-                        .font_family("Consolas")
-                        .text_color(rgb(p.text_muted))
-                        .child(format!("{:02}", index + 1)),
-                )
-            });
-        let save = if let Some(i) = item.local {
-            let saved = self.is_local_track_favorite(i);
+                if available {
+                    s.play_history_queue(page.queue(section, index), cx);
+                } else {
+                    s.open_login(cx);
+                }
+            }));
+        if !visible {
+            return row.into_any_element();
+        }
+        row = row.when(width > 480., |d| {
+            d.child(
+                div()
+                    .w(px(21.))
+                    .text_size(px(11.))
+                    .font_family("Consolas")
+                    .text_color(rgb(p.text_muted))
+                    .child(format!("{:02}", index + 1)),
+            )
+        });
+        if let Some(i) = item.local {
             row = row.child(self.shelf_sleeve(self.cover_of(i), Some(i), 39.));
-            Button::new(
-                ElementId::named_usize("studio:love", index),
-                if saved {
-                    "移出本机收藏"
-                } else {
-                    "加入本机收藏"
-                },
-            )
-            .with_icon(
-                IconSource::builtin(if saved {
-                    IconKind::HeartFilled
-                } else {
-                    IconKind::Heart
-                }),
-                14.,
-            )
-            .variant(if saved {
-                ButtonVariant::Tinted
-            } else {
-                ButtonVariant::Ghost
-            })
-            .square(true)
-            .pill()
-            .on_click(cx.listener(move |s, _, _, cx| {
-                cx.stop_propagation();
-                s.toggle_local_favorite(i, cx);
-            }))
-            .into_element(p, m)
-            .size(px(29.))
-            .flex_none()
-            .into_any_element()
         } else if let QueueTrack::Online(s) = &item.track {
             row = row
                 .when(width >= 343., |d| {
                     d.child(self.song_sleeve(s, 39., index < 36))
                 })
                 .child(search_catalog::badge(&s.provider, p));
-            self.save_song_button(format!("studio:love:{index}"), s, cx)
+        }
+        let save = if version_count > 1 {
+            let expanded = self.studio.expanded_saved == Some(index);
+            Button::new(
+                ElementId::named_usize("studio:versions", index),
+                if expanded {
+                    t("收起版本", "Hide versions").into()
+                } else {
+                    crate::ui_format!("{version_count} 个版本", "{version_count} versions")
+                },
+            )
+            .variant(if expanded {
+                ButtonVariant::Tinted
+            } else {
+                ButtonVariant::Recessed
+            })
+            .on_click(cx.listener(move |s, _, _, cx| {
+                cx.stop_propagation();
+                s.studio.expanded_saved = (!expanded).then_some(index);
+                cx.notify();
+            }))
+            .into_animated_element(p, m, self.reduced)
+            .aria_expanded(expanded)
+            .block_mouse_except_scroll()
+            .flex_none()
+            .h(px(28.))
+            .px(px(10.))
+            .py(px(0.))
+            .text_size(px(11.))
+            .into_any_element()
         } else {
-            div().into_any_element()
+            self.studio_heart(format!("studio:love:{index}"), item, cx)
         };
         let desc = [
             item.artist.as_str(),
@@ -685,8 +769,18 @@ impl AppState {
         .when(item.duration > 0. && width > 390., |r| {
             r.child(subtitle(clock(item.duration), p))
         })
+        .when(
+            section == Section::Saved && self.is_split_version(&track),
+            |r| {
+                r.child(self.split_button(
+                    ElementId::named_usize("studio:undo-split", index),
+                    track.clone(),
+                    cx,
+                ))
+            },
+        )
         .child(save)
-        .when(width > 440., |r| {
+        .when(available && width > 440., |r| {
             r.child(self.queue_actions(
                 format!("studio:queue:{index}"),
                 move |s, place, cx| {
@@ -701,17 +795,17 @@ impl AppState {
         let p = self.palette();
         let mut area = div().w_full().flex_none().flex().flex_col().gap(px(11.));
         let time = if report.seconds < 3600. {
-            format!("{:.0} 分钟", report.seconds / 60.)
+            crate::ui_format!("{:.0} 分钟", "{:.0} min", report.seconds / 60.)
         } else {
-            format!("{:.1} 小时", report.seconds / 3600.)
+            crate::ui_format!("{:.1} 小时", "{:.1} hr", report.seconds / 3600.)
         };
         let mut stats = div().w_full().flex().flex_wrap().gap(px(8.));
         for (label, number) in [
-            ("收听时长", time),
-            ("不同歌曲", report.unique.to_string()),
-            ("活跃天数", report.dates.to_string()),
+            (t("收听时长", "Time played"), time),
+            (t("不同歌曲", "Tracks"), report.unique.to_string()),
+            (t("活跃天数", "Active days"), report.dates.to_string()),
             (
-                "完整播放",
+                t("完整播放", "Full plays"),
                 format!("{} / {}", report.completed, report.count),
             ),
         ] {
@@ -777,9 +871,9 @@ impl AppState {
         }
         let mut groups = div().flex().flex_wrap().w_full().gap(px(9.));
         for (title, rank) in [
-            ("常听歌手", &report.artists),
-            ("音源分布", &report.providers),
-            ("本地曲风", &report.styles),
+            (t("常听歌手", "Top artists"), &report.artists),
+            (t("音源分布", "Sources"), &report.providers),
+            (t("本地曲风", "Local genres"), &report.styles),
         ] {
             if rank.is_empty() {
                 continue;
@@ -804,25 +898,55 @@ impl AppState {
                         .text_size(px(12.))
                         .text_color(rgb(p.text))
                         .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                        .child(subtitle(format!("{n} 次"), p)),
+                        .child(subtitle(if *n == 1 { t("1 次", "1 play").to_owned() } else { crate::ui_format!("{n} 次", "{n} plays") }, p)),
                 );
             }
             groups = groups.child(card);
         }
         area = area
             .child(stats)
-            .child(subtitle("一天中的播放次数   /   本地时间", p))
+            .child(subtitle(t("一天中的播放次数   /   本地时间", "Plays by hour   /   Local time"), p))
             .child(bars)
             .child(groups);
         let mut note = report
             .earliest
             .as_ref()
-            .map_or("仅统计保留的本机记录".to_string(), |date| {
-                format!("本期最早记录 {date} · 仅统计保留的本机记录")
+            .map_or(t("仅统计保留的本机记录", "Based on saved history on this device").to_string(), |date| {
+                crate::ui_format!("本期最早记录 {date} · 仅统计保留的本机记录", "Since {date} · Based on local history")
             });
         if report.unknown > 0 {
-            note += &format!(" · {} 条旧记录缺少时长", report.unknown);
+            note += &crate::ui_format!(" · {} 条旧记录缺少时长", " · Missing durations in older history ({})", report.unknown);
         }
         area.child(subtitle(note, p))
+    }
+}
+
+// Height 57, gap 2. The toolbar can wrap, so overscan its full height on
+// the leading edge. A partly clipped card must still receive pointer events.
+fn row_might_show(line: usize, offset: f32, header: f32, viewport: f32) -> bool {
+    let top = header + line as f32 * 59. - offset;
+    top < viewport + 59. && top + 57. + 256. > 0.
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    #[test]
+    fn offscreen_previews_keep_a_row_on_either_side_of_a_scroll() {
+        assert!(row_might_show(0, 0., 164., 450.));
+        assert!(row_might_show(4, 0., 164., 450.));
+        assert!(!row_might_show(8, 0., 164., 450.));
+        assert!(!row_might_show(0, 1900., 164., 450.));
+        for delta in [0., 37., 89., 186.] {
+            for scroll in (0..1500).step_by(19) {
+                for row in 0..30 {
+                    let top = 164. + delta + row as f32 * 59. - scroll as f32;
+                    if top < 450. && top + 57. > 0. {
+                        assert!(row_might_show(row, scroll as f32, 164., 450.));
+                    }
+                }
+            }
+        }
     }
 }

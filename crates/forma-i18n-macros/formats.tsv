@@ -1,0 +1,302 @@
+# English	Japanese	German
+    ·    {}/{} sources	    ·    音源 {}/{}	    ·    {}/{} Quellen
+  ·  {count} sources	  ·  音源 {count}件	  ·  {count} Quellen
+ · AutoEQ · {} bands	 · AutoEQ · {}バンド	 · AutoEQ · {} Bänder
+ · Missing durations in older history ({})	 · 古い履歴に再生時間のない項目があります（{}件）	 · Fehlende Dauer bei älteren Einträgen ({})
+ · Skipped {}	 · {}件スキップ	 · {} übersprungen
+ · {failed} failed	 · {failed}件失敗	 · {failed} fehlgeschlagen
+ · {} failed	 · {}件失敗	 · {} fehlgeschlagen
+ · {} older plays with unknown duration	 · 時間不明の過去の再生{}件	 · {} ältere Wiedergaben ohne Zeitangabe
+ · {} previews only	 · 試聴のみ{}件	 · {} nur als Hörprobe
+10-band EQ · {}	10バンド EQ · {}	10-Band-EQ · {}
+A {}  ·  Set B to start	A {}  ·  B を設定して開始	A {}  ·  B zum Starten setzen
+Add {}	{} を追加	{} hinzufügen
+Added to library · {title}	ライブラリに追加 · {title}	Zur Mediathek hinzugefügt · {title}
+Added to library · {} · Incomplete · {}	ライブラリに追加 · {} · 未完了 · {}	Zur Mediathek hinzugefügt · {} · Unvollständig · {}
+Added to original queue · {}	元のキューに追加 · {}	Zur ursprünglichen Warteschlange hinzugefügt · {}
+Added to queue · {}	キューに追加 · {}	Eingereiht · {}
+Added to “{pl_name}”	「{pl_name}」に追加しました	Zu „{pl_name}“ hinzugefügt
+Added {} to the queue	{} をキューに追加しました	{} in die Warteschlange aufgenommen
+Added · {}	追加済み · {}	Hinzugefügt · {}
+Album {g:+.1} dB	アルバム {g:+.1} dB	Album {g:+.1} dB
+Albums to check · {n}. Only missing tracks will download.	確認するアルバム · {n}件。不足している曲のみ取得します。	Zu prüfende Alben · {n}. Nur fehlende Titel werden geladen.
+Already assigned to “{}”. Try another shortcut.	「{}」に割り当て済みです。別のキーをお試しください。	Bereits „{}“ zugewiesen. Anderes Kürzel wählen.
+Analyzed {ready} / {count}	解析済み {ready} / {count}	Analysiert {ready} / {count}
+Analyzed {ready} / {scoped}	解析済み {ready} / {scoped}	Analysiert {ready} / {scoped}
+Analyzing loudness and dynamic range · {total} in queue	ラウドネスとダイナミックレンジを解析中 · 待機{total}件	Lautheit und Dynamik werden gemessen · {total} vorgemerkt
+Analyzing {}	解析中 {}	Analyse {}
+Analyzing {}/{}	解析中 {}/{}	Analyse {}/{}
+Artist · {} · {}	アーティスト · {} · {}	Künstler · {} · {}
+Audio interrupted · {}	音声中断 · {}	Audio unterbrochen · {}
+Auto · {}	自動 · {}	Auto · {}
+A–B pass {} · {artist}	A–B {}回目 · {artist}	A–B-Durchlauf {} · {artist}
+B start  {:+} ms	B 開始  {:+} ms	Start B  {:+} ms
+Batch scope · {len} matches	一括操作 · 該当{len}件	Stapel · {len} Treffer
+Bit-perfect eligible · {} → {:.2} s buffer → WASAPI exclusive {} kHz / {} bit	ビット完全一致の条件を満たす · {} → {:.2} 秒バッファー → WASAPI 排他 {} kHz / {} ビット	Bitperfekt möglich · {} → {:.2} s Puffer → WASAPI exklusiv {} kHz / {} Bit
+Canceled · {title}	中止済み · {title}	Abgebrochen · {title}
+Can’t register shortcut ({e})	ショートカットを登録できません（{e}）	Kürzel kann nicht registriert werden ({e})
+Can’t resize video ({error}) or restore its original size ({restore})	動画サイズを変更できず（{error}）、元のサイズにも戻せません（{restore}）	Videogröße konnte nicht geändert ({error}) oder wiederhergestellt werden ({restore})
+Check albums · {albums}	アルバム確認 · {albums}	Alben prüfen · {albums}
+Checking {} / {}	確認中 {} / {}	Prüfe {} / {}
+Choose version {name}	版 {name} を選択	Version {name} wählen
+Clear records · {clear}	履歴を消去 · {clear}	Einträge löschen · {clear}
+Clear {}	{}を解除	{} löschen
+Cleared {n} records. Local files kept.	履歴を{n}件消去しました。ローカルファイルは残ります。	{n} Einträge gelöscht. Lokale Dateien bleiben erhalten.
+Compare · Gain {db:+.1} dB · {mode} · Volume {:.0}%{suffix}	比較 · ゲイン {db:+.1} dB · {mode} · 音量 {:.0}%{suffix}	Vergleich · Verstärkung {db:+.1} dB · {mode} · Lautstärke {:.0}%{suffix}
+Compare · {} versions	比較 · {}種類	Vergleich · {} Versionen
+Connect {}	{} に接続	{} verbinden
+Couldn’t delete the file. {e}	ファイルを削除できません。{e}	Datei konnte nicht gelöscht werden. {e}
+Couldn’t get a sign-in code · {}. Refresh to retry.	ログインコードを取得できません · {}。更新して再試行してください。	Anmeldecode konnte nicht abgerufen werden · {}. Zum Wiederholen aktualisieren.
+Couldn’t move to Recycle Bin (error {code})	ごみ箱へ移動できません（エラー {code}）	Verschieben in Papierkorb fehlgeschlagen (Fehler {code})
+Couldn’t open File Explorer. {e}	エクスプローラーを開けません。{e}	Explorer konnte nicht geöffnet werden. {e}
+Couldn’t open the themes folder · {e}	テーマフォルダーを開けません · {e}	Designordner konnte nicht geöffnet werden · {e}
+Couldn’t read the themes folder · {e}	テーマフォルダーを読み込めません · {e}	Designordner konnte nicht gelesen werden · {e}
+Couldn’t save missing files · {e}	不足ファイルの保存に失敗 · {e}	Fehlende Dateien konnten nicht gespeichert werden · {e}
+Created “{trimmed}”	「{trimmed}」を作成しました	„{trimmed}“ erstellt
+Decoded depth is {} bit. The output device negotiated {} bit.	デコード後は {} ビット、出力機器との接続は {} ビットです。	Dekodiert mit {} Bit. Mit dem Ausgabegerät wurden {} Bit vereinbart.
+Default · {default}    16 characters max	既定 · {default}    16文字まで	Standard · {default}    Max. 16 Zeichen
+Delete album “{del_title}”	アルバム「{del_title}」を削除	Album „{del_title}“ löschen
+Delete “{}”?	「{}」を削除しますか？	„{}“ löschen?
+Device buffer {:.1} ms	機器バッファー {:.1} ms	Gerätepuffer {:.1} ms
+Download failed · {}	ダウンロード失敗 · {}	Download fehlgeschlagen · {}
+Downloaded · {}	ダウンロード済み · {}	Heruntergeladen · {}
+Draft for “{}” paused. Export it or return to that track to continue.	「{}」の下書きを一時停止しました。書き出すか、元の曲に戻って編集を続けてください。	Entwurf für „{}“ pausiert. Exportieren oder zum Titel zurückkehren, um fortzufahren.
+Drag, scroll or use arrows · Right-click or press 0 to reset{extra_bands_note}	ドラッグ、スクロール、矢印キーで調整 · 右クリックか 0 でリセット{extra_bands_note}	Ziehen, scrollen oder Pfeiltasten · Rechtsklick oder 0 zum Zurücksetzen{extra_bands_note}
+Edit album tags · {} selected	アルバムタグを編集 · {}件選択	Album-Tags ändern · {} ausgewählt
+EQ {:.0} Hz	EQ {:.0} Hz	EQ {:.0} Hz
+Estimated size · {}	推定サイズ · {}	Geschätzte Größe · {}
+Exclusive mode failed. Switched to shared output. {}	排他接続に失敗し、共有出力に切り替えました。{}	Exklusivzugriff fehlgeschlagen. Gemeinsame Ausgabe aktiv. {}
+Exported {}	{} を書き出しました	{} exportiert
+Exported {} · {title}	書き出し完了 {} · {title}	{} exportiert · {title}
+Exported {} · {}	書き出し完了 {} · {}	Exportiert {} · {}
+Fill missing tags ({missing_count})	不足タグを補完（{missing_count}）	Fehlende Tags ergänzen ({missing_count})
+Filtered · {scope}	絞り込み · {scope}	Gefiltert · {scope}
+Filtered · {}	絞り込み · {}	Gefiltert · {}
+Folders {dir_count} · Tracks {}	フォルダー {dir_count} · 曲数 {}	Ordner {dir_count} · Titel {}
+Folders · {} · {}	フォルダー · {} · {}	Ordner · {} · {}
+Forma supplies {} kHz. Windows converts it to {} kHz for shared mixing.	Forma は {} kHz で出力し、Windows が共有ミックス用に {} kHz へ変換します。	Forma liefert {} kHz. Windows wandelt für den gemeinsamen Mix auf {} kHz um.
+Forma uses sinc resampling to convert {} kHz to {} kHz for the output device.	Forma が出力機器に合わせて {} kHz から {} kHz に sinc 変換します。	Forma wandelt für das Ausgabegerät per Sinc von {} kHz auf {} kHz um.
+Found {n} files. Only the first {LIMIT} in name order are loaded.	{n}ファイル中、名前順で先頭{LIMIT}件を読み込みます。	{n} Dateien gefunden. Nur die ersten {LIMIT} nach Namen werden geladen.
+Genres · {marked} / {count} tagged	ジャンル · {marked} / {count} 登録済み	Genres · {marked} / {count} markiert
+Imported AutoEQ · {preset_label}	AutoEQ を読み込みました · {preset_label}	AutoEQ importiert · {preset_label}
+Indexed · {count}	登録済み · {count}	Indiziert · {count}
+Inspired by {}	{} からのおすすめ	Inspiriert von {}
+Last account · {nickname}	前回のアカウント · {nickname}	Letztes Konto · {nickname}
+Last played “{}” · Resume at track {}	前回「{}」 · {}曲目から再開	Zuletzt „{}“ · Weiter ab Titel {}
+Last position · {} / {}	前回の位置 · {} / {}	Letzte Position · {} / {}
+Last {} days · On this device	過去{}日間 · この端末	Letzte {} Tage · Auf diesem Gerät
+Library  /  Sources {}	ライブラリ  /  音源 {}	Mediathek  /  Quellen {}
+Library · {}	ライブラリ · {}	Mediathek · {}
+Like “{}”	「{}」をお気に入りに追加	„{}“ favorisieren
+Line {}	{}行目	Zeile {}
+Line {}  ·  Section	{}行目  ·  セクション	Zeile {}  ·  Abschnitt
+Loading audio · {}	音声を読み込み中 · {}	Audio wird geladen · {}
+Local file · {src}	ローカルファイル · {src}	Lokale Datei · {src}
+Local playlist imported · {matched} matched in your library	ローカルリストを読み込みました · {matched}件一致	Lokale Liste importiert · {matched} in der Mediathek gefunden
+Local themes loaded · {count}	ローカルテーマを読み込みました · {count}件	Lokale Designs geladen · {count}
+Local · {} · Up to {} kHz / {} bit	ローカル · {} · 最大 {} kHz / {} ビット	Lokal · {} · Bis {} kHz / {} Bit
+Locate {title}, {detail}	{title} の位置を表示、{detail}	{title} anzeigen, {detail}
+Locate {title}, {status}	{title} の位置を表示、{status}	{title} anzeigen, {status}
+Loudness and DR scan complete · {written} saved	ラウドネスと DR の解析完了 · {written}件保存	Lautheit und DR gemessen · {written} gespeichert
+Loudness and DR scan complete · {written} saved, {failed} skipped	ラウドネスと DR の解析完了 · {written}件保存、{failed}件スキップ	Lautheit und DR gemessen · {written} gespeichert, {failed} übersprungen
+Loudness scan canceled · {written}/{analyzed} saved	ラウドネス解析を中止 · {written}/{analyzed}件保存	Lautheitsmessung abgebrochen · {written}/{analyzed} gespeichert
+Lyrics couldn’t be moved · {e}	歌詞を移動できません · {e}	Liedtext konnte nicht verschoben werden · {e}
+Lyrics {offset} ms late	歌詞 {offset} ms 遅め	Liedtext {offset} ms später
+Lyrics {} ms early	歌詞 {} ms 早め	Liedtext {} ms früher
+Lyrics · {}	歌詞 · {}	Liedtext · {}
+Missing sources · {} skipped during playback and saving	音源なし · 再生と保存の際に{}件スキップ	Fehlende Quellen · {} beim Abspielen und Speichern übersprungen
+Mix · {}	ミックス · {}	Mix · {}
+More · {} left	もっと見る · 残り{}件	Mehr · {} übrig
+Move {standalone_count} local audio files to the Windows Recycle Bin and remove them from your library and local playlists? You can restore the files later.	ローカル音声ファイル{standalone_count}件を Windows のごみ箱に移し、ライブラリとローカルリストから削除しますか？ファイルは後で復元できます。	{standalone_count} lokale Audiodateien in den Windows-Papierkorb verschieben und aus Mediathek und lokalen Listen entfernen? Die Dateien lassen sich später wiederherstellen.
+Move “{} — {}” to the Windows Recycle Bin and remove it from your library and local playlists? You can restore the file later.	「{} — {}」を Windows のごみ箱に移し、ライブラリとローカルリストから削除しますか？ファイルは後で復元できます。	„{} — {}“ in den Windows-Papierkorb verschieben und aus Mediathek und lokalen Listen entfernen? Die Datei lässt sich später wiederherstellen.
+Moved to Recycle Bin · {}	ごみ箱に移動しました · {}	In den Papierkorb verschoben · {}
+Moved {ok} audio files to Recycle Bin	音声ファイル{ok}件をごみ箱に移動しました	{ok} Audiodateien in den Papierkorb verschoben
+Moving {} tracks	{}曲を移動中	{} Titel verschieben
+My radio · {why}	マイラジオ · {why}	Mein Radio · {why}
+My tags · {title}	マイタグ · {title}	Meine Tags · {title}
+No results from {}. Other sources were combined.	{} からの結果はありません。他の音源をまとめました。	Keine Treffer von {}. Andere Quellen wurden kombiniert.
+Now playing · {}	再生中 · {}	Läuft gerade · {}
+Offline · {}	オフライン · {}	Offline · {}
+Online tracks queued · {count}	オンライン曲をキューに追加 · {count}曲	Online-Titel eingereiht · {count}
+Online · Songs {} / Versions {}{status}	オンライン · 曲 {} / 版 {}{status}	Online · Titel {} / Versionen {}{status}
+Online · {} by artist and source	オンライン · {}を歌手と音源で分類	Online · {} nach Künstler und Quelle
+Output interrupted · {}	出力中断 · {}	Ausgabe unterbrochen · {}
+Path updated. Couldn’t save the missing files list · {err}	パスを更新しましたが、不足ファイルの一覧を保存できません · {err}	Pfad aktualisiert. Liste fehlender Dateien konnte nicht gespeichert werden · {err}
+Path updated. Couldn’t update the preferred version · {err}	パスを更新しましたが、優先版を更新できません · {err}	Pfad aktualisiert. Bevorzugte Version konnte nicht aktualisiert werden · {err}
+Pause requested · {n}	一時停止を要求 · {n}件	Pause angefordert · {n}
+Paused · {title}	一時停止 · {title}	Pausiert · {title}
+Pending · {pending}	待機中 · {pending}	Ausstehend · {pending}
+Play clip {title}	クリップ {title} を再生	Clip {title} abspielen
+Play this version · {}	この版を再生 · {}	Diese Version spielen · {}
+Play {name}	{name} を再生	{name} abspielen
+Play {title}	{title} を再生	{title} abspielen
+Play {title}, {artist}, {album}, {quality}, {time}	{title} を再生、{artist}、{album}、{quality}、{time}	{title} abspielen, {artist}, {album}, {quality}, {time}
+Play {title}, {why}	{title} を再生、{why}	{title} abspielen, {why}
+Play {} again	{} をもう一度再生	{} erneut abspielen
+Playing a preview of {} · Subscription or rights restrictions	{} を試聴中 · 契約または権利による制限	Hörprobe von {} · Abo- oder Rechtebeschränkung
+Playing {}	{} を再生中	Wiedergabe von {}
+Potential duplicates · {count} groups	重複候補 · {count}グループ	Mögliche Duplikate · {count} Gruppen
+Preamp adjusted to {val:+.1} dB	プリアンプを {val:+.1} dB に調整しました	Vorverstärkung auf {val:+.1} dB gesetzt
+Preferred quality · {}	優先音質 · {}	Bevorzugte Qualität · {}
+Preparing download · {}	ダウンロード準備中 · {}	Download wird vorbereitet · {}
+Preview {title}, {detail}	{title} を試聴、{detail}	{title} anhören, {detail}
+Preview {title}, {status}	{title} を試聴、{status}	{title} anhören, {status}
+Profile · {}	プロファイル · {}	Profil · {}
+Queued for download · {n}	ダウンロード待ち · {n}件	Zum Download vorgemerkt · {n}
+Queued · {manual_len}	キュー待ち · {manual_len}曲	Eingereiht · {manual_len}
+Queued · {}	キュー待ち · {}	Eingereiht · {}
+Read-ahead {:.0} ms · {endpoint} · Underruns {}	先読み {:.0} ms · {endpoint} · 音切れ {}回	Vorlauf {:.0} ms · {endpoint} · Aussetzer {}
+Relink to “{}”? Check the timing before saving.	「{}」に再リンクしますか？保存前にタイミングをご確認ください。	Mit „{}“ neu verknüpfen? Vor dem Speichern Timing prüfen.
+Remove the selection from “{0}” ({1} selected)?	「{0}」から選択した{1}曲を削除しますか？	Auswahl aus „{0}“ entfernen ({1} ausgewählt)?
+Remove “{}”? The original track will stay intact.	「{}」を削除しますか？元の曲は残ります。	„{}“ entfernen? Der Originaltitel bleibt erhalten.
+Renamed to “{}”	「{}」に名前を変更しました	In „{}“ umbenannt
+Repair library · {count}	ライブラリ修復 · {count}	Mediathek reparieren · {count}
+Replace selected ({})	選択を置換（{}）	Auswahl ersetzen ({})
+Replay {name}	{name} をもう一度再生	{name} erneut abspielen
+Resume album · {}	アルバムを再開 · {}	Album fortsetzen · {}
+Resumed · {n}	再開 · {n}件	Fortgesetzt · {n}
+Review · {pending}	要確認 · {pending}	Prüfen · {pending}
+Saved clips · {}	保存クリップ · {}	Gespeicherte Clips · {}
+Saved profile “{}”	プロファイル「{}」を保存しました	Profil „{}“ gespeichert
+Saved versions · {}	保存した版 · {}	Gespeicherte Versionen · {}
+Saved {} / {}	保存済み {} / {}	Gespeichert {} / {}
+Saved · {count}	保存済み · {count}	Gespeichert · {count}
+Scan with the {app} app	{app} アプリでスキャン	Mit der App {app} scannen
+Scheduled retries · {n}	再試行を予約 · {n}件	Neue Versuche geplant · {n}
+See Theme engine for details · Issues found {}	テーマエンジンで詳細を確認 · 問題{}件	Details unter Design-Engine · {} Probleme gefunden
+Select line {} · {}	{}行目を選択 · {}	Zeile {} wählen · {}
+Shared tag · {}	共通タグ · {}	Gemeinsames Tag · {}
+Show {} more	さらに{}件表示	{} weitere anzeigen
+Sign in to {} to sync playlists	{} にログインしてリストを同期	Bei {} anmelden, um Listen abzugleichen
+Sign-in incomplete ({code}). Refresh the QR code.	ログイン未完了（{code}）。QR コードを更新してください。	Anmeldung unvollständig ({code}). QR-Code aktualisieren.
+Signal   {}  ·  PCM  →  Gain {db:+.1} dB  →  WASAPI {:.1} kHz	信号   {}  ·  PCM  →  ゲイン {db:+.1} dB  →  WASAPI {:.1} kHz	Signal   {}  ·  PCM  →  Verstärkung {db:+.1} dB  →  WASAPI {:.1} kHz
+Signed in to {}	{} にログインしました	Bei {} angemeldet
+Signed in to {} · {nickname}	{} にログインしました · {nickname}	Bei {} angemeldet · {nickname}
+Similar groups · {}    Extra versions · {extra_copies}    Preview to compare	類似グループ {}    別版 {extra_copies}    試聴して比較	Ähnliche Gruppen · {}    Weitere Versionen · {extra_copies}    Zum Vergleich anhören
+Similar · {}	類似 · {}	Ähnlich · {}
+Since {date} · Based on local history	{date} から · この端末の履歴に基づく	Seit {date} · Nach lokalem Verlauf
+Size unknown · {unknown}	サイズ不明 · {unknown}	Größe unbekannt · {unknown}
+Sleep timer {} · {artist}	スリープタイマー {} · {artist}	Schlaftimer {} · {artist}
+Software volume is {:.1}%. Digital gain is applied to PCM.	ソフトウェア音量は {:.1}%。PCM にデジタルゲインを適用します。	Softwarelautstärke {:.1} %. Digitale Verstärkung wirkt auf PCM.
+Stop after album · {artist}	アルバム終了後に停止 · {artist}	Stopp nach Album · {artist}
+Stop after track · {artist}	曲の終了後に停止 · {artist}	Stopp nach Titel · {artist}
+Stop in {} min	{}分後に停止	Stopp in {} Min.
+Suggested · {} · {}	おすすめ · {} · {}	Vorschlag · {} · {}
+Switch to {}	{} に切り替え	Zu {} wechseln
+Switch to {} first	先に {} に切り替えてください	Zuerst zu {} wechseln
+Switched to {} · Same recording	{} に切り替えました · 同じ録音	Zu {} gewechselt · Gleiche Aufnahme
+Switching to {}	{} に切り替え中	Wechsel zu {}
+Sync failed. Kept {} saved playlists.	同期失敗。保存済みのリスト{}件を保持しました。	Abgleich fehlgeschlagen. {} gespeicherte Listen bleiben erhalten.
+Take {version}	テイク {version}	Aufnahme {version}
+Tasks · {len}	タスク · {len}	Aufgaben · {len}
+Test track · {} · {}	テスト曲 · {} · {}	Testtitel · {} · {}
+This plugin does not support {platform}.	このプラグインは {platform} に対応していません。	Dieses Plugin unterstützt {platform} nicht.
+Track settings take priority. If there’s no match, Forma uses {}.	曲ごとの設定を優先します。該当なしの場合は {} を使います。	Titeleinstellungen haben Vorrang. Ohne Treffer verwendet Forma {}.
+Track {g:+.1} dB	曲 {g:+.1} dB	Titel {g:+.1} dB
+Track · {track_title}	曲 · {track_title}	Titel · {track_title}
+Tracks found · {}	検出した曲 · {}	Gefundene Titel · {}
+Tracks in this playlist · {}	このリストの曲 · {}	Titel in dieser Liste · {}
+Tracks {} · Versions {}	曲 {} · 版 {}	Titel {} · Versionen {}
+Tracks · {}	曲数 · {}	Titel · {}
+Tuning saves to “{}”	調整を「{}」に保存	Klang wird in „{}“ gespeichert
+Up next · {queue_len}	次に再生 · {queue_len}曲	Als Nächstes · {queue_len}
+Up to {} kHz / {} bit	最大 {} kHz / {} ビット	Bis {} kHz / {} Bit
+Updated tags · {ok} saved	タグを更新 · {ok}件保存	Tags aktualisiert · {ok} gespeichert
+URL found · {}	URL を検出 · {}	URL gefunden · {}
+Use as {name}	{name} として使用	Als {name} verwenden
+Video background unavailable ({error})	動画背景を使用できません（{error}）	Videohintergrund nicht verfügbar ({error})
+Volume matching temporarily replaces ReplayGain with {db:+.1} dB of digital gain.	音量合わせのため、ReplayGain の代わりに一時的に {db:+.1} dB のデジタルゲインを使います。	Der Lautstärkeabgleich ersetzt ReplayGain vorübergehend durch {db:+.1} dB digitale Verstärkung.
+WASAPI exclusive ({}) · {} → {} kHz / {} bit	WASAPI 排他（{}） · {} → {} kHz / {} ビット	WASAPI exklusiv ({}) · {} → {} kHz / {} Bit
+WASAPI shared ({}, mixed) · {} → {} kHz	WASAPI 共有（{}、ミックス） · {} → {} kHz	WASAPI gemeinsam ({}, Mix) · {} → {} kHz
+Windows mixes at {} kHz. Shared mode cannot confirm bit-perfect output.	Windows が {} kHz でミックスします。共有モードではビット一致を確認できません。	Windows mischt mit {} kHz. Im gemeinsamen Modus ist Bitgenauigkeit nicht nachweisbar.
+Word {}	単語 {}	Wort {}
+Your taste · {}	好み · {}	Vorlieben · {}
+{:.0} min	{:.0}分	{:.0} Min.
+{:.1} hr	{:.1}時間	{:.1} Std.
+{:.1} LUFS  ·  Gain {:+.1} dB	{:.1} LUFS  ·  ゲイン {:+.1} dB	{:.1} LUFS  ·  Verstärkung {:+.1} dB
+{:.1} s	{:.1} 秒	{:.1} s
+{:.2} s selected   ·   0.1 s steps	{:.2} 秒を選択   ·   0.1 秒刻み	{:.2} s ausgewählt   ·   Schritte von 0,1 s
+{:.2} s · {}	{:.2} 秒 · {}	{:.2} s · {}
+{base} ({number})	{base}（{number}）	{base} ({number})
+{choice} selected	{choice}を選択	{choice} ausgewählt
+{count} offline · {}	オフライン{count}曲 · {}	{count} offline · {}
+{count} offline · {}  ·  {}	オフライン{count}曲 · {}  ·  {}	{count} offline · {}  ·  {}
+{count} versions	{count}種類	{count} Versionen
+{details} · Duplicate	{details} · 重複	{details} · Duplikat
+{error} · Retry	{error} · 再試行	{error} · Erneut versuchen
+{error} · Select Next to retry	{error} · 「次へ」で再試行	{error} · Mit „Weiter“ erneut versuchen
+{len} s	{len} 秒	{len} s
+{mode} · Volume {:.0}%{suffix}	{mode} · 音量 {:.0}%{suffix}	{mode} · Lautstärke {:.0}%{suffix}
+{name} must be a valid number	{name} に有効な数値を入力してください	{name} muss eine gültige Zahl sein
+{name} selected	{name} を選択	{name} ausgewählt
+{name}, system default	{name}、システム既定	{name}, Systemstandard
+{n} lines · {clock}	{n}行 · {clock}	{n} Zeilen · {clock}
+{n} plays	{n}回再生	{n} Wiedergaben
+{ok} moved to Recycle Bin · {skipped_cue} CUE skipped · {failed} failed	{ok}件ごみ箱へ移動 · CUE {skipped_cue}件スキップ · {failed}件失敗	{ok} im Papierkorb · {skipped_cue} CUE übersprungen · {failed} fehlgeschlagen
+{ok} saved · {} failed	{ok}件保存 · {}件失敗	{ok} gespeichert · {} fehlgeschlagen
+{parallel}	{parallel}	{parallel}
+{pending} need attention	要確認 {pending}件	{pending} zu prüfen
+{picked} / {count} selected	{picked} / {count} 選択済み	{picked} / {count} ausgewählt
+{provider} · Offline · {src}	{provider} · オフライン · {src}	{provider} · Offline · {src}
+{provider} · Requested {} · Decoded {src}	{provider} · 要求 {} · デコード {src}	{provider} · Angefordert {} · Dekodiert {src}
+{queued} queued	{queued}件待機中	{queued} wartend
+{ready} / {}	{ready} / {}	{ready} / {}
+{running} active · {} queued	{running}件実行中 · {}件待機	{running} aktiv · {} wartend
+{seconds}s	{seconds}秒	{seconds} s
+{status} · Failed · {failed}	{status} · 失敗 {failed}件	{status} · Fehler · {failed}
+{title} · Play to select lyrics	{title} · 再生して歌詞を選択	{title} · Zur Textauswahl abspielen
+{title} · {artist}, open lyrics	{title} · {artist}、歌詞を開く	{title} · {artist}, Liedtext öffnen
+{title}, {detail}	{title}、{detail}	{title}, {detail}
+{unit}  ·  Start	{unit}  ·  開始	{unit}  ·  Start
+{version_count} versions	{version_count}種類	{version_count} Versionen
+{}	{}	{}
+{}  /  {}  ·  Median {bpm} BPM	{}  /  {}  ·  中央値 {bpm} BPM	{}  /  {}  ·  Median {bpm} BPM
+{}  ·  {count} tracks	{}  ·  {count}曲	{}  ·  {count} Titel
+{}  ·  {} for this theme only	{}  ·  {} はこのテーマのみ	{}  ·  {} nur für dieses Design
+{} / {}	{} / {}	{} / {}
+{} / {} selected	{} / {} 選択済み	{} / {} ausgewählt
+{} / {} sources responded	音源 {} / {} が応答	{} / {} Quellen geantwortet
+{} albums	アルバム{}枚	{} Alben
+{} artists	アーティスト{}組	{} Künstler
+{} checked  ·  {} to review  ·  {} matching recordings	{}件確認  ·  {}件要確認  ·  {}件録音一致	{} geprüft  ·  {} zu prüfen  ·  {} passende Aufnahmen
+{} daily picks · {} playlists · {}	おすすめ{}曲 · リスト{}件 · {}	{} Tagestipps · {} Listen · {}
+{} discs	{}枚	{} Discs
+{} folders	フォルダー{}件	{} Ordner
+{} found	{}件見つかりました	{} gefunden
+{} is processing the audio samples.	{} が音声サンプルを処理しています。	{} verarbeitet die Audiodaten.
+{} items · {} tracks	{}項目 · {}曲	{} Einträge · {} Titel
+{} left	残り{}	{} übrig
+{} lines	{}行	{} Zeilen
+{} local albums	ローカルアルバム{}枚	{} lokale Alben
+{} local playlists	ローカルリスト{}件	{} lokale Listen
+{} passes	{}回	{} Durchläufe
+{} plays · {} full · {} partial · {}	再生{}回 · 完聴{}回 · 途中{}回 · {}	{} Wiedergaben · {} ganz · {} teilweise · {}
+{} select {}	{} で {} を選択	{} wählt {}
+{} smart playlists	自動リスト{}件	{} Smart-Listen
+{} · Buffering audio	{} · バッファリング中	{} · Audio wird gepuffert
+{} · Click to locate	{} · クリックで位置表示	{} · Zum Anzeigen klicken
+{} · Click to zoom	{} · クリックで拡大	{} · Zum Zoomen klicken
+{} · Lyric reveal	{} · 歌詞の表示方法	{} · Texteinblendung
+{} · Playlists synced · {count}	{} · リスト同期済み · {count}件	{} · Listen abgeglichen · {count}
+{} · Ranked by likes and listening history	{} · お気に入りと再生履歴順	{} · Nach Favoriten und Verlauf sortiert
+{} · Scroll or use arrow keys	{} · スクロールまたは矢印キー	{} · Scrollen oder Pfeiltasten
+{} · Signed in	{} · ログイン済み	{} · Angemeldet
+{} · Signed out	{} · 未ログイン	{} · Abgemeldet
+{} · {}   Enter to save, Esc to cancel	{} · {}   Enter で保存、Esc で中止	{} · {}   Eingabe speichert, Esc bricht ab
+{} · {} · {} · {:.0} s	{} · {} · {} · {:.0} 秒	{} · {} · {} · {:.0} s
+{} – {}  ·  Pass {}	{} – {}  ·  {}回目	{} – {}  ·  Durchlauf {}
+{}, {}, {} versions	{}、{}、{}種類	{}, {}, {} Versionen
+{}h {}m	{}時間{}分	{} Std. {} Min.
+{}m {:02}s	{}分{:02}秒	{} min {:02} s
+{}{genre} · Click to open, right-click to rename	{}{genre} · クリックで開く、右クリックで名前変更	{}{genre} · Klick zum Öffnen, Rechtsklick zum Umbenennen
+“{}”	「{}」	„{}“
+“{}” has different cue points or duration in the new file.	新しいファイルでは「{}」の開始位置または長さが異なります。	„{}“ hat in der neuen Datei andere Startpunkte oder eine andere Dauer.
+… and {} more	…ほか{}件	… und {} weitere
+Imported {name} ({file}). Select it under {group} to apply it.	「{name}」（{file}）を読み込みました。「{group}」で選択すると適用されます。	{name} ({file}) importiert. Zum Anwenden unter „{group}“ auswählen.
+Theme exported to {file}	テーマを {file} に書き出しました	Design als {file} exportiert
+Already saved as “{name}”	「{name}」として保存済みです	Bereits als „{name}“ gespeichert
+Saved to My playlists · {name} · {count}	マイリストに保存しました · {name} · {count}	In „Meine Listen“ gespeichert · {name} · {count}
+Tagged {marked} / {count}	タグ付き {marked} / {count}	Mit Tags {marked} / {count}
+Classifying {ready} / {count}	分類中 {ready} / {count}	Sortiere {ready} / {count}
+Tagged {marked} / {count} · {auto} automatic	タグ付き {marked} / {count} · 自動 {auto}	Mit Tags {marked} / {count} · {auto} automatisch
+Recognizing styles {done} / {count}	ジャンルを判定中 {done} / {count}	Erkenne Stile {done} / {count}

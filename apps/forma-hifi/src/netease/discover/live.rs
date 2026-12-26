@@ -188,3 +188,80 @@ fn anonymous_playback() {
     drop(rt);
     dir.close().unwrap();
 }
+
+// Run only by explicit request. Keep account details, URLs, and service
+// responses out of test output. All media and ledgers use temporary folders.
+#[test]
+#[ignore = "requires FORMA_CHECK_SAVED_ACCOUNTS, network and an interactive user profile"]
+fn saved_account_download_matrix() {
+    use crate::downloads::{Manager, Notice, Spec, Target};
+    assert_eq!(
+        std::env::var("FORMA_CHECK_SAVED_ACCOUNTS").as_deref(),
+        Ok("1")
+    );
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(3)
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let omni = Arc::new(Omni::new(dir.path().join("cache"), "forma-hifi".into()).unwrap());
+        let mut verified = 0;
+        for provider in crate::music_sources::CATALOG {
+            let id = provider.id;
+            let result = timeout(Duration::from_secs(65), async {
+                match omni.restore_session(id) {
+                    Ok(true) => (),
+                    Ok(false) => return "未保存登录".to_owned(),
+                    Err(e) => return issue(&e).to_owned(),
+                }
+                match omni.account(id).await {
+                    Ok(Some(_)) => (),
+                    Ok(None) => return "登录已失效".to_owned(),
+                    Err(e) => return issue(&e).to_owned(),
+                }
+                let Ok(rows) = combine::from_provider(&omni, id, "夜曲", 3).await else {
+                    return "已登录，搜索失败".to_owned();
+                };
+                let folder = dir.path().join(id);
+                std::fs::create_dir_all(&folder).unwrap();
+                let mut m = Manager::open(Some(folder.join("downloads.json")));
+                let mut reason = String::from("没有结果");
+                for song in rows.into_iter().take(3) {
+                    let root = folder.join("music");
+                    m.add(vec![Spec {
+                        root: root.clone(),
+                        target: Target::Single(song.clone()),
+                        quality: Quality::Standard,
+                    }])
+                    .unwrap();
+                    let Some(job) = m.start() else { continue };
+                    let (tx, rx) = mpsc::channel();
+                    super::super::downloads::run(omni.clone(), job, tx).await;
+                    for event in rx.try_iter() {
+                        if let Evt::Download(Notice::Finished(run, result)) = event {
+                            reason = match &result {
+                                Err(error) if error.contains("试听") => "仅试听",
+                                Err(error) if error.contains("会员") => "需要会员",
+                                _ => "未通过整曲校验",
+                            }
+                            .to_owned();
+                            m.finish(run, result).unwrap();
+                        }
+                    }
+                    let files = forma_library::scan_catalog(&root);
+                    if crate::offline::Index::build(&files).lookup(&song).is_some() {
+                        verified += 1;
+                        return "已登录，整曲入库并关联成功".to_owned();
+                    }
+                }
+                format!("已登录，{reason}")
+            })
+            .await
+            .unwrap_or_else(|_| "验证超时".to_owned());
+            println!("{id} · {result}");
+        }
+        println!("verified downloads {verified}/5");
+    });
+}

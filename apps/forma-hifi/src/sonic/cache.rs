@@ -25,7 +25,7 @@ impl Source {
         key.update(self.seconds.to_le_bytes());
         folder.join(format!("{:x}.json", key.finalize()))
     }
-    fn stamp(&self) -> Option<String> {
+    pub(super) fn stamp(&self) -> Option<String> {
         playback::cache_path(Path::new(""), &self.path, self.start, self.seconds)?
             .into_os_string()
             .into_string()

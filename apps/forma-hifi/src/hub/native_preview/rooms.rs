@@ -4,6 +4,181 @@ use super::*;
 use crate::lyric_sources::{LyricQuery, TrackKey};
 use std::time::{Duration, Instant};
 
+#[test]
+#[ignore = "Windows GPUI, isolated FLAC and in-memory output"]
+fn render_output_options() {
+    let out = PathBuf::from(std::env::var_os("FORMA_UI_FRAMES").unwrap());
+    let sample = PathBuf::from(std::env::var_os("FORMA_REEL_SAMPLE").unwrap());
+    let done = Rc::new(Cell::new(false));
+    let finish = done.clone();
+    gpui_platform::application().run(move |cx| {
+        let root = tempfile::tempdir().unwrap();
+        assert!(crate::state::app_profile_dir().is_none());
+        let win = cx.open_window(WindowOptions {
+            show: false, focus: false, titlebar: None, ..Default::default()
+        }, |_, cx| cx.new(|cx| AppState::new(cx, root.path().to_owned()))).unwrap();
+        let any: gpui::AnyWindowHandle = win.into();
+        win.update(cx, |s, _, cx| {
+            s.engine = forma_audio::Engine::spawn(|| Box::new(forma_audio::NullSink::new()));
+            s.preview_queue_store(root.path());
+            s.scan_rx = None;
+            s.tracks = vec![forma_library::read_track(&sample).unwrap()];
+            s.selected = Some(0);
+            s.rebuild_local_shelves();
+            s.reduced = true;
+            s.output_list_loading = true;
+            s.open_canvas_page(3, cx);
+            s.output_list_loading = false;
+            s.settings_section = 0;
+            s.output_list = Some(forma_audio::OutputDeviceList {
+                devices: vec![forma_audio::OutputDevice {id: "usb".into(), name: "USB DAC".into()}],
+                default_id: Some("usb".into()),
+            });
+            s.engine.command(forma_audio::Command::LoadPaused { path: sample, position: 1.234 });
+        }).unwrap();
+        cx.spawn(async move |cx| {
+            let _root = root;
+            for (label, width, height, strict) in [
+                ("shared", 1120., 700., false), ("shared-narrow", 640., 420., false),
+                ("strict-narrow", 640., 420., true), ("strict", 1120., 700., true),
+                ("strict-wide", 1480., 800., true),
+            ] {
+                win.update(cx, |s, w, cx| {
+                    w.resize(size(px(width), px(height)));
+                    s.theme_light = width > 700.;
+                    s.audio_output.mode = if strict { forma_audio::OutputMode::Exclusive } else { forma_audio::OutputMode::Shared };
+                    s.audio_output.strict_exclusive = strict;
+                    s.audio_output.app_resample = true;
+                    s.engine.configure_output(s.audio_output.clone());
+                    if strict { s.engine.command(forma_audio::Command::Resume); }
+                    cx.notify();
+                }).unwrap();
+                cx.background_executor().timer(Duration::from_millis(550)).await;
+                any.update(cx, |_, w, cx| {
+                    for _ in 0..4 {
+                        w.refresh();
+                        w.draw(cx).clear(cx);
+                    }
+                    w.render_to_image().unwrap().save(out.join(format!("{label}.png"))).unwrap();
+                }).unwrap();
+                win.update(cx, |s, _, _| {
+                    let state = s.engine.snapshot();
+                    assert!(!state.playing && !state.output_open);
+                    assert_eq!(state.position, 1.234);
+                    assert_eq!(state.output_error.as_deref(), strict.then_some(forma_audio::sink::STRICT_OUTPUT_ERROR));
+                }).unwrap();
+            }
+            // Exercise the same focus handle on either side of the old
+            // sidebar breakpoint. A real key must never seek the song here.
+            for (width, height, reduced) in [(1480., 800., false), (640., 420., true)] {
+                win.update(cx, |s, w, cx| {
+                    w.resize(size(px(width), px(height)));
+                    s.reduced = reduced;
+                    s.focus.get("prefs.nav", cx).focus(w, cx);
+                }).unwrap();
+                cx.background_executor().timer(Duration::from_millis(170)).await;
+                any.update(cx, |_, w, cx| {
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                }).unwrap();
+                let y = win.update(cx, |s, _, _| {
+                    let scroll = s.settings_scroll();
+                    let y = (-scroll.max_offset().y).max(px(-78.));
+                    scroll.set_offset(point(px(0.), y));
+                    y
+                }).unwrap();
+                for (key, expected) in [
+                    ("right", 1), ("right", 2), ("right", 3), ("right", 4),
+                    ("right", 5), ("right", 6), ("left", 5), ("end", 6),
+                    ("home", 0), ("end", 6), ("right", 0),
+                ] {
+                    any.update(cx, |_, w, cx| {
+                        w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+                        w.refresh();
+                        w.draw(cx).clear(cx);
+                    }).unwrap();
+                    win.update(cx, |s, w, cx| {
+                        assert_eq!(s.settings_section, expected, "{key} at {width}");
+                        assert!(s.focus.get("prefs.nav", cx).is_focused(w));
+                        assert_eq!(s.engine.snapshot().position, 1.234);
+                        if expected == 0 {
+                            assert_eq!(s.settings_scroll().offset().y, y);
+                        }
+                    }).unwrap();
+                }
+                win.update(cx, |s, w, cx| {
+                    s.pick_preference(1, cx);
+                    s.set_dsp(forma_audio::DspConfig::preset_flat(), cx);
+                    s.focus.get("hub.dsp.fader.4", cx).focus(w, cx);
+                }).unwrap();
+                // A hidden window has no compositor clock. Draw the first
+                // changed frame before measuring the indicator's travel.
+                for _ in 0..if reduced { 1 } else { 24 } {
+                    any.update(cx, |_, w, cx| {
+                        w.refresh();
+                        w.draw(cx).clear(cx);
+                    }).unwrap();
+                    cx.background_executor().timer(Duration::from_millis(16)).await;
+                }
+                any.update(cx, |_, w, cx| {
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                    w.render_to_image().unwrap().save(out.join(format!("eq-{width}.png"))).unwrap();
+                }).unwrap();
+                for (key, gain) in [
+                    ("up", 0.5), ("shift-up", 2.5), ("right", 3.), ("left", 2.5),
+                    ("end", 12.), ("up", 12.), ("home", -12.), ("down", -12.), ("0", 0.),
+                ] {
+                    any.update(cx, |_, w, cx| {
+                        w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+                        w.refresh();
+                        w.draw(cx).clear(cx);
+                    }).unwrap();
+                    win.update(cx, |s, w, cx| {
+                        assert_eq!(s.dsp.bands[4].gain_db, gain, "{key} at {width}");
+                        assert_eq!(s.eq_visual_gains[4].value(), gain);
+                        assert!(s.focus.get("hub.dsp.fader.4", cx).is_focused(w));
+                        assert_eq!(s.settings_section, 1);
+                        assert_eq!(s.engine.snapshot().position, 1.234);
+                    }).unwrap();
+                }
+                win.update(cx, |s, _, cx| s.pick_preference(2, cx)).unwrap();
+                let capture = |cx: &mut gpui::AsyncApp, label: &str| {
+                    any.update(cx, |_, w, cx| {
+                        w.refresh();
+                        w.draw(cx).clear(cx);
+                        let image = w.render_to_image().unwrap();
+                        image.save(out.join(format!("prefs-{label}-{width}.png"))).unwrap();
+                        image
+                    }).unwrap()
+                };
+                let first = capture(cx, "enter");
+                cx.background_executor().timer(Duration::from_millis(340)).await;
+                let settled = capture(cx, "appearance");
+                if !reduced && !cx.update(|cx| cx.reduce_motion()) {
+                    // Measure the settings body, excluding nav, clock and transport.
+                    let delta = first.rows().zip(settled.rows()).skip(200).take(380)
+                        .flat_map(|(a,b)| a.zip(b)).filter(|(a,b)| a != b).count();
+                    assert!(delta > 500, "settings section did not animate");
+                }
+                win.update(cx, |s, _, cx| {
+                    let target = s.settings_surface;
+                    let mat = crate::surface_preferences::MATERIALS.into_iter().find(|m| *m != s.surfaces.get(target)).unwrap();
+                    s.surfaces.set(target, mat);
+                    cx.notify();
+                }).unwrap();
+                capture(cx, "select");
+                cx.background_executor().timer(Duration::from_millis(85)).await;
+                capture(cx, "material");
+                win.update(cx, |s, _, cx| s.pick_preference(0, cx)).unwrap();
+            }
+            finish.set(true);
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    assert!(done.get());
+}
+
 /// Standalone native settings capture. Run with FORMA_UI_FRAMES in its
 /// own filtered test process. No catalogue, platform login or LX file needed.
 #[test]
@@ -329,7 +504,7 @@ fn render_private_space() {
                         s.search_scope = crate::state::SearchScope::All;
                         s.search = "第二遍副歌".into();
                         s.search_changed(cx);
-                        s.tick(w, cx);
+                        let _ = s.tick(w, cx);
                         assert_eq!(s.search_clips.len(), 1);
                         assert!(!s.search_loading);
                         s.search.clear();
@@ -419,10 +594,19 @@ fn render_hifi_workspace() {
             s.preview_queue_store(tmp.path());
             s.hub_focus.focus(w, cx);
             s.theme_light = true;
-            s.output_devices = vec![forma_audio::OutputDevice {
-                id: "test:usb".into(),
-                name: "USB DAC".into(),
-            }];
+            s.output_list = Some(forma_audio::OutputDeviceList {
+                devices: vec![
+                    forma_audio::OutputDevice {
+                        id: "test:speakers".into(),
+                        name: "扬声器 (Realtek High Definition Audio)".into(),
+                    },
+                    forma_audio::OutputDevice {
+                        id: "test:usb".into(),
+                        name: "USB DAC".into(),
+                    },
+                ],
+                default_id: Some("test:speakers".into()),
+            });
             s.select_output_device(Some("test:usb".into()), cx);
             s.select_device_profile(1, cx);
             s.rename_device_profile("开放式耳机", cx);
@@ -499,7 +683,7 @@ fn render_hifi_workspace() {
                                 s.show_device_profiles(cx);
                             } else {
                                 s.settings_section = usize::from(label == "Tuning");
-                                s.hub_settings_scroll.set_offset(Default::default());
+                                s.settings_scroll().set_offset(Default::default());
                             }
                         } else {
                             s.open_canvas_page(1, cx);
@@ -527,8 +711,8 @@ fn render_hifi_workspace() {
                                 s.immersive.tick(1. / 60., true);
                             }
                             if narrow && label == "Profiles" && pass == 3 {
-                                let offset = f32::from(s.hub_settings_scroll.offset().y);
-                                let max = f32::from(s.hub_settings_scroll.max_offset().y);
+                                let offset = f32::from(s.settings_scroll().offset().y);
+                                let max = f32::from(s.settings_scroll().max_offset().y);
                                 assert!(max < 1. || offset < -1., "profile card still offscreen: {offset}/{max}");
                             }
                         })

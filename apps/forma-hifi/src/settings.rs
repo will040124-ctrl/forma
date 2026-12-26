@@ -17,15 +17,17 @@ impl AppState {
         let focus = self.focus.get("hifi.dlg", cx);
         let close_focus = self.focus.get("hifi.dlg.close", cx);
         let mode = if self.snap.bit_perfect {
-            "WASAPI 独占（bit-perfect）"
+            "WASAPI 独占（符合直通条件）"
         } else {
             match self.snap.mode {
                 forma_audio::OutputMode::Exclusive => "WASAPI 独占（非 bit-perfect）",
                 forma_audio::OutputMode::Shared => "WASAPI 共享（非 bit-perfect）",
             }
         };
-        let how = if self.snap.mode == forma_audio::OutputMode::Exclusive {
-            "直通"
+        let how = if self.snap.dsd_dop {
+            "DoP 直通"
+        } else if self.snap.mode == forma_audio::OutputMode::Exclusive {
+            "独占输出"
         } else if self.snap.resampled {
             "应用内 sinc 重采样"
         } else {
@@ -48,8 +50,9 @@ impl AppState {
                 this.overlay.update(cx, |o, cx| o.close(cx));
                 cx.notify();
             }))
-            .into_element(palette, metrics);
+            .into_animated_element(palette, metrics, self.reduced);
         let mut dlg = Dialog::<Self>::new(ElementId::Name("hifi:dlg".into()), "输出设置", &focus)
+            .reduced_motion(self.reduced)
             .body(body)
             .action(close)
             .transition(progress)

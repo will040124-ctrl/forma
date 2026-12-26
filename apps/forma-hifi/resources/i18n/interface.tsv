@@ -1,0 +1,2135 @@
+# English	Japanese	German	Optional Chinese context
+ · Animated	 · アニメーション	 · Animiert
+ · Bit-perfect eligible	 · ビットパーフェクト条件を満たしています	 · Bitperfekt möglich
+ · Includes curated picks	 · テーマ別の選曲を含む	 · Mit kuratierten Empfehlungen
+ · No other source has this recording	 · 他の音源に同じ録音はありません	 · Keine andere Quelle hat diese Aufnahme
+ · Paused	 · 一時停止	 · Pausiert
+ · Preview	 · 試聴	 · Hörprobe
+ · Recommendations are out of date	 · おすすめが未更新です	 · Empfehlungen sind veraltet
+ · Resampled by Forma	 · Forma で変換	 · Resampling durch Forma
+ · Some recommendations are out of date	 · 一部のおすすめが未更新です	 · Einige Empfehlungen sind veraltet
+%b %-d	%-m月%-d日	%d.%m.
++1 s	+1秒	+1 s
++5 s	+5秒	+5 s
+, 	、	, 
+1 play	再生1回	1 Wiedergabe
+10-band parametric EQ	10バンド パラメトリック EQ	Parametrischer 10-Band-EQ
+2 lines	2行	2 Zeilen
+2 s earlier	2秒早く	2 s früher
+3+ plays	3回以上	Ab 3 Mal
+30 days	30日間	30 Tage
+365 days	365日間	365 Tage
+64-bit DSP	64ビット DSP	64-Bit-DSP
+7 days	7日間	7 Tage
+96 kHz and up	96 kHz 以上	Ab 96 kHz
+A loudness scan is already running	ラウドネスを測定中です	Lautheitsmessung läuft bereits
+A profile with this name already exists for this device.	このデバイスには同名のプロファイルがあります。	Für dieses Gerät gibt es bereits ein Profil mit diesem Namen.
+A/B the same passage and set a preferred recording	同じ箇所を聴き比べて優先する録音を設定	Dieselbe Passage vergleichen und bevorzugte Aufnahme festlegen
+Accent color	アクセント色	Akzentfarbe
+Access denied by the service	サービスからアクセスを拒否されました	Zugriff vom Dienst verweigert
+Account	アカウント	Konto
+Account sync timed out. Try again later.	アカウント同期がタイムアウトしました。後でもう一度お試しください。	Zeitüberschreitung bei der Kontosynchronisierung. Später erneut versuchen.
+Acoustic	アコースティック	Akustik
+Across services	サービス間連携	Dienstübergreifend
+Active	実行中	Aktiv
+Active days	聴いた日数	Aktive Tage
+Add	追加	Hinzufügen
+Add .dsf or .dff masters to your library.	.dsf または .dff 音源を追加してください。	Aufnahmen im Format .dsf oder .dff hinzufügen.
+Add 24-bit, 96 kHz or DSD masters to your library.	24ビット、96 kHz または DSD 音源を追加してください。	Aufnahmen mit 24 Bit, 96 kHz oder DSD hinzufügen.
+Add a library folder first	先にライブラリのフォルダーを追加してください	Zuerst einen Musikordner hinzufügen
+Add a modifier to this key.	このキーに修飾キーを追加してください。	Füge dieser Taste eine Zusatztaste hinzu.
+Add a music folder	音楽フォルダーを追加	Musikordner hinzufügen
+Add a music folder in Settings to compare two recordings.	設定で音楽フォルダーを追加すると、2つの録音を比較できます。	Füge in den Einstellungen einen Musikordner hinzu, um zwei Aufnahmen zu vergleichen.
+Add a music folder or save an online song to play it here.	音楽フォルダーを追加するか、オンラインの曲を保存すると、ここで再生できます。	Musikordner hinzufügen oder einen Online-Titel speichern, um ihn hier abzuspielen.
+Add a music folder to check its metadata.	音楽フォルダーを追加して情報を確認してください。	Musikordner zur Prüfung der Metadaten hinzufügen.
+Add a music service in Settings first.	先に設定で音楽サービスを追加してください。	Füge zuerst in den Einstellungen einen Musikdienst hinzu.
+Add a music source in Settings	設定で音楽サービスを追加	Musikquelle in den Einstellungen hinzufügen
+Add a service to search online. Your local library is always available.	サービスを追加するとオンライン検索が使えます。ローカルの曲はいつでも利用できます。	Für die Online-Suche einen Dienst hinzufügen. Die lokale Mediathek bleibt verfügbar.
+Add a source	サービスを追加	Quelle hinzufügen
+Add a source in Settings and sign in to see your playlists	設定で音楽サービスを追加し、ログインするとリストが表示されます	Für deine Listen in den Einstellungen eine Quelle hinzufügen und anmelden
+Add an online source first.	先にオンライン音源を追加してください。	Füge zuerst eine Onlinequelle hinzu.
+Add artwork, release year, genre and label	ジャケット、発売年、ジャンル、レーベルを追加	Cover, Erscheinungsjahr, Genre und Label ergänzen
+Add folder	フォルダーを追加	Ordner hinzufügen
+Add JSON files to the themes folder, then click Reload. The 主题制作 folder next to Forma contains a template and guide.	テーマフォルダーに JSON ファイルを置き、再読み込みしてください。Forma と同じ場所の「主题制作」にテンプレートと説明があります。	JSON-Dateien in den Designordner legen und „Neu laden“ wählen. Vorlage und Anleitung liegen neben Forma im Ordner „主题制作“.
+Add key	キー追加	Key setzen
+Add local music to explore similar sounds	ローカルの曲を追加して、似た音楽を探しましょう	Lokale Musik hinzufügen, um ähnliche Titel zu entdecken
+Add services, sign in by QR code, switch accounts and import plugins	サービスの追加、QR ログイン、アカウント切り替え、プラグインの読み込み	Dienste hinzufügen, per QR-Code anmelden, Konten wechseln und Plugins importieren
+Add source	サービス追加	Quelle hinzufügen
+Add the destination folder to your library before choosing a file	ファイルを選ぶ前に、移動先のフォルダーをライブラリに追加してください	Füge den Zielordner vor der Dateiauswahl zur Mediathek hinzu
+Add the original library folder again.	元の音楽フォルダーを再度追加してください。	Ursprünglichen Musikordner erneut hinzufügen.
+Add the selected file’s folder to your library first	先に選択したファイルのフォルダーをライブラリに追加してください	Füge zuerst den Ordner der gewählten Datei zur Mediathek hinzu
+Add this song’s music source first	先にこの曲の音楽サービスを追加してください	Zuerst die Musikquelle dieses Titels hinzufügen
+Add this source first	先にこの音楽ソースを追加してください	Diese Quelle zuerst hinzufügen
+Add this track’s source first.	先にこの曲の音源を追加してください。	Zuerst die Quelle dieses Titels hinzufügen.
+Add to favorites	お気に入りに追加	Zu Favoriten hinzufügen
+Add to local playlist	ローカルリストに追加	Zu lokaler Liste hinzufügen
+Add to original queue	元のキューに追加	Zur ursprünglichen Warteschlange hinzufügen
+Add to playlist	リストに追加	Zur Liste hinzufügen
+Add to queue	キューに追加	Zur Warteschlange hinzufügen
+Add to selection	選択に追加	Zur Auswahl hinzufügen
+Add tracks sampled at 96 kHz or higher to your library.	96 kHz 以上の曲を追加してください。	Titel mit mindestens 96 kHz hinzufügen.
+Added in past 30 days	30日以内に追加	In 30 Tagen hinzugefügt
+Added in the last 30 days and never played	過去30日以内に追加した未再生の曲	In den letzten 30 Tagen hinzugefügt und nie gespielt
+Added manually	手動で追加	Manuell hinzugefügt
+Added sources	追加済みのサービス	Hinzugefügte Quellen
+Added to Liked Songs	「お気に入りの曲」に追加しました	Zu „Lieblingssongs“ hinzugefügt
+Added to queue	キューに追加しました	Zur Warteschlange hinzugefügt
+Adjust dB with arrows. Hold Shift for larger steps. Press 0 to reset.	矢印キーで dB 調整。Shift で大きく変更、0 でリセット。	Pfeiltasten für dB, Umschalt für größere Schritte, 0 zum Zurücksetzen.
+Adjust start · ms	開始位置を微調整 · ms	Start anpassen · ms
+Adjust the rules above or reset them to start again.	上の条件を変更するかリセットしてください。	Regeln oben anpassen oder zurücksetzen.
+After moving music, add its new folder or scan your library. Confirm the new location here.	曲を移動したら、新しいフォルダーを追加するかライブラリをスキャンし、ここで新しい場所を確認してください。	Füge nach dem Verschieben den neuen Ordner hinzu oder scanne deine Mediathek. Bestätige hier den neuen Speicherort.
+Afterglow	残照	Nachglühen
+Album	アルバム	Album
+Album	ジャケットの色	Coverfarben	专辑取色
+Album	色抽出	Farben	取色
+Album artist	アルバムアーティスト	Albuminterpret
+Album artist (optional)	アルバムアーティスト（任意）	Albuminterpret (optional)
+Album details	アルバム情報	Albumdetails
+Album details don’t match.	アルバム情報が一致しません。	Albumangaben stimmen nicht überein.
+Album details updated	アルバム情報を更新しました	Albumdetails aktualisiert
+Album images split using .cue files	.cue ファイルで分割したアルバム音源	Mit .cue-Dateien aufgeteilte Alben
+Album info	アルバム情報	Albuminfos
+Album metadata is too large.	アルバム情報が大きすぎます。	Album-Metadaten zu groß.
+Album request timed out.	アルバムの要求がタイムアウトしました。	Zeitüberschreitung bei Albumanfrage.
+Album title	アルバム名	Albumtitel
+Album tracks don’t match. Existing files were kept.	アルバムの曲が一致しません。既存ファイルを保持しました。	Albumtitel stimmen nicht überein. Vorhandene Dateien bleiben erhalten.
+Album tracks have inconsistent sources or duplicate IDs.	アルバム内の曲の音源が異なるか、ID が重複しています。	Albumtitel mit verschiedenen Quellen oder doppelten IDs.
+Album · Offbeat	アルバム · 裏拍	Album · Offbeat
+Albums	アルバム	Alben
+Albums	リスト	Listen	列表
+Align to sections	セクションに合わせる	An Abschnitten ausrichten
+All	すべて	Alle
+All EQ bands reset	すべてのEQバンドをリセットしました	Alle EQ-Bänder zurückgesetzt
+All songs	すべての曲	Alle Titel
+All sources	すべての音源	Alle Quellen
+Almost silent. Choose another start point.	ほぼ無音です。別の開始位置を選んでください。	Fast lautlos. Wähle einen anderen Startpunkt.
+Already downloaded at this quality or higher	同等以上の音質でダウンロード済みです	Bereits in gleicher oder höherer Qualität heruntergeladen
+Already in the download queue	すでにダウンロードキューにあります	Bereits in der Download-Warteschlange
+Already in this playlist	すでにこのプレイリストにあります	Bereits in dieser Playlist
+Already queued.	すでにキューにあります。	Bereits vorgemerkt.
+Alternative Rock	オルタナティブロック	Alternative Rock
+Amber	アンバー	Bernstein
+Ambient	アンビエント	Ambient
+An M3U8 with that name exists. Enter the full file name.	同名の M3U8 が存在します。ファイル名全体を入力してください。	M3U8 mit diesem Namen vorhanden. Vollständigen Dateinamen eingeben.
+Analysis failed · Click to retry	解析失敗 · クリックで再試行	Analyse fehlgeschlagen · Zum Wiederholen klicken
+Analysis paused	解析を一時停止中	Analyse pausiert
+Analyze	解析	Analyse
+Analyze more local tracks to find similar music	似た曲を探すには、さらにローカルの曲を分析してください	Analysiere weitere lokale Titel, um ähnliche Musik zu finden
+Analyze more tracks to find similar music	似た曲を探すにはさらに解析してください	Weitere Titel für ähnliche Musik analysieren
+Analyzed	解析済み	Analysiert
+Analyzing local music	ローカル曲を解析中	Lokale Musik wird analysiert
+Anime	アニメ	Anime
+Another app is using this device.	他のアプリがこの機器を使用中です。	Eine andere App verwendet dieses Gerät.
+Another Forma action uses this shortcut.	別の Forma の操作に割り当てられています。	Dieses Kürzel ist in Forma bereits belegt.
+Any	指定なし	Alle
+Any genre	全ジャンル	Alle Genres
+Any plays	再生数不問	Beliebig oft
+Any quality	全音質	Alle Qualitäten
+Any tag	すべてのタグ	Alle Tags
+App resampling	アプリで変換	App-Resampling
+Appearance	外観	Design
+Applied to this track. The original was kept.	この曲に適用しました。元のファイルは保持されています。	Auf diesen Titel angewendet. Original beibehalten.
+Apply to	適用先	Anwenden auf
+Arrangement	配置	Anordnung
+Artist	アーティスト	Künstler
+Artist	歌手	Künstler	歌手
+Artist - Title [ID]	アーティスト - 曲名 [ID]	Künstler - Titel [ID]
+Artist / Album	アーティスト / アルバム	Künstler / Album
+Artist you play or like	よく聴くお気に入りの歌手	Häufig gehörte oder favorisierte Künstler
+Artist, song or time	アーティスト、曲名、時刻	Künstler, Titel oder Zeit
+Artists	歌手	Künstler
+Artists	アーティスト	Künstler	艺术家
+Artwork	カバー	Cover
+Artwork ready. Saving keeps a separate copy.	カバーを確認できます。保存すると別のコピーが作成されます。	Cover bereit. Beim Speichern wird eine separate Kopie angelegt.
+Audio	音質	Audio
+Audio	出力	Ton	输出
+Audio	出力	Ton	音频输出
+Audio	音声設定	Audio	音频设置
+Audio analysis	音声解析	Audioanalyse
+Audio energy	音の強さ	Klangenergie
+Audio format unavailable	音声形式不明	Audioformat unbekannt
+Audio is unreadable or incomplete.	音声が読み取れないか不完全です。	Audio unlesbar oder unvollständig.
+Audio output	音声出力	Audioausgabe
+Audio output device	音声出力機器	Audioausgabegerät
+Audio request timed out	音声の取得がタイムアウトしました	Zeitüberschreitung beim Audioabruf
+Audio request timed out.	音声の要求がタイムアウトしました。	Zeitüberschreitung bei Audioanfrage.
+Audio settings	オーディオ設定	Audioeinstellungen
+Audio settings and 10-band EQ	オーディオ設定と10バンド EQ	Audioeinstellungen und 10-Band-EQ
+Audio settings →	オーディオ設定 →	Audioeinstellungen →
+Auto	自動	Auto
+Auto headroom	自動ヘッドルーム	Auto-Reserve
+Auto match	自動選択	Automatik
+Auto match is for local tracks. Using the default scene.	自動選択はローカル曲専用です。既定のシーンを使います。	Automatik gilt für lokale Titel. Die Standardszene wird verwendet.
+Auto match picked this scene. Choose another to preview it temporarily.	自動で選んだシーンです。別のシーンを選ぶと一時的にプレビューできます。	Diese Szene wurde automatisch gewählt. Eine andere Szene zur vorübergehenden Vorschau auswählen.
+Auto-hide	自動で隠す	Ausblenden
+Auto-match	自動照合	Auto-Abgleich
+Automatic grouping restored	自動グループ分けに戻しました	Automatische Gruppierung wiederhergestellt
+Automatic selection restored	自動選択に戻しました	Automatische Auswahl wiederhergestellt
+Automatically match scenes	シーンを自動選択	Szenen automatisch wählen
+Autoplay	自動再生	Automatik
+Autoplay based on your listening	再生履歴に基づく自動再生	Automatische Wiedergabe nach Hörverlauf
+Available quality depends on the service and your account.	利用可能な音質はサービスとアカウントによって異なります。	Die verfügbare Qualität hängt von Dienst und Konto ab.
+A–B loop	A–B リピート	A–B-Schleife
+Back	戻る	Zurück
+Back to favorites	お気に入りに戻る	Zurück zu Favoriten
+Back to library	ライブラリに戻る	Zur Mediathek
+Back to Now Playing	再生画面に戻る	Zur Wiedergabe
+Back to player	プレーヤーに戻る	Zurück zum Player
+Back to workspace	ワークスペースに戻る	Zurück zum Arbeitsbereich
+Background	背景	Hintergrund
+Balance wall texture and raindrop detail with power use.	壁と雨粒の描写を消費電力と両立します。	Ausgleich zwischen Wandstruktur, Regentropfen und Energieverbrauch.
+Balanced	バランス	Ausgewogen
+Basalt	玄武岩	Basalt
+Based on artist, album and local audio analysis	アーティスト、アルバム、ローカル解析に基づく選曲	Nach Künstler, Album und lokaler Audioanalyse
+Based on saved history on this device	この端末に保存した履歴を使用	Nach dem Verlauf auf diesem Gerät
+Based on what’s playing	再生中の曲から	Passend zur Wiedergabe
+Best copy	おすすめの音源	Beste Kopie
+Bit depth	ビット深度	Bittiefe
+Bit depth limited	ビット深度の制限	Bittiefe begrenzt
+Bit-perfect eligible	ビットパーフェクト条件を満たしています	Bitperfekt möglich
+Blues	ブルース	Blues
+Bridge	ブリッジ	Bridge
+Browse	画像を選択	Bild wählen
+Browse songs downloaded to your library	ダウンロードした曲をライブラリで表示	Heruntergeladene Titel in der Mediathek anzeigen
+Browse your listening history and play a song again	再生履歴から曲を選んでもう一度再生	Verlauf durchsuchen und Titel erneut abspielen
+BS2B crossfeed	BS2B クロスフィード	BS2B-Crossfeed
+Buffer	バッファー	Puffer
+Buffer / Underruns	バッファー・音切れ	Puffer / Aussetzer
+Buffering	バッファリング中	Wird gepuffert
+Buffering audio	バッファリング中	Audio wird gepuffert
+Buffering, click to pause	読み込み中、クリックで一時停止	Wird gepuffert, Klick zum Pausieren
+Built-in	内蔵	Integriert
+Built-in · Rain	内蔵 · 雨	Integriert · Regen
+Built-in · Wall	内蔵 · 壁	Integriert · Wand
+By character	文字ごと	Zeichenweise
+By default, Chinese stays handwritten and English is etched into the wall word by word.	既定では中国語は手書き、英語は単語ごとに壁に刻まれます。	Standardmäßig erscheint Chinesisch handschriftlich, Englisch wird Wort für Wort in die Wand graviert.
+By default, lyrics appear on the glass stroke by stroke, in time with the vocals.	既定では歌声に合わせて歌詞がガラスに一画ずつ現れます。	Standardmäßig erscheint der Text im Takt des Gesangs Strich für Strich auf dem Glas.
+Bypass	バイパス	Bypass
+C-Pop	中華圏ポップ	C-Pop
+Cached	キャッシュ済み	Aus dem Cache
+Cadence	律動	Kadenz
+Cadence · Gradient	律動 · グラデーション	Kadenz · Farbverlauf
+Camera	カメラ	Kamera
+Cancel	キャンセル	Abbrechen
+Cancel loading	読み込みを中止	Laden abbrechen
+Cancel scan	スキャンを中止	Scan abbrechen
+Canceled	中止済み	Abgebrochen
+Canceling	中止中	Abbruch läuft
+Cancelled	キャンセルしました	Abgebrochen
+Cannot load tags. Original file preserved.	タグを読み込めません。元のファイルは保持されています。	Tags konnten nicht geladen werden. Originaldatei unverändert.
+Cantopop	広東語ポップ	Cantopop
+Can’t access plugin files. Check file and folder permissions.	プラグインのファイルにアクセスできません。ファイルとフォルダーの権限を確認してください。	Kein Zugriff auf Plugin-Dateien. Datei- und Ordnerberechtigungen prüfen.
+Can’t access plugin settings. Check the settings folder.	プラグイン設定にアクセスできません。設定フォルダーを確認してください。	Kein Zugriff auf Plugin-Einstellungen. Einstellungsordner prüfen.
+Can’t access the library. Check the folder and free space.	ライブラリにアクセスできません。フォルダーと空き容量をご確認ください。	Kein Zugriff auf Mediathek. Ordner und Speicherplatz prüfen.
+Can’t configure video decoder	動画デコーダーを設定できません	Videodekoder kann nicht konfiguriert werden
+Can’t connect to the service	サービスに接続できません	Verbindung zum Dienst fehlgeschlagen
+Can’t create scene file	シーンファイルを作成できません	Szenendatei konnte nicht erstellt werden
+Can’t create the file	ファイルを作成できません	Datei konnte nicht erstellt werden
+Can’t create the file. Check the destination.	ファイルを作成できません。保存先をご確認ください。	Datei konnte nicht erstellt werden. Ziel prüfen.
+Can’t generate the report	レポートを作成できません	Bericht kann nicht erstellt werden
+Can’t list devices	機器を取得できません	Geräteliste nicht verfügbar
+Can’t open playlist. Check your sign-in status.	リストを開けません。ログイン状態を確認してください。	Liste lässt sich nicht öffnen. Anmeldestatus prüfen.
+Can’t open scene file	シーンファイルを開けません	Szenendatei lässt sich nicht öffnen
+Can’t read local metadata. Saving is disabled to protect your data.	ローカルのメタデータを読み込めません。データ保護のため保存を無効にしました。	Lokale Metadaten nicht lesbar. Zum Schutz deiner Daten ist das Speichern deaktiviert.
+Can’t read lyric data. Export only.	歌詞データを読み込めません。書き出しのみ可能です。	Liedtextdaten nicht lesbar. Nur Export möglich.
+Can’t read lyric settings for this track.	この曲の歌詞設定を読み込めません。	Liedtexteinstellungen für diesen Titel nicht lesbar.
+Can’t read offline file. Download it again or check your library.	オフラインファイルを読み込めません。再ダウンロードするかライブラリを確認してください。	Offlinedatei nicht lesbar. Lade sie erneut herunter oder prüfe deine Mediathek.
+Can’t read offline file. Trying the original service…	オフラインファイルを読み込めません。元のサービスで試しています…	Offlinedatei nicht lesbar. Der ursprüngliche Dienst wird versucht…
+Can’t read or save this image. Choose a file up to 32 MB.	画像を読み込めないか保存できません。32 MB 以下のファイルを選択してください。	Bild konnte nicht gelesen oder gespeichert werden. Datei bis 32 MB wählen.
+Can’t read preferred versions. Your file was kept.	優先バージョンを読み込めません。元のファイルは保持されています。	Bevorzugte Versionen nicht lesbar. Deine Datei bleibt erhalten.
+Can’t read saved clips. Check the collection file.	保存済みクリップを読み込めません。コレクションファイルを確認してください。	Gespeicherte Clips sind nicht lesbar. Prüfe die Sammlungsdatei.
+Can’t read the list of missing files. Original file kept.	見つからないファイルの一覧を読み込めません。元のファイルは保持されています。	Liste fehlender Dateien nicht lesbar. Die Originaldatei bleibt erhalten.
+Can’t read the previous list. Original file kept.	以前の一覧を読み込めません。元のファイルは保持されています。	Vorherige Liste nicht lesbar. Die Originaldatei bleibt erhalten.
+Can’t read the source. Check the track file.	音源を読み込めません。曲のファイルを確認してください。	Quelle nicht lesbar. Prüfe die Audiodatei.
+Can’t read this image. Choose a JPG, PNG or WebP.	画像を読み込めません。JPG、PNG、WebP のいずれかを選んでください。	Bild nicht lesbar. JPG, PNG oder WebP wählen.
+Can’t read this image. Choose another.	画像を読み込めません。別の画像を選んでください。	Bild nicht lesbar. Wähle ein anderes aus.
+Can’t read this lyric file.	歌詞ファイルを読み込めません。	Liedtextdatei nicht lesbar.
+Can’t read version data. Saving is disabled.	バージョン情報を読み込めないため、保存を無効にしました。	Versionsdaten nicht lesbar. Speichern ist deaktiviert.
+Can’t save desktop settings. Changes apply to this session only.	デスクトップ設定を保存できません。変更は今回のみ有効です。	Desktop-Einstellungen konnten nicht gespeichert werden. Änderungen gelten nur für diese Sitzung.
+Can’t save lyric settings. Try again.	歌詞設定を保存できません。もう一度お試しください。	Liedtexteinstellungen konnten nicht gespeichert werden. Erneut versuchen.
+Can’t save the report	レポートを保存できません	Bericht kann nicht gespeichert werden
+Can’t save the scene for this track.	この曲のシーンを保存できません。	Szene für diesen Titel konnte nicht gespeichert werden.
+Can’t save this track’s MAD element.	この曲の MAD 要素を保存できません。	MAD-Element für diesen Titel konnte nicht gespeichert werden.
+Can’t save version data. Changes apply to this window only.	バージョン情報を保存できません。変更はこのウィンドウでのみ有効です。	Versionsdaten konnten nicht gespeichert werden. Änderungen gelten nur für dieses Fenster.
+Can’t save. Check disk space and write access.	保存できません。空き容量と書き込み権限を確認してください。	Speichern fehlgeschlagen. Prüfe Speicherplatz und Schreibrechte.
+Can’t seek to this range. Choose another start point.	この範囲に移動できません。別の開始位置を選んでください。	Bereich nicht erreichbar. Wähle einen anderen Startpunkt.
+Can’t write to the library. Check permissions and open files.	書き込めません。アクセス許可と使用中のファイルをご確認ください。	Schreiben fehlgeschlagen. Rechte und offene Dateien prüfen.
+Ceramic	陶器	Keramik
+Change cover	カバーを変更	Cover ändern
+Change output mode and inspect the sample rate and processing in the signal path	出力モードを変更し、信号経路でサンプルレートと処理を確認	Ausgabemodus ändern und Abtastrate sowie Verarbeitung im Signalweg prüfen
+Change the glass appearance across Forma	Forma 全体のガラスの外観を変更	Glasdarstellung in ganz Forma ändern
+Change the interface language and keep the original lyrics	画面の言語だけを変更し、歌詞は原文のまま表示	Oberflächensprache ändern. Liedtexte bleiben im Original.
+Changes apply to this track only.	この曲にのみ適用されます。	Änderungen gelten nur für diesen Titel.
+Check again	再確認	Erneut prüfen
+Check album	アルバム確認	Album prüfen
+Check availability	再生可否を確認	Verfügbarkeit prüfen
+Check failed. Try again.	確認失敗。再試行してください。	Prüfung fehlgeschlagen. Erneut versuchen.
+Check progress, retry downloads and play offline music	進捗を確認し、再試行やオフライン再生を行う	Fortschritt prüfen, Downloads erneut starten und Offline-Musik abspielen
+Check the folders and fields. Include {title} or {id} in the file name.	フォルダーと項目を確認し、ファイル名に {title} または {id} を含めてください。	Ordner und Felder prüfen. Dateiname muss {title} oder {id} enthalten.
+Check timing	タイミングを確認	Timing prüfen
+Checking library…	ライブラリを確認中…	Mediathek wird geprüft…
+Checking saved progress	保存した進捗を確認中	Fortschritt wird geprüft
+Checking sign-in status…	ログイン状態を確認中…	Anmeldestatus wird geprüft…
+Checking sign-in…	ログイン確認中…	Anmeldung wird geprüft…
+Checks online access, skipping local files and downloads. Only confirmed replacements change this copy. The original playlist stays intact.	オンライン曲の再生可否を確認します。ローカル曲とダウンロード済みの曲は除きます。このコピーでは確認した曲のみを置き換え、元のプレイリストは変更しません。	Prüft den Onlinezugriff und überspringt lokale Dateien und Downloads. Nur bestätigte Ersetzungen ändern diese Kopie. Die ursprüngliche Playlist bleibt erhalten.
+Choose a default scene.	既定のシーンを選択してください。	Standardszene wählen.
+Choose a different name for the copy.	複製に別の名前を付けてください。	Anderen Namen für die Kopie wählen.
+Choose a folder for the M3U8 file	M3U8 の保存先を選択	Ordner für die M3U8-Datei wählen
+Choose a local LX script	ローカルのLXスクリプトを選択	Lokales LX-Skript wählen
+Choose a music folder	音楽フォルダーを選択	Musikordner wählen
+Choose a music source	音源を選択	Musikquelle wählen
+Choose a readable JPG, PNG or WebP image.	読み込めるJPG、PNG、WebP画像を選んでください。	Wähle ein lesbares JPG-, PNG- oder WebP-Bild.
+Choose a regular playlist to append tracks in their current order	通常のリストを選ぶと現在の順序で追加します	Normale Liste wählen, um Titel in dieser Reihenfolge anzuhängen
+Choose a regular playlist. Smart playlists follow their rules.	通常のプレイリストを選んでください。スマートプレイリストはルールから作成されます。	Wähle eine normale Playlist. Intelligente Playlists folgen ihren Regeln.
+Choose a song in your library	ライブラリで曲を選択	Titel in der Mediathek wählen
+Choose a track to import lyrics or edit a scene.	歌詞の読み込みやシーンの編集を始めるには、曲を選択してください。	Einen Titel wählen, um einen Liedtext zu importieren oder eine Szene zu bearbeiten.
+Choose album cover	アルバムカバーを選択	Albumcover wählen
+Choose All to see your full offline library.	「すべて」を選ぶとオフライン曲をすべて表示します。	Mit „Alle“ die gesamte Offline-Mediathek anzeigen.
+Choose an .m3u or .m3u8 file	.m3u または .m3u8 ファイルを選択	.m3u- oder .m3u8-Datei wählen
+Choose an album or track to play.	再生するアルバムまたは曲を選んでください。	Wähle ein Album oder einen Titel zum Abspielen.
+Choose an AutoEQ or Equalizer APO file (.txt)	AutoEQまたはEqualizer APOファイル（.txt）を選択	AutoEQ- oder Equalizer-APO-Datei (.txt) auswählen
+Choose an LRC, SRT, VTT, TTML, YRC, QRC or KRC text file.	LRC、SRT、VTT、TTML、YRC、QRC、KRC のテキストファイルを選んでください。	Wähle eine Textdatei im Format LRC, SRT, VTT, TTML, YRC, QRC oder KRC.
+Choose artwork to embed (JPG, PNG or WebP)	埋め込むカバーを選択（JPG、PNG、WebP）	Cover zum Einbetten wählen (JPG, PNG oder WebP)
+Choose background	背景を選択	Hintergrund wählen
+Choose cover	画像を選択	Cover wählen
+Choose Eco or Balanced for this GPU while keeping lyrics sharp.	この GPU では省電力かバランスがおすすめです。歌詞の鮮明さは保たれます。	Für diese GPU „Sparsam“ oder „Ausgewogen“ wählen. Liedtexte bleiben scharf.
+Choose file	ファイルを選択	Datei wählen
+Choose from library	ライブラリから選択	Aus Mediathek wählen
+Choose image or GIF	画像または GIF を選ぶ	Bild oder GIF wählen
+Choose image or MP4	画像または MP4 を選ぶ	Bild oder MP4 wählen
+Choose lyric style	歌詞スタイルを選択	Textstil wählen
+Choose lyrics	歌詞ファイルを選択	Liedtextdatei wählen
+Choose lyrics in Compare first.	先に「比較」で歌詞を選んでください。	Zuerst unter „Vergleich“ einen Liedtext auswählen.
+Choose lyrics or a scene	歌詞またはシーンを選択	Liedtext oder Szene wählen
+Choose music folder	音楽フォルダーを選択	Musikordner wählen
+Choose one theme for walls and spaces and another for rain. Each applies to all tracks using that scene.	壁・空間と雨のテーマを別々に選べます。それぞれ同じシーンを使うすべての曲に適用されます。	Je ein Design für Wände und Räume sowie für Regen wählen. Es gilt für alle Titel mit dieser Szene.
+Choose playlist artwork	リストの画像を選択	Listenbild wählen
+Choose the last line	最後の行を選んでください	Letzte Zeile auswählen
+Choosing artwork…	カバーを選択中…	Cover wird ausgewählt…
+Chorus	サビ	Refrain
+City	街	Stadt
+City Pop	シティポップ	City Pop
+Classic scroll	クラシックスクロール	Klassischer Lauftext
+Classical	クラシック	Klassik
+Clear	クリア	Leeren
+Clear	クリア	Klar	澄澈 Clear
+Clear all	すべて消去	Alles löschen
+Clear default	既定を解除	Standard entfernen
+Clear filters	フィルターを解除	Filter löschen
+Clear preference	優先を解除	Vorrang entfernen
+Clear queue	キューを消去	Warteschlange leeren
+Clear, brisk pulse	明瞭で軽快なリズム	Klarer, flotter Puls
+Click a region	エリアをクリック	Region anklicken
+Click a region · Scroll down for Home · Ctrl+F to search	エリアをクリック · 下スクロールで全体表示 · Ctrl+F で検索	Region anklicken · Nach unten zur Übersicht · Strg+F zum Suchen
+Click a region · Scroll to zoom · Ctrl+F to search	エリアをクリック · スクロールで拡大縮小 · Ctrl+F で検索	Region anklicken · Scrollen zum Zoomen · Strg+F zum Suchen
+Click a shortcut to edit it. Changes save automatically.	クリックで編集。変更は自動保存されます。	Zum Bearbeiten auf ein Kürzel klicken. Änderungen werden automatisch gespeichert.
+Click again to discard	もう一度クリックして破棄	Zum Verwerfen erneut klicken
+Click counts to zoom · Drag to pan · Shift to select	数字をクリックで拡大 · ドラッグで移動 · Shift で選択	Zahl zum Zoomen anklicken · Ziehen zum Verschieben · Umschalt zur Auswahl
+Click through desktop lyrics	デスクトップ歌詞のクリック透過	Klicks durch Desktop-Liedtext
+Click to preview · Drag to pan · Shift to select	クリックで試聴 · ドラッグで移動 · Shift で選択	Klick für Vorschau · Ziehen zum Verschieben · Umschalt zur Auswahl
+Click to select · Drag to reorder	クリックで選択 · ドラッグで並べ替え	Klick zum Auswählen · Ziehen zum Sortieren
+Climax	クライマックス	Höhepunkt
+Clip current track	再生中の曲から切り取る	Clip aus aktuellem Titel
+Clip too short. Adjust the start point.	クリップが短すぎます。開始位置を調整してください。	Clip zu kurz. Passe den Startpunkt an.
+Clips	クリップ	Clips
+Clock	駅の時計	Bahnhofsuhr
+Close	閉じる	Schließen
+Close	近景	Nah	近景
+Close Control Center	コントロールセンターを閉じる	Kontrollzentrum schließen
+Close desktop lyrics	デスクトップ歌詞を閉じる	Desktop-Liedtext schließen
+Close mini player	ミニプレーヤーを閉じる	Mini-Player schließen
+Closing the main window quits Forma	メインウィンドウを閉じると Forma を終了	Schließen des Hauptfensters beendet Forma
+Cloudbank	雲の岸	Wolkenufer
+Clouds	雲量	Wolken
+Coast	海岸	Küste
+Coastal Tram	海風の電車	Küstenbahn
+Collapse	折りたたむ	Einklappen
+Collapse settings	設定を折りたたむ	Einstellungen einklappen
+Collection	コレクション	Sammlung
+Combine artist, album, title and other fields	アーティスト、アルバム、曲名などを組み合わせる	Künstler, Album, Titel und weitere Felder kombinieren
+Comma separated, blank to clear	カンマ区切り、空欄で削除	Mit Kommas trennen, zum Löschen leer lassen
+Commands	コマンド	Befehle
+Commands · Type > to see all	コマンド · > ですべて表示	Befehle · > zeigt alle an
+Compact	コンパクト	Kompakt
+Compare	比較	Vergleich
+Compare source	比較元	Vergleichsquelle
+Compare sources, adjust timing, edit and export lyrics	提供元を比較し、タイミング調整、編集、書き出しを行う	Quellen vergleichen, Timing anpassen, Liedtexte bearbeiten und exportieren
+Compare versions	バージョン比較	Versionen vergleichen
+Complete	完了	Fertig
+Complete	補完	Ergänzen	补全
+Completed downloads are added to your library. Rescan to find existing files.	完了した曲はライブラリに追加されます。既存ファイルは再スキャンで検出できます。	Fertige Downloads erscheinen in der Mediathek. Vorhandene Dateien mit einem neuen Scan finden.
+Concrete	コンクリート	Beton
+Concurrent downloads	同時ダウンロード数	Parallele Downloads
+Confirm	確定	Bestätigen
+Confirm clear	消去を確定	Löschen bestätigen
+Confirm link	関連付けを確定	Verknüpfung bestätigen
+Confirm removal	削除を確定	Entfernen bestätigen
+Confirm the same take to set a default.	同じ録音だと確認すると、既定版を設定できます。	Bestätige, dass es dieselbe Aufnahme ist, um eine Standardversion festzulegen.
+Connect the drive or add its new folder. Check the path before confirming.	ドライブを接続するか新しいフォルダーを追加し、確定前にパスを確認してください。	Schließe das Laufwerk an oder füge den neuen Ordner hinzu. Prüfe vor dem Bestätigen den Pfad.
+Connection error	接続エラー	Verbindungsfehler
+Connection lost. Resuming where you left off…	接続が切れました。中断した位置から再開しています…	Verbindung unterbrochen. Wiedergabe wird an derselben Stelle fortgesetzt…
+Continue	続行	Weiter
+Control Center	コントロールセンター	Kontrollzentrum
+Controls	操作	Steuern
+Controls above the timeline. In immersive mode only the timeline stays visible after 3 seconds.	操作ボタンは再生位置バーの上です。没入モードでは3秒後に再生位置バーだけを表示します。	Bedienung über der Zeitleiste. Im Vollbild bleibt nach 3 Sekunden nur die Zeitleiste sichtbar.
+Copied missing fields and file paths	不足項目とファイルパスをコピーしました	Fehlende Felder und Dateipfade kopiert
+Copper	銅	Kupfer
+Copy name	複製の名前	Name der Kopie
+Copy saved	複製を保存しました	Kopie gespeichert
+Copy this page	このページをコピー	Seite kopieren
+Could not save tags. Check folder permissions.	タグを保存できません。フォルダーの権限をご確認ください。	Tags konnten nicht gespeichert werden. Ordnerrechte prüfen.
+Couldn’t load audio	音声を読み込めませんでした	Audio konnte nicht geladen werden
+Couldn’t load devices. Refresh to try again.	機器を読み込めません。更新して再試行してください。	Geräte konnten nicht geladen werden. Erneut aktualisieren.
+Couldn’t load lyrics. Try again.	歌詞を読み込めません。もう一度お試しください。	Liedtext konnte nicht geladen werden. Erneut versuchen.
+Couldn’t load region names. The original file is safe.	エリア名を読み込めません。元のファイルは保持されています。	Regionsnamen konnten nicht geladen werden. Originaldatei unverändert.
+Couldn’t load saved queues. The original file is safe.	保存済みキューを読み込めません。元のファイルは保持されています。	Gespeicherte Warteschlangen nicht lesbar. Die Originaldatei bleibt erhalten.
+Couldn’t load your account. Check your connection and sync again.	アカウントを読み込めません。接続を確認して再度同期してください。	Konto konnte nicht geladen werden. Verbindung prüfen und erneut synchronisieren.
+Couldn’t load. Retry	読み込み失敗。再試行	Laden fehlgeschlagen. Erneut versuchen
+Couldn’t move to Recycle Bin. A file may be in use.	ごみ箱に移動できません。ファイルが使用中の可能性があります。	Verschieben in den Papierkorb fehlgeschlagen. Eine Datei ist möglicherweise in Verwendung.
+Couldn’t open desktop lyrics. Try again.	デスクトップ歌詞を開けません。もう一度お試しください。	Desktop-Liedtext konnte nicht geöffnet werden. Erneut versuchen.
+Couldn’t read or write favorites. The original file was kept.	お気に入りの読み書きができません。元のファイルは保持されています。	Favoriten können nicht gelesen oder geschrieben werden. Die Originaldatei bleibt erhalten.
+Couldn’t read saved credentials. Scan the code again.	保存した認証情報を読み取れません。もう一度コードをスキャンしてください。	Gespeicherte Anmeldedaten nicht lesbar. Code erneut scannen.
+Couldn’t read the collection. Saving is disabled.	コレクションを読み込めないため、保存を無効にしました。	Sammlung nicht lesbar. Speichern ist deaktiviert.
+Couldn’t read the queue. The original file was kept.	キューを読み込めません。元のファイルは残っています。	Warteschlange nicht lesbar. Originaldatei bleibt erhalten.
+Couldn’t read the themes folder. Existing settings kept.	テーマフォルダーを読み込めません。現在の設定を保持しました。	Themenordner nicht lesbar. Bisherige Einstellungen beibehalten.
+Couldn’t read this playlist. Choose a UTF-8 file.	リストを読み込めません。UTF-8 ファイルを選択してください。	Liste nicht lesbar. UTF-8-Datei wählen.
+Couldn’t refresh. Showing the previous playlist.	更新できませんでした。前のプレイリストを表示しています。	Aktualisierung fehlgeschlagen. Die bisherige Playlist wird angezeigt.
+Couldn’t remove saved credentials. Try again.	保存した認証情報を削除できません。もう一度お試しください。	Gespeicherte Anmeldedaten konnten nicht gelöscht werden. Erneut versuchen.
+Couldn’t remove the clip. It was kept.	クリップを削除できませんでした。元のクリップは残っています。	Entfernen fehlgeschlagen. Der Clip bleibt erhalten.
+Couldn’t save desktop settings. These changes last for this session only.	デスクトップ設定を保存できません。変更は今回のみ有効です。	Desktop-Einstellungen konnten nicht gespeichert werden. Änderungen gelten nur für diese Sitzung.
+Couldn’t save the clip. Your draft is safe.	クリップを保存できませんでした。下書きは残っています。	Clip konnte nicht gespeichert werden. Dein Entwurf bleibt erhalten.
+Couldn’t save the local playlist	ローカルプレイリストを保存できませんでした	Lokale Playlist konnte nicht gespeichert werden
+Couldn’t save the name. Check folder permissions.	保存できません。フォルダーの権限をご確認ください。	Name konnte nicht gespeichert werden. Ordnerrechte prüfen.
+Couldn’t save the queue. Check the settings folder and free space.	キューを保存できません。設定フォルダーと空き容量をご確認ください。	Warteschlange nicht gespeichert. Einstellungsordner und freien Speicher prüfen.
+Couldn’t save the queue. The original list is safe.	キューを保存できませんでした。元の一覧は保持されています。	Warteschlange konnte nicht gespeichert werden. Die ursprüngliche Liste bleibt erhalten.
+Couldn’t save the split. Previous grouping kept.	分割設定を保存できませんでした。元のグループを保持しました。	Trennung konnte nicht gespeichert werden. Die bisherige Gruppierung bleibt erhalten.
+Couldn’t save your preferred version. Previous choice kept.	優先バージョンを保存できませんでした。以前の選択を保持しました。	Bevorzugte Version konnte nicht gespeichert werden. Die bisherige Auswahl bleibt erhalten.
+Couldn’t save. Your draft is safe.	保存できませんでした。下書きは保持されています。	Speichern fehlgeschlagen. Entwurf beibehalten.
+Couldn’t start online services	オンラインサービスを開始できませんでした	Online-Dienste konnten nicht gestartet werden
+Country	カントリー	Country
+Cover	カバー	Cover
+Cover art	ジャケット	Cover
+Cover colors wash over vinyl as torn paper turns into swallows	レコードにジャケットの色が広がり、破れた紙がツバメに変わります	Coverfarben fließen über Vinyl, zerrissenes Papier wird zu Schwalben
+Cover selection cancelled	カバーの選択をキャンセルしました	Coverauswahl abgebrochen
+Create	作成	Erstellen
+Create and add	新規作成して追加	Erstellen und hinzufügen
+Crossfeed	クロスフィード	Crossfeed
+Crossfeed(Default)	クロスフィード（既定）	Crossfeed (Standard)
+Ctrl+click to add or remove tracks	Ctrl+クリックで曲を追加・解除	Strg+Klick fügt Titel hinzu oder entfernt sie
+Ctrl+K to search by name, song or note	Ctrl+Kで名前、曲、メモを検索	Mit Strg+K nach Name, Titel oder Notiz suchen
+CUE image kept. Locate the file to manage it manually.	CUE の音声ファイルを保持しました。ファイルの場所を開いて手動で管理してください。	CUE-Audiodatei beibehalten. Im Ordner anzeigen und manuell verwalten.
+CUE segments differ. Original entry kept.	CUEの区切りが異なります。元の項目を保持しました。	CUE-Abschnitte weichen ab. Der ursprüngliche Eintrag bleibt erhalten.
+CUE tracks	CUE トラック	CUE-Titel
+CUE tracks share one audio file. Locate the file to manage it manually.	CUE トラックは音声ファイルを共有しています。ファイルの場所を開いて手動で管理してください。	CUE-Titel teilen sich eine Audiodatei. Datei im Ordner anzeigen und manuell verwalten.
+Current output	現在の出力	Aktuelle Ausgabe
+Current source	現在のサービス	Aktuelle Quelle
+Current source first by default. Pin or move a source to fix the order for search, Favorites and automatic switching.	既定では現在の音源を優先します。固定または並べ替えると検索、お気に入り、自動切り替えで同じ録音を選ぶ順序が固定されます。	Standardmäßig hat die aktuelle Quelle Vorrang. Anheften oder Verschieben legt die Reihenfolge für Suche, Favoriten und automatische Wechsel fest.
+Custom	カスタム	Eigene
+Custom template	カスタム形式	Eigene Vorlage
+Cut	カット	Schnitt
+Cut · Red light	カット · 朱の光	Schnitt · Rotes Licht
+Cuts	切り替え	Schnitte
+Daily picks	今日のおすすめ	Tagestipps
+Daily picks / Personal radio / Playlists	今日のおすすめ・マイラジオ・リスト	Tagestipps / Mein Radio / Listen
+Daily picks and mixed radio	今日のおすすめとミックスラジオ	Tagestipps und Mixradio
+Dance	ダンス	Dance
+Dark	ダーク	Dunkel
+Dark	暗色	Dunkel	暗色
+Daybreak	夜明けの島	Morgenrot
+Decode	デコード	Dekodierung
+Decoding failed.	デコードに失敗しました。	Dekodierung fehlgeschlagen.
+Default	既定	Standard
+Default	共通	Global	全局
+Default background	既定の背景	Standardhintergrund
+Default ✓	既定 ✓	Standard ✓
+Delete	削除	Löschen
+Delete album	アルバムを削除	Album löschen
+Delete key	キー削除	Key löschen
+Delete local track	ローカル曲を削除	Lokalen Titel löschen
+Delete now	削除を確定	Jetzt löschen
+Delete playlist	リストを削除	Liste löschen
+Delete shot	カット削除	Szene löschen
+Depth 3D	3D 奥行き	3D-Tiefe
+Depth 3D · Light tunnel	3D 奥行き · 光の回廊	3D-Tiefe · Lichttunnel
+Description	説明	Beschreibung
+Description (optional)	説明（任意）	Beschreibung (optional)
+Deselect	選択解除	Abwählen
+Deselect all	すべて解除	Alle abwählen
+Desktop and shortcuts	デスクトップとショートカット	Desktop und Tastenkürzel
+Desktop controls are available in the main player	デスクトップ操作はメインプレーヤーで利用できます	Desktop-Funktionen sind im Hauptplayer verfügbar
+Desktop lyrics	デスクトップ歌詞	Desktop-Liedtext
+Desktop lyrics are unlocked	デスクトップ歌詞のロックを解除しました	Desktop-Liedtext entsperrt
+Desktop lyrics ignore clicks. Hover at the top or press Ctrl+Shift+L to unlock.	歌詞をクリックしても反応しません。上端にカーソルを合わせるか Ctrl+Shift+L でロックを解除できます。	Klicks gehen durch den Liedtext hindurch. Zum Entsperren am oberen Rand verweilen oder Strg+Umschalt+L drücken.
+Details	詳細	Details
+Device	機器	Gerät
+Device buffer unknown. Timing estimated from submitted audio.	機器のバッファーが不明です。送信済み音声からタイミングを推定します。	Gerätepuffer unbekannt. Zeit aus den übermittelten Audiodaten geschätzt.
+Device name unavailable	機器名不明	Gerätename unbekannt
+Device profiles	機器プロファイル	Geräteprofile
+Different take	別の演奏	Andere Aufnahme
+Digital volume	デジタル音量	Digitale Lautstärke
+Direct	直接	Direkt
+Disable	無効にする	Deaktivieren
+Disabled	無効	Inaktiv
+Disc number	ディスク番号	CD-Nummer
+Discard	変更を破棄	Verwerfen
+Discard draft	下書きを破棄	Entwurf verwerfen
+Discover more songs as you listen	聴きながら新しい曲を発見	Beim Hören neue Titel entdecken
+Display	見出し体	Auszeichnung
+Dissolve	ディゾルブ	Überblenden
+Dither	ディザリング	Dithering
+DL	保存	DL
+Dolly	前後移動	Fahrt
+Done	完了	Fertig
+DOOM	DOOM	DOOM
+DOOM · Afterglow	DOOM · 残照	DOOM · Nachglühen
+DoP	DoP	DoP
+DoP active	DoP 動作中	DoP aktiv
+DoP carries DSD in PCM frames without converting it to PCM. Software volume and DSP are bypassed.	DoP は DSD を PCM に変換せず、PCM フレームで転送します。ソフトウェア音量と DSP はバイパスします。	DoP transportiert DSD ohne Umwandlung in PCM-Frames. Softwarelautstärke und DSP werden umgangen.
+DoP is unavailable. Playback paused. Check the output device.	DoPを利用できないため、再生を一時停止しました。出力デバイスを確認してください。	DoP nicht verfügbar. Wiedergabe pausiert. Prüfe das Ausgabegerät.
+DoP passthrough	DoP パススルー	DoP-Durchleitung
+DoP paused	DoP 一時停止	DoP pausiert
+DoP paused. Choose an exclusive device that supports this sample rate, or select PCM downsampling in Tuning and reopen the track.	DoP を一時停止しました。このサンプルレートに対応する排他機器を選ぶか、音質調整で PCM 変換を選び、曲を開き直してください。	DoP pausiert. Ein exklusives Gerät mit passender Abtastrate wählen oder in der Klangregelung PCM-Umwandlung wählen und Titel erneut öffnen.
+DoP v1.1 passthrough · DSP bypassed	DoP v1.1 パススルー · DSP バイパス	DoP v1.1 direkt · DSP umgangen
+Douyin	抖音	Douyin
+Download	ダウンロード	Download
+Download a track or album from search results, or save all online tracks in Favorites.	検索結果の曲やアルバムをダウンロードするか、お気に入りのオンライン曲を一括保存できます。	Titel oder Alben aus Suchergebnissen laden oder alle Online-Favoriten speichern.
+Download again	再ダウンロード	Erneut laden
+Download album	アルバムを取得	Album laden
+Download interrupted. Try again.	ダウンロードが中断しました。再試行してください。	Download unterbrochen. Erneut versuchen.
+Download settings	ダウンロード設定	Download-Einstellungen
+Download timed out. Try again.	ダウンロードがタイムアウトしました。再試行してください。	Download-Zeitüberschreitung. Erneut versuchen.
+Download track	曲をダウンロード	Titel herunterladen
+Downloaded	ダウンロード済み	Heruntergeladen
+Downloading	ダウンロード中	Download läuft
+Downloads	ダウンロード	Downloads
+Downloads	ダウンロード	Downloads	下载中心
+DR tagged	DR タグあり	Mit DR-Tag
+Draft	下書き	Entwurf
+Draft kept for this session only	下書きは今回のセッションでのみ保持されます	Entwurf nur für diese Sitzung gespeichert
+Drag across the waveform or select the first and last lyric lines.	波形をドラッグするか、歌詞の最初と最後の行を選んでください。	Ziehe über die Wellenform oder wähle die erste und letzte Liedtextzeile aus.
+Drag queued or paused downloads to reorder them. Forma checks progress before resuming and restarts if the service requires it.	待機・停止中の項目をドラッグして並べ替えます。再開前に進捗を確認し、サービス側の要件に応じて最初から取得します。	Wartende oder pausierte Downloads durch Ziehen sortieren. Forma prüft den Fortschritt und beginnt nur bei Bedarf von vorn.
+Drag to select	ドラッグして範囲を選択	Zum Auswählen ziehen
+Drag to select · Hold Ctrl to add	ドラッグで選択 · Ctrl で追加	Ziehen zum Auswählen · Strg zum Ergänzen
+Drag to select. Use the side buttons to fine-tune.	ドラッグで範囲を選び、両側のボタンで微調整します。	Durch Ziehen auswählen und mit den seitlichen Tasten feinjustieren.
+Dramatic	高コントラスト	Kontrastreich
+DSD · DoP paused	DSD · DoP 停止中	DSD · DoP pausiert
+DSD · Waiting for output format	DSD · 出力形式待ち	DSD · Warten auf Ausgabeformat
+DSF / DFF 1-bit audio	DSF / DFF 1ビット音声	DSF / DFF mit 1 Bit
+DSP	DSP	DSP
+DSP and software volume bypassed	DSP とソフトウェア音量をバイパス	DSP und Softwarelautstärke umgangen
+DSP bypass	DSP バイパス	DSP-Bypass
+DSP bypassed	DSP バイパス	DSP umgangen
+DSP off	DSP オフ	DSP aus
+Duotone	ダブルトーン	Duoton
+Duplicates	重複	Duplikate
+Duration	長さ	Dauer
+Duration differs by over a second. Choose the same recording, or use Compare versions to audition alternatives.	長さの差が1秒を超えています。同じ録音を選ぶか、「バージョン比較」で他の録音を試聴してください。	Die Dauer weicht um mehr als eine Sekunde ab. Wähle dieselbe Aufnahme oder höre unter „Versionen vergleichen“ andere Versionen an.
+Dusk Post-Rock	夕暮れのポストロック	Postrock in der Dämmerung
+Dust	ほこり	Staub
+Dynamics	ダイナミクス	Dynamik
+e.g. 1997	例：1997	z. B. 1997
+e.g. Jazz	例：ジャズ	z. B. Jazz
+Each recording plays once. Expand versions to choose a preferred one.	同じ録音は一度だけ再生します。バージョンを開いて優先版を選択できます。	Jede Aufnahme läuft einmal. Versionen aufklappen, um eine zu bevorzugen.
+Each tag can have up to 24 characters	タグは1つ24文字までです	Maximal 24 Zeichen pro Tag
+Each track keeps its title	曲名は各曲のまま保持	Die Titel bleiben unverändert
+Echo Cape	こだま岬	Echokap
+Echo · Darkroom	残像 · 暗室	Echo · Dunkelkammer
+Eclipse	日食	Sonnenfinsternis
+Eco	省電力	Sparsam
+Edit	編集	Bearbeiten
+Edit clip	クリップを編集	Clip bearbeiten
+Edit material	質感を編集	Oberfläche anpassen
+Edit playlist	リスト編集	Liste bearbeiten
+Edit rain theme	雨のテーマを編集	Regendesign bearbeiten
+Edit rules	ルール編集	Regeln ändern
+Edit tags	タグを編集	Tags ändern
+Edit tags and artwork	タグとカバーを編集	Tags und Cover bearbeiten
+Edit tags and cover	タグとジャケットを編集	Tags und Cover bearbeiten
+Edit track tags	曲のタグを編集	Titel-Tags bearbeiten
+Edit wall or space	壁・空間を編集	Wand oder Raum bearbeiten
+Edited	調整済み	Bearbeitet
+EDM	EDM	EDM
+Electronic	電子音楽	Elektronische Musik
+Elements	要素	Elemente
+Ember Court	残り火の中庭	Gluthof
+Empty	空	Leer
+Empty playlist	空のリスト	Leere Liste
+Enable	有効にする	Aktivieren
+Enable 10-band parametric EQ	10バンドのパラメトリック EQ を有効化	Parametrischen 10-Band-EQ aktivieren
+Enable global shortcuts	グローバルショートカットを有効にする	Globale Tastenkürzel aktivieren
+Enabled	有効	Aktiv
+Enabled for the next playback.	有効にしました。次の再生から適用されます。	Aktiviert. Gilt ab der nächsten Wiedergabe.
+Enabled plugins are tried from top to bottom. Test checks the URL without playing audio.	有効なプラグインを上から順に試します。テストでは再生せず URL のみ確認します。	Aktive Plugins werden von oben nach unten versucht. Der Test prüft die URL ohne Wiedergabe.
+End & clear	終了して消去	Beenden und leeren
+End loop	リピート終了	Schleife beenden
+End of album	アルバムの終わり	Albumende
+End of track	曲の終わり	Titelende
+End preview	試聴を終了	Vorschau beenden
+Enter a four-digit year or leave blank.	4桁の年を入力するか、空欄にしてください。	Vierstellige Jahreszahl eingeben oder Feld leer lassen.
+Enter a playlist name	リスト名を入力してください	Listennamen eingeben
+Enter a region name or restore the default	エリア名を入力するか、初期名に戻してください	Namen eingeben oder Standard wiederherstellen
+Enter an album title in Edit tags to avoid merging unrelated tracks.	別の曲がまとめられないよう、「タグを編集」でアルバム名を入力してください。	Gib unter „Tags bearbeiten“ einen Albumtitel ein, damit fremde Titel nicht zusammengeführt werden.
+Enter full screen	全画面にする	Vollbild öffnen
+Enter Play · Ctrl+Enter Next · Shift+Enter Last	Enter 再生 · Ctrl+Enter 次へ · Shift+Enter 最後へ	Eingabe Start · Strg+Eingabe Weiter · Umschalt+Eingabe Ans Ende
+Enter Run first command	Enter で最初のコマンドを実行	Eingabe führt ersten Befehl aus
+Enter to locate	Enter で位置表示	Mit Eingabe anzeigen
+EQ	EQ	EQ
+EQ presets	EQ プリセット	EQ-Vorgaben
+EQ response	周波数特性	Frequenzgang
+ETA	残り時間	Restzeit
+Even dynamics, using your preference	穏やかな強弱、好みの設定を使用	Gleichmäßige Dynamik, eigene Vorgabe
+Everyday	普段用	Alltag
+Exclusive	排他	Exklusiv
+Exclusive mode failed. Playback paused. Retry in Settings or switch to shared mode.	排他モードを開始できず、再生を一時停止しました。設定で再試行するか共有モードに切り替えてください。	Exklusivmodus fehlgeschlagen. Wiedergabe pausiert. In den Einstellungen erneut versuchen oder in den gemeinsamen Modus wechseln.
+Exclusive mode failed. Using shared output. See Audio for details.	排他モードを開始できず、共有出力に切り替えました。詳しくは「オーディオ」をご覧ください。	Exklusivmodus fehlgeschlagen. Gemeinsame Ausgabe aktiv. Details unter „Audio“.
+Exclusive mode unavailable. Switched to shared.	排他モードが使えないため共有に切り替えました。	Exklusivmodus nicht verfügbar. Gemeinsame Ausgabe aktiv.
+Exclusive only	排他のみ	Nur exklusiv
+Exclusive output uses the source rate and sufficient bit depth at 100% software volume with DSP bypassed. Starting or seeking may fade in briefly. Bit-perfect output at the device is unverified.	元のサンプルレートと十分なビット深度で排他出力中です。ソフトウェア音量は100%、DSP は無効です。開始・シーク直後に短いフェードインが入る場合があります。機器でのビット一致は未検証です。	Exklusiv mit Originalrate, ausreichender Bittiefe, 100 % Softwarelautstärke und ohne DSP. Start und Sprünge können kurz einblenden. Bitgenaue Ausgabe am Gerät ist nicht bestätigt.
+Exclusive playback requires the original sample rate and enough bit depth. Playback pauses if either is unavailable. Volume and tuning stay unchanged.	排他再生には元のサンプルレートと十分なビット深度が必要です。どちらかが使えない場合は一時停止します。音量と音質調整は変わりません。	Exklusive Wiedergabe erfordert die ursprüngliche Abtastrate und genügend Bittiefe. Andernfalls pausiert sie. Lautstärke und Klang bleiben gleich.
+Exclusive · Processed	排他 · 処理あり	Exklusiv · Verarbeitet
+Exit clip	クリップ終了	Clip verlassen
+Exit immersive mode	没入モードを終了	Vollbild verlassen
+Expand settings	設定を開く	Einstellungen öffnen
+Explore	探索	Entdecken
+Explore your library on the music map	音楽マップでライブラリを探索	Mediathek auf der Musikkarte erkunden
+Export	書き出す	Exportieren
+Export failed	書き出しに失敗しました	Export fehlgeschlagen
+Export failed. Check the destination folder.	書き出せません。保存先をご確認ください。	Export fehlgeschlagen. Zielordner prüfen.
+Export M3U / M3U8	M3U / M3U8 を書き出す	M3U / M3U8 exportieren
+Export M3U8	M3U8 を書き出す	M3U8 exportieren
+Export report	レポートを書き出す	Bericht exportieren
+Export scene	シーンを書き出す	Szene exportieren
+Export to a new file to keep the original.	元のファイルを残すには、新しいファイルに書き出してください。	In eine neue Datei exportieren, um das Original zu behalten.
+Export TTML	TTML を書き出す	TTML exportieren
+Export uses draft times without the playback offset. Save to a new file. Use Import to load lyrics or a scene.	再生オフセットを加えずに下書きの時刻を書き出します。新規ファイルに保存してください。「読み込む」から歌詞やシーンを開けます。	Der Export verwendet die Entwurfszeiten ohne Wiedergabeversatz. Als neue Datei speichern. Liedtexte oder Szenen über „Importieren“ laden.
+Exposure	露出	Belichtung
+Extras	追加項目	Extras
+F12 is reserved by Windows.	F12はWindowsが予約しています。	F12 ist für Windows reserviert.
+Failed	失敗	Fehler
+Fallback	代替出力	Ersatz
+Fast	速い	Schnell
+Favorite	お気に入り	Favorit
+Favorite genre	好きなジャンル	Lieblingsgenre
+Favorites	お気に入り	Favoriten
+Favorites are stored on this device	お気に入りはこの端末に保存されます	Favoriten werden auf diesem Gerät gespeichert
+Favorites last played 90+ days ago	最後に聴いてから90日以上のお気に入り	Seit mindestens 90 Tagen ungehörte Favoriten
+Favorites match by service and track ID. Files with an unknown source can still play.	お気に入りは提供元と曲 ID で照合します。提供元不明のファイルも再生できます。	Favoriten werden nach Dienst und Titel-ID zugeordnet. Dateien unbekannter Herkunft bleiben abspielbar.
+Favorites saved in your queue playlists	お気に入りをキューのプレイリストに保存しました	Favoriten in deinen Warteschlangen-Playlists gespeichert
+Favorites you last played 90 or more days ago appear here.	90日以上聴いていないお気に入りがここに表示されます。	Hier erscheinen Favoriten, die du seit mindestens 90 Tagen nicht gehört hast.
+Favorites · %b %-d	お気に入り · %-m月%-d日	Favoriten · %d.%m.
+Favorites, playlists, history, queue, lyric timing, scenes and clips will follow the new path. Audio files stay unchanged.	お気に入り、プレイリスト、履歴、キュー、歌詞のタイミング、シーン、クリップを新しいパスに引き継ぎます。音声ファイルは変更されません。	Favoriten, Playlists, Verlauf, Warteschlange, Liedtext-Timing, Szenen und Clips übernehmen den neuen Pfad. Audiodateien bleiben unverändert.
+Featured	注目	Empfehlungen
+Featured playlists	注目のリスト	Empfohlene Listen
+Fetching album details	アルバム情報を取得中	Albuminfos werden geladen
+Fetching audio	音声取得中	Audio wird abgerufen
+Fetching metadata	情報取得中	Metadaten werden geladen
+File	ファイル	Datei
+File already exists. Choose another name.	同名のファイルがあります。別の名前を選択してください。	Datei vorhanden. Anderen Namen wählen.
+File already exists. The original was kept.	同名のファイルがあるため、元のファイルを残しました。	Datei vorhanden. Original bleibt erhalten.
+File already exists. Use a new name.	同名のファイルがあります。別の名前を使用してください。	Datei existiert bereits. Anderen Namen wählen.
+File missing. Repair the path first.	ファイルがありません。先にパスを修復してください。	Datei fehlt. Repariere zuerst den Pfad.
+File moved. Rescan your library.	ファイルが移動しました。再スキャンしてください。	Datei verschoben. Mediathek neu scannen.
+File name	ファイル名	Dateiname
+File settings apply to new downloads. Singles use Artist - Title by default. Albums use track numbers. Size estimates exclude cache, temporary files and extras.	設定は新規ダウンロードに適用します。単曲は既定で「アーティスト - 曲名」、アルバムは曲番付きです。容量見積もりはキャッシュ、一時ファイル、追加項目を除きます。	Gilt für neue Downloads. Einzelne Titel heißen standardmäßig „Künstler - Titel“, Alben nutzen Titelnummern. Größenangaben ohne Cache, temporäre Dateien und Extras.
+File size changed. Check the recording before proceeding.	ファイルサイズが変わりました。続ける前に録音を確認してください。	Die Dateigröße hat sich geändert. Prüfe zuerst die Aufnahme.
+File template	ファイル形式	Dateivorlage
+File too large or encoding unsupported. Use UTF-8 or UTF-16 with a BOM.	ファイルが大きすぎるか、文字コードが未対応です。UTF-8 または BOM 付き UTF-16 を使用してください。	Datei zu groß oder Kodierung nicht unterstützt. UTF-8 oder UTF-16 mit BOM verwenden.
+File unavailable	ファイルを利用できません	Datei nicht verfügbar
+Files	保存	Dateien
+Fill	補完	Ergänzen
+Fill from tags	タグから補完	Aus Tags ergänzen
+Find	検索	Suchen
+Find online lyrics	オンラインで歌詞を探す	Liedtext online suchen
+Find related tracks and more by the current artist	関連する曲や同じアーティストの作品を検索	Verwandte Titel und weitere Werke dieses Künstlers finden
+Find similar songs in your library and start a personal radio station	ライブラリから似た曲を探してマイラジオを開始	Ähnliche Titel in der Mediathek finden und eigenes Radio starten
+Finding tracks from connected sources…	接続済みサービスで曲を検索中…	Titel in verbundenen Diensten werden gesucht…
+Finish analyzing this region first	先にこのエリアの解析を完了してください	Zuerst die Analyse dieser Region abschließen
+Fire Port	花火の港	Feuerhafen
+Fit	全体	Einpassen
+Fixed cuts	固定カット	Feste Schnitte
+FLAC / ALAC · Local lossless	FLAC / ALAC · ローカルロスレス	FLAC / ALAC · Lokal verlustfrei
+Flat	フラット	Neutral
+Flock	鳥の群れ	Vogelschwarm
+Flow	流光	Lichtfluss
+Flow · Liquid	流光 · 液体	Lichtfluss · Flüssigkeit
+Fluid light	流れる光	Fließendes Licht
+Fluted	リブガラス	Rillenglas
+Fluted glass	モールガラス	Riffelglas
+Focus	集中	Fokus
+Fog density	霧の濃さ	Nebeldichte
+Fog return	曇りの戻り	Beschlag
+Folder	フォルダー	Ordner
+Folder added. Scanning…	フォルダーを追加しました。スキャン中…	Ordner hinzugefügt. Scan läuft…
+Folder isn’t writable	フォルダーに書き込めません	Ordner nicht beschreibbar
+Folder name, or leave blank to remove	フォルダー名。空欄で解除	Ordnername, leer zum Entfernen
+Folder removed. Rescanning…	フォルダーを削除しました。再スキャン中…	Ordner entfernt. Erneuter Scan läuft…
+Folders	フォルダー	Ordner
+Folk	フォーク	Folk
+Follow a crimson ribbon from sunlit steps to a vaulted dome	光の差す階段から赤いリボンをたどり、ドームへ	Einem roten Band von sonnigen Stufen zur Kuppel folgen
+Follow song	曲に合わせる	Titel folgen
+Follow the current line or scroll through the full lyrics	現在の行を追うか、スクロールで歌詞全体を表示	Der aktuellen Zeile folgen oder durch den Liedtext scrollen
+Follow the vocals as each accent lights a trail of stars	歌声に合わせて星の軌跡が輝きます	Mit jedem Akzent der Stimme leuchtet eine Sternenspur auf
+For you	あなたへ	Für dich
+Forever	無制限	Endlos
+Forma converts DSD to PCM before further processing.	Forma が DSD を PCM に変換してから処理します。	Forma wandelt DSD vor der weiteren Verarbeitung in PCM um.
+Forma Desktop Lyrics	Forma デスクトップ歌詞	Forma Desktop-Liedtext
+Forma switches to a new source when you add it. Sign in to each service separately. Switching keeps the queue.	追加したサービスに切り替わります。各サービスで個別にログインしてください。切り替えてもキューは維持されます。	Neue Dienste werden sofort aktiviert. Pro Dienst separat anmelden. Die Warteschlange bleibt beim Wechsel erhalten.
+Forma uses sinc resampling to match the Windows mix rate. Windows handles incompatible channel layouts or formats.	Forma は sinc 変換で Windows のミックスレートに合わせます。非対応のチャンネル構成や形式は Windows が変換します。	Forma passt die Abtastrate per Sinc an den Windows-Mix an. Inkompatible Kanäle oder Formate wandelt Windows um.
+Forma · Desktop and shortcuts	Forma · デスクトップとショートカット	Forma · Desktop und Tastenkürzel
+Frame size is out of range	フレームサイズが範囲外です	Bildgröße außerhalb des gültigen Bereichs
+Framing	この行の構図	Bildausschnitt
+Frequent pauses	間の多い曲	Häufige Pausen
+From likes and full plays	お気に入りと最後まで聴いた曲から	Aus Favoriten und ganz gehörten Titeln
+From your favorites	お気に入りから	Aus deinen Favoriten
+From your map selection	音楽マップで選択した曲	Aus deiner Kartenauswahl
+Frost	霜	Frost
+Full	最後まで	Ganz
+Full plays	完聴数	Ganz gehört
+Garden	庭園	Garten
+Gate	門	Tor
+Genre	ジャンル	Genre
+Genre and label must each fit on one line of up to 100 characters.	ジャンルとレーベルは、それぞれ改行なしで100文字以内にしてください。	Genre und Label dürfen jeweils nur eine Zeile mit bis zu 100 Zeichen enthalten.
+Genre, e.g. Jazz or Classical	ジャンル（例：ジャズ、クラシック）	Genre, z. B. Jazz oder Klassik
+Genres	ジャンル	Genres
+Gentle	穏やか	Sanft
+Gentle sound, using your preference	穏やかな音色、好みの設定を使用	Sanfter Klang, eigene Vorgabe
+Get picks	おすすめ取得	Tipps laden
+Give tags a name or leave blank to clear	タグ名を入力。空欄で削除します。	Tag benennen oder zum Löschen leer lassen
+Global shortcuts	グローバルショートカット	Globale Tastenkürzel
+Glow	光彩	Glühen
+Go to	移動	Gehe zu
+Go to menu	メニューを開く	Zum Menü
+Go to start	開始位置へ	Zum Anfang
+Gold	ゴールド	Gold
+Gradient	グラデーション	Farbverlauf
+Group	合唱	Chor
+Han	漢字	Han
+Hangul	ハングル	Hangul
+Headphones A	ヘッドホン A	Kopfhörer A
+Headphones B	ヘッドホン B	Kopfhörer B
+Height	高さ	Höhe
+Hi-Res masters	ハイレゾ音源	Hi-Res-Master
+Hide controls after 3 seconds. Move to the bottom of the window to bring them back.	3秒後に操作ボタンを隠します。ウィンドウ下端にカーソルを移すと再表示します。	Bedienung nach 3 Sekunden ausblenden. Am unteren Fensterrand wieder einblenden.
+Hide Forma	Formaを隠す	Forma ausblenden
+Hide list	リストを隠す	Liste ausblenden
+Hide versions	バージョンを隠す	Versionen ausblenden
+High	高	Hoch
+High	高画質	Hoch	高画质
+High sample rate. Choose a shorter range.	サンプルレートが高いため、範囲を短くしてください。	Hohe Abtastrate. Wähle einen kürzeren Abschnitt.
+Higher quality is preview-only	高音質版は試聴のみです	Höhere Qualität nur als Hörprobe
+Highlight each character	文字ごとに強調	Zeichen hervorheben
+Hip-Hop	ヒップホップ	Hip-Hop
+History	履歴	Verlauf
+History for local and streamed tracks stays on this device. Pausing keeps existing entries.	ローカル曲とストリーミングの履歴をこの端末に保存します。停止しても過去の履歴は残ります。	Der Verlauf lokaler und gestreamter Titel bleibt auf diesem Gerät. Beim Pausieren bleiben bisherige Einträge erhalten.
+History paused	履歴は一時停止中です	Verlauf pausiert
+Home	ホーム	Start
+How is the audio processed?	音声の処理方法	Wie wird Audio verarbeitet?
+ID	ID	ID
+Identity card	プロフィールカード	Profilkarte
+Idle	待機中	Inaktiv
+Immersive	没入	Vollbild
+Immersive mode	没入モード	Vollbild
+Import	読み込み	Import
+Import .js plugin	.js を読み込む	.js-Plugin importieren
+Import a local LX script to look up playback URLs for NetEase, QQ Music or KuGou. Use a QR code to sign in.	ローカルの LX スクリプトで NetEase、QQ Music、KuGou の再生 URL を照会できます。ログインには QR コードを使います。	Mit einem lokalen LX-Skript Wiedergabe-URLs für NetEase, QQ Music oder KuGou ermitteln. Anmeldung per QR-Code.
+Import AutoEQ	AutoEQ 読み込み	AutoEQ importieren
+Import LRC or TTML lyrics to adjust timing.	タイミングを調整するには LRC または TTML の歌詞を読み込んでください。	LRC- oder TTML-Liedtext importieren, um die Zeiten anzupassen.
+Import lyrics	歌詞を読み込む	Liedtext importieren
+Import lyrics or choose an online version. Comparison follows the selected time.	歌詞を読み込むか、オンライン版を選択してください。比較欄は選択した時刻に追従します。	Liedtext importieren oder eine Online-Version wählen. Der Vergleich folgt dem gewählten Zeitpunkt.
+Import lyrics…	歌詞を読み込む…	Liedtext importieren…
+Import M3U / M3U8	M3U / M3U8 を読み込む	M3U / M3U8 importieren
+Import M3U8	M3U8 を読み込む	M3U8 importieren
+Import M3U8 or M3U playlist	M3U8 または M3U リストを読み込む	M3U8- oder M3U-Liste importieren
+Import music or get picks from your connected sources	音楽を読み込むか、接続済みサービスからおすすめを取得	Musik importieren oder Tipps von verbundenen Diensten abrufen
+Import to compare. The original stays unchanged.	比較用に読み込みます。元のファイルは変更しません。	Zum Vergleich importieren. Das Original bleibt unverändert.
+Import UTF-8 M3U or M3U8	UTF-8 の M3U / M3U8 を読み込む	M3U oder M3U8 in UTF-8 importieren
+Imported	読み込み済み	Importiert
+Imported. Enable the plugin to use it.	読み込みました。使用するにはプラグインを有効にしてください。	Importiert. Plugin zur Verwendung aktivieren.
+Imported. This plugin does not support the current service.	読み込みました。このプラグインは現在のサービスに対応していません。	Importiert. Das Plugin unterstützt den aktuellen Dienst nicht.
+In favorites	お気に入り登録済み	In Favoriten
+In library	登録済み	In Mediathek
+Include current scene	現在のシーンを含める	Aktuelle Szene einschließen
+Includes lossless formats such as FLAC, WAV, ALAC, DSF and DFF.	FLAC、WAV、ALAC、DSF、DFF などのロスレス形式を含みます。	Enthält verlustfreie Formate wie FLAC, WAV, ALAC, DSF und DFF.
+Includes track or album loudness and peak tags	曲またはアルバムのラウドネスとピークのタグを含みます	Mit Lautheits- und Spitzenwerten für Titel oder Album
+Includes word timing, sections, voices, translations, romanization and harmonies.	単語のタイミング、セクション、歌唱パート、翻訳、ローマ字、ハーモニーを含みます。	Enthält Wortzeiten, Abschnitte, Stimmen, Übersetzungen, Umschrift und Begleitstimmen.
+Incoming transition	開始時の切り替え	Eingangsübergang
+Incomplete frame buffer	フレームバッファーが不完全です	Unvollständiger Bildpuffer
+Independent preview · Playback position stays unchanged	独立プレビュー · 再生位置は変わりません	Separate Vorschau · Wiedergabeposition bleibt unverändert
+Indexing local lyrics… Results will update automatically.	ローカル歌詞を登録中… 結果は自動で更新されます。	Lokale Liedtexte werden indiziert… Ergebnisse werden automatisch aktualisiert.
+Indie	インディー	Indie
+Indie Rock	インディーロック	Indie-Rock
+Ink	墨	Tusche
+Ink strength	筆跡の強さ	Tintenstärke
+Instrumental	器楽間奏	Instrumentalteil
+Integer PCM precision unconfirmed	整数 PCM の精度は未確認	Ganzzahl-PCM-Präzision unbestätigt
+Interlude	間奏	Zwischenspiel
+Intro	イントロ	Intro
+Intro…	前奏…	Intro…
+Invalid album track ID.	アルバムの曲 ID が無効です。	Ungültige Albumtitel-ID.
+Invalid cover ID	カバーIDが無効です	Ungültige Cover-ID
+Invalid destination folder	保存先フォルダーが無効です	Ungültiger Zielordner
+Invalid download settings.	ダウンロード設定が無効です。	Ungültige Download-Einstellungen.
+Invalid filename template.	ファイル名のテンプレートが無効です。	Ungültige Dateinamenvorlage.
+Invalid first row	最初の行が無効です	Ungültige erste Zeile
+Invalid frame size	フレームサイズが無効です	Ungültige Bildgröße
+Invalid key or modifier	キーまたは修飾キーが無効です	Ungültige Taste oder Zusatztaste
+Invalid last row	最後の行が無効です	Ungültige letzte Zeile
+Invalid preferred version data	優先バージョンのデータが無効です	Ungültige Daten zu bevorzugten Versionen
+Invalid response from the service	サービスからの応答が無効です	Ungültige Antwort des Dienstes
+Invalid source or track ID	音楽ソースまたは曲 ID が無効です	Ungültige Quelle oder Titel-ID
+Invalid source or track ID.	音源または曲 ID が無効です。	Quelle oder Titel-ID ungültig.
+Invalid track ID	無効な曲 ID	Ungültige Titel-ID
+Invalid track, album, source or library path.	曲、アルバム、音源、またはパスが無効です。	Ungültiger Titel, Album, Quelle oder Bibliothekspfad.
+Invalid video dimensions	動画のサイズが無効です	Ungültige Videoabmessungen
+Iridescent	玉虫色	Schillernd
+Iris	アイリス	Iris
+J-Pop	J-POP	J-Pop
+Jazz	ジャズ	Jazz
+Journal	スケッチ	Skizze
+K-Pop	K-POP	K-Pop
+Kana	かな	Kana
+Keep at least one library folder.	ライブラリに少なくとも1つのフォルダーを残してください。	Behalte mindestens einen Ordner in der Mediathek.
+Keep disc number	ディスク番号を保持	CD-Nummer beibehalten
+Keep each performance’s playback choice.	演奏ごとの再生設定を保持します。	Die Wiedergabeauswahl bleibt für jede Darbietung erhalten.
+Keep editing	編集を続ける	Weiter bearbeiten
+Keep in tray when closing the window	ウィンドウを閉じてもトレイに残す	Beim Schließen im Infobereich behalten
+Keep keyframes at least 0.05 s apart.	隣のキーフレームと0.05秒以上離してください。	Mindestens 0,05 s Abstand zwischen Keyframes lassen.
+Keep original	元の曲を残す	Original behalten
+Keep track number	トラック番号を保持	Titelnummer beibehalten
+Key	キーフレーム	Keyframe
+Key time	フレーム時刻	Key-Zeit
+Label	レーベル	Plattenlabel
+Label or publisher	レーベルまたは発売元	Label oder Verlag
+Language	表示言語 / Language	Sprache / Language
+Last	最後へ	Ans Ende
+Last played 90+ days ago	最後に聴いてから90日以上	Zuletzt vor mindestens 90 Tagen gespielt
+Last search answered	前回の検索に応答あり	Letzte Suche beantwortet
+Last search failed	前回の検索に失敗	Letzte Suche fehlgeschlagen
+Late Night City Pop	真夜中のシティポップ	City-Pop bei Nacht
+Latin	ラテン文字	Latein
+Lead A	主旋律 A	Hauptstimme A
+Lead B	主旋律 B	Hauptstimme B
+Lead vocals and timing. Edited word timing is saved as enhanced LRC.	主旋律の歌詞とタイミングを保存します。単語ごとの調整は拡張 LRC で書き出します。	Liedtext und Zeiten der Hauptstimme. Bearbeitete Wortzeiten werden als erweitertes LRC gespeichert.
+Leave blank to keep each artist	空欄にすると各曲のアーティストを保持	Leer lassen, um die jeweiligen Interpreten zu behalten
+Left	左寄せ	Links
+Lens	焦点距離	Brennweite
+Letter	一文字ずつ	Zeichenweise
+Lettering	筆跡	Schriftzug
+Lib	音楽	Musik
+Library	ライブラリ	Mediathek
+Library	ライブラリ	Musik	曲库
+Library	音楽管理	Mediathek	曲库管理
+Library discovery	ライブラリ探索	Mediathek entdecken
+Library scan in progress. Restore the queue when it finishes.	ライブラリをスキャン中です。完了後にキューを復元してください。	Die Mediathek wird gescannt. Stelle die Warteschlange danach wieder her.
+Library scan in progress. Try again soon.	ライブラリをスキャン中です。しばらくしてからお試しください。	Die Mediathek wird gescannt. Versuche es gleich noch einmal.
+Library tools	ライブラリ管理	Mediathek verwalten
+Library · All songs	ライブラリ · すべての曲	Mediathek · Alle Titel
+Lift	上下移動	Hub
+Light	ライト	Hell
+Light	光沢	Licht	光感
+Light	細字	Fein	细黑
+Light traces the lyrics carved into a concrete wall	コンクリートの壁に刻まれた歌詞を光がなぞります	Licht folgt den in Beton gemeißelten Zeilen
+Light tunnel	光の回廊	Lichttunnel
+Like	お気に入り	Gefällt mir
+Like / Unlike	お気に入りに追加 / 解除	Favorit hinzufügen / entfernen
+Like dates are recorded from this version onward. Lossless uses local file metadata. Unfinished checks the last saved playback position.	お気に入り登録日はこの版から記録します。音質はローカルファイルの情報、聴きかけは最後の再生位置で判定します。	Favoritendaten werden ab dieser Version erfasst. Verlustfreiheit folgt den lokalen Metadaten, der Hörstatus der letzten gespeicherten Position.
+Like on 	お気に入り登録 · 	Gefällt mir auf 
+Like or play a song online, or get tracks from Daily picks	オンラインで曲を再生、お気に入り登録するか、今日のおすすめから曲を追加してください	Online Titel abspielen, mit „Gefällt mir“ markieren oder aus den Tagestipps laden
+Liked	お気に入りに追加済み	Gefällt mir
+Liked in last 30 days	30日以内にお気に入り登録	In den letzten 30 Tagen favorisiert
+Liked songs	お気に入り	Lieblingstitel
+Line	一行ずつ	Zeilenweise
+Line timing	行ごと	Zeilengenau
+Linear	線形	Linear
+Link	関連付け	Verknüpfen
+Link to	関連付け先	Verknüpfen mit
+Liquid chrome	液体クローム	Flüssigchrom
+Liquid prism	液体プリズム	Flüssigprisma
+Listen	リスニング	Hören
+Listen	試聴	Anhören	试听
+Listening history	再生履歴	Hörverlauf
+Listening report	リスニング記録	Hörbericht
+Lists	リスト	Listen
+Lo-Fi	ローファイ	Lo-Fi
+Loaded	読み込み済み	Geladen
+Loading	読み込み中	Laden
+Loading audio	音声を読み込み中	Audio wird geladen
+Loading cancelled	読み込みをキャンセルしました	Laden abgebrochen
+Loading lyric settings…	歌詞設定を読み込み中…	Liedtexteinstellungen werden geladen…
+Loading lyrics…	歌詞を読み込み中…	Liedtext wird geladen…
+Loading more songs…	次の曲を読み込み中…	Weitere Titel werden geladen…
+Loading online lyrics…	オンライン歌詞を読み込み中…	Online-Liedtext wird geladen…
+Loading playlist…	リストを読み込み中…	Liste wird geladen…
+Loading preview…	プレビューを読み込み中…	Vorschau wird geladen…
+Loading QR code…	QRコードを読み込み中…	QR-Code wird geladen…
+Loading track…	曲を読み込み中…	Titel wird geladen…
+Loading…	読み込み中…	Wird geladen…
+Local	ローカル	Lokal
+Local album	ローカルアルバム	Lokales Album
+Local details loaded. Review and save.	ローカルの情報を読み込みました。確認して保存してください。	Lokale Angaben geladen. Prüfen und speichern.
+Local favorites	ローカルのお気に入り	Lokale Favoriten
+Local genres	ローカルのジャンル	Lokale Genres
+Local library	ローカル音楽	Lokale Mediathek
+Local MP4 not found	ローカルのMP4が見つかりません	Lokale MP4-Datei nicht gefunden
+Local playlist	ローカルリスト	Lokale Liste
+Local playlist deleted	ローカルプレイリストを削除しました	Lokale Playlist gelöscht
+Local playlist updated	ローカルプレイリストを更新しました	Lokale Playlist aktualisiert
+Local settings folder unavailable. Plugins disabled.	ローカル設定フォルダーを利用できないため、プラグインを無効にしました。	Lokaler Einstellungsordner nicht verfügbar. Plugins deaktiviert.
+Local tags saved	ローカルタグを保存しました	Lokale Tags gespeichert
+Local tracks	ローカルの曲	Lokale Titel
+Local tracks only	ローカル曲のみ	Nur lokale Titel
+Locate	位置表示	Finden
+Locate source file	元の音声ファイルを表示	Quelldatei anzeigen
+Locate the moved or renamed audio file	移動または名前を変更した音声ファイルを選択	Verschobene oder umbenannte Audiodatei suchen
+Lock	ロック	Sperren
+Lock and allow clicks through	ロックしてクリックを透過	Sperren und Klicks durchlassen
+Lock desktop lyrics	デスクトップ歌詞をロック	Desktop-Liedtext sperren
+Look	外観	Design
+Looking for the same recording…	同じ録音を検索中…	Dieselbe Aufnahme wird gesucht…
+Loop	リピート	Wiederholen
+Loop clip	クリップを繰り返す	Clip wiederholen
+Lossless	ロスレス	Verlustfrei
+Lossless above CD quality or DSD	CD を超える音質のロスレスまたは DSD	Verlustfrei über CD-Qualität oder DSD
+Lossless library	ロスレス音楽	Verlustfreie Musik
+Lossy	非可逆	Verlustbehaftet
+Loudness	ラウドネス	Lautheit
+Loudness & DR	ラウドネスと DR	Lautheit & DR
+Loudness matching supports mono and stereo.	ラウドネス合わせはモノラルとステレオに対応しています。	Der Lautheitsabgleich unterstützt Mono und Stereo.
+Lowering the limit keeps active downloads running. The speed cap applies to background audio downloads. Playback takes priority.	上限を下げても進行中の取得は続きます。速度制限はバックグラウンドの音声取得に適用され、再生が優先されます。	Ein niedrigeres Limit stoppt laufende Downloads nicht. Das Tempolimit gilt für Audio-Downloads im Hintergrund. Wiedergabe hat Vorrang.
+Lumen	ルーメン	Lumen
+Lyric display	歌詞表示	Liedtextanzeige
+Lyric font for this theme	このテーマの歌詞フォント	Liedtextschrift für dieses Design
+Lyric marker	歌詞マーカー	Textmarke
+Lyric offset	歌詞のずれ	Textversatz
+Lyric source	歌詞の取得元	Textquelle
+Lyric offset 0 ms	歌詞のずれ 0 ms	Textversatz 0 ms
+Lyric reveal	歌詞の表示方法	Texteinblendung
+Lyric scenes	歌詞シーン	Liedtextszenen
+Lyric Studio	歌詞スタジオ	Liedtextstudio
+Lyric style	歌詞スタイル	Textstil
+Lyric typeface	歌詞の書体	Liedtextschrift
+Lyric versions	歌詞のバージョン	Textversionen
+Lyrics	歌詞	Liedtext
+Lyrics	歌詞	Text	演出
+Lyrics 100 ms earlier	歌詞を100 ms 早める	Liedtext 100 ms früher
+Lyrics 100 ms later	歌詞を100 ms 遅らせる	Liedtext 100 ms später
+Lyrics appear stroke by stroke on a fogged window	曇った窓に一画ずつ歌詞が浮かびます	Der Liedtext erscheint Strich für Strich auf der beschlagenen Scheibe
+Lyrics don’t match. Only the scene was loaded.	歌詞が一致しないため、シーンのみ読み込みました。	Liedtexte stimmen nicht überein. Nur die Szene wurde geladen.
+Lyrics follow the lines of a drawing that unfolds with the vocals	歌声とともに広がる線画に沿って歌詞が流れます	Der Liedtext folgt den Linien einer Zeichnung, die mit dem Gesang entsteht
+Lyrics request timed out. Try again.	歌詞の取得がタイムアウトしました。もう一度お試しください。	Zeitüberschreitung beim Abruf des Liedtexts. Erneut versuchen.
+Lyrics studio	歌詞スタジオ	Liedtextstudio
+MAD background for this track	この曲の MAD 背景	MAD-Hintergrund für diesen Titel
+MAD element	MAD 要素	MAD-Element
+MAD · Breakaway	MAD · 型破り	MAD · Ausbruch
+Main card	メインカード	Hauptkarte
+Main folder	メインフォルダー	Hauptordner
+Manage	管理	Verwalten
+Manage library	ライブラリ管理	Mediathek verwalten
+Manage local playlists, smart rules and M3U files	ローカルのプレイリスト、自動選曲ルール、M3U ファイルを管理	Lokale Wiedergabelisten, intelligente Regeln und M3U-Dateien verwalten
+Manage music sources	音楽サービスを管理	Musikquellen verwalten
+Manage output devices, sample rate, resampling and EQ	出力機器、サンプルレート、リサンプリング、EQ を管理	Ausgabegeräte, Abtastrate, Resampling und EQ verwalten
+Manage sources	サービス管理	Quellen verwalten
+Mandopop	マンドポップ	Mandopop
+Map	マップ	Karte
+Map updated. Choose a region again.	マップを更新しました。エリアを選び直してください。	Karte aktualisiert. Region erneut auswählen.
+Mapping your library…	ライブラリのマップを作成中…	Karte der Mediathek wird erstellt…
+Mark a lyric or waveform and replay your favorite moments	歌詞や波形に印を付け、お気に入りの部分を再生	Liedtext oder Wellenform markieren und Lieblingsstellen erneut abspielen
+Masters sampled at 96 kHz or higher	サンプルレートが96 kHz 以上の音源	Aufnahmen mit mindestens 96 kHz
+Match all	すべて	Alle Regeln
+Match all highlighted rules	選んだルールすべてに一致	Alle markierten Regeln erfüllen
+Match all selected rules	選択した条件すべてに一致	Alle gewählten Regeln erfüllen
+Match any	いずれか	Eine Regel
+Match any selected rule	選択した条件のいずれかに一致	Mindestens eine gewählte Regel erfüllen
+Match loudness	ラウドネスを合わせる	Lautheit abgleichen
+Match lyrics across services	サービスを横断して歌詞を検索	Liedtext in anderen Diensten suchen
+Match scenes to tracks	曲に合わせてシーンを選ぶ	Szenen an Titel anpassen
+Materials by area	エリア別の質感	Oberflächen je Bereich
+Matte ceramic	マット陶器	Mattkeramik
+Max 2 MB per file	1ファイル2 MB まで	Max. 2 MB pro Datei
+Menus / Popovers	メニュー・ポップアップ	Menüs / Einblendungen
+Metal	メタル	Metal
+Midnight	真夜中	Mitternacht
+Mini cards	ミニカード	Minikarten
+Mini player	ミニプレーヤー	Mini-Player
+Mini player material	ミニプレーヤーの質感	Mini-Player-Oberfläche
+Mint	ミント	Minze
+Mirror Lake	鏡湖	Spiegelsee
+Missing	未検出	Fehlt
+Missing files changed. Choose a file again.	見つからないファイルの一覧が変わりました。選び直してください。	Die Liste fehlender Dateien hat sich geändert. Wähle die Datei erneut aus.
+Missing or invalid LX plugin header.	LX プラグインのヘッダーがないか、無効です。	LX-Plugin-Kopfzeile fehlt oder ist ungültig.
+Missing tags	タグ未設定	Fehlende Tags
+Missing track ID	曲のIDがありません	Titel-ID fehlt
+Mist	霧	Nebel
+Mist Isle	霞の島	Nebelinsel
+Mist · Cover art	霧 · カバー	Nebel · Cover
+Mist · Handwriting	霧 · 手書き	Nebel · Handschrift
+Mist · Rain	霧 · 雨の夜	Nebel · Regennacht
+Mix	バランス	Mix
+Mix ended and queue cleared · Undo available	ミックスを終了し、キューを消去しました · 取り消し可能	Mix beendet und Warteschlange geleert · Rückgängig möglich
+Mix started · Autoplay on	ミックス開始 · 自動再生オン	Mix gestartet · Automatische Wiedergabe an
+Mix · Includes public catalog picks	ミックス · 公開カタログのおすすめを含む	Mix · Mit Empfehlungen aus dem öffentlichen Katalog
+Mixed	ミックス	Gemischt
+Mixed radio	ミックスラジオ	Mixradio
+Mixer	ミキサー	Mixer
+Moderate dynamics and vivid artwork	ほどよい強弱と鮮やかなジャケット	Mäßige Dynamik und kräftige Coverfarben
+Monet	モネ	Monet
+Monet · Summer shade	モネ · 夏の木陰	Monet · Sommerschatten
+Moon Bay	月の泊	Mondbucht
+Moon tide	月夜の潮	Gezeiten im Mondlicht
+More by artist	同じ歌手の曲	Mehr vom Künstler
+More tags	その他のタグ	Weitere Tags
+Motion	動き	Bewegung
+Motion and arrangement	動きと演出	Bewegung und Arrangement
+Mountains	山々	Berge
+Move down	下へ	Nach unten
+Move outside transitions and shot boundaries.	トランジションとカットの境界を避けてください。	Außerhalb von Übergängen und Schnittgrenzen platzieren.
+Move to Recycle Bin	ごみ箱に移動	In den Papierkorb verschieben
+Move track to Recycle Bin	曲をごみ箱へ移動	Titel in den Papierkorb verschieben
+Move up	上へ	Nach oben
+Moving cache	キャッシュ移動中	Cache wird verschoben
+Music Map	音楽マップ	Musikkarte
+Music map	音楽マップ	Musikkarte
+Music service temporarily unavailable	音楽サービスは一時的に利用できません	Musikdienst vorübergehend nicht verfügbar
+Music service unavailable	音楽サービスを利用できません	Musikdienst nicht verfügbar
+Music service unavailable. Try again.	音楽サービスを利用できません。もう一度お試しください。	Musikdienst nicht verfügbar. Versuche es erneut.
+Mute	ミュート	Stumm
+Mute or unmute	ミュートの切り替え	Ton an oder aus
+My mix	マイミックス	Mein Mix
+My playlists	マイリスト	Meine Listen
+My radio	マイラジオ	Mein Radio
+My tags	マイタグ	Meine Tags
+Name your clip	クリップの名前を入力	Clip benennen
+Native	標準	Original
+Native DSD	ネイティブ DSD	Natives DSD
+Native DSD / DoP	ネイティブ DSD / DoP	Natives DSD / DoP
+Native DSD · DoP v1.1	ネイティブ DSD · DoP v1.1	Natives DSD · DoP v1.1
+Nebula	星雲	Nebel
+Negative	ネガ	Negativ
+Negative · Darkroom	ネガ · 暗室	Negativ · Dunkelkammer
+Network request failed	ネットワーク要求に失敗しました	Netzwerkanfrage fehlgeschlagen
+New	新規	Neu
+New and unplayed	最近追加した未再生曲	Neu und ungespielt
+New file unavailable. Scan your library again.	新しいファイルを使用できません。ライブラリを再スキャンしてください。	Neue Datei nicht verfügbar. Scanne deine Mediathek erneut.
+New local playlist	新規ローカルリスト	Neue lokale Liste
+New playlist	新規リスト	Neue Liste
+New playlist name	新しいリスト名	Neuer Listenname
+New smart list	自動リストを作成	Neue Smart-Liste
+Newsprint	新聞紙	Zeitungspapier
+Next	次へ	Weiter
+Next	次の曲	Nächster Titel	下一曲
+Next	次の曲	Nächster Titel	下一首
+Next	次へ	Weiter	下一页
+Next key	次のキー	Nächster Key
+Next page	次のページ	Nächste Seite
+Next play · 	次回再生 · 	Nächste Wiedergabe · 
+Next track	次の曲	Nächster Titel
+Next view Alt+Right	次の表示 Alt+→	Nächste Ansicht Alt+→
+No albums found	該当するアルバムはありません	Keine Alben gefunden
+No analysis yet. Open Search to retry.	未解析です。検索を開いて再試行してください。	Noch keine Analyse. Suche für einen neuen Versuch öffnen.
+No audio output available	利用できる音声出力がありません	Keine Audioausgabe verfügbar
+No available version	利用可能な版なし	Keine verfügbare Version
+No compatible services	対応サービスなし	Keine kompatiblen Dienste
+No downloads yet	ダウンロードはまだありません	Noch keine Downloads
+No duplicate tracks found	重複する曲はありません	Keine doppelten Titel gefunden
+No frame	枠なし	Ohne Rahmen
+No free file name	空いているファイル名がありません	Kein freier Dateiname
+No local files or Forma tracks found. Stream URLs are unsupported.	ローカルファイルと Forma の曲が見つかりません。ストリーム URL は非対応です。	Keine lokalen Dateien oder Forma-Titel gefunden. Stream-URLs werden nicht unterstützt.
+No lyrics available	歌詞がありません	Kein Liedtext verfügbar
+No lyrics available for this version.	このバージョンの歌詞はありません。	Für diese Version ist kein Liedtext verfügbar.
+No lyrics for this track	この曲には歌詞がありません	Kein Liedtext für diesen Titel
+No matches	該当なし	Keine Treffer
+No matches yet. Try more by this artist.	該当する曲がありません。同じアーティストの別の曲をお試しください。	Noch keine Treffer. Weitere Titel dieses Künstlers versuchen.
+No matches · Reset filters	該当なし · フィルターをリセット	Keine Treffer · Filter zurücksetzen
+No matches. Try an artist or album.	該当する曲がありません。アーティストやアルバムで検索してください。	Keine Treffer. Suche nach einem Künstler oder Album.
+No matches. Try changing your rules.	該当なし。ルールを変更してください。	Keine Treffer. Regeln anpassen.
+No matching clips	一致するクリップがありません	Keine passenden Clips
+No matching plays	一致する履歴がありません	Keine passenden Einträge
+No matching songs	一致する曲がありません	Keine passenden Titel
+No matching songs.	一致する曲がありません。	Keine passenden Titel.
+No matching songs. Try another search.	一致する曲がありません。別の言葉で検索してください。	Keine passenden Titel. Andere Suche versuchen.
+No matching tracks	該当する曲がありません	Keine passenden Titel
+No matching tracks by this artist	このアーティストに一致する曲がありません	Keine passenden Titel dieses Künstlers
+No matching tracks in this folder	このフォルダーに一致する曲がありません	Keine passenden Titel in diesem Ordner
+No matching tracks on this album	このアルバムに一致する曲がありません	Keine passenden Titel auf diesem Album
+No missing fields in this group.	このグループに不足項目はありません。	In dieser Gruppe fehlen keine Angaben.
+No missing files	見つからないファイルはありません	Keine fehlenden Dateien
+No more playable tracks in the queue.	キューに他に再生できる曲はありません。	Keine weiteren abspielbaren Titel in der Warteschlange.
+No music sources added	音楽ソースが追加されていません	Keine Musikquellen hinzugefügt
+No new tracks. Try signing in or switching sources.	新しい曲がありません。ログインするか、音源を切り替えてください。	Keine neuen Titel. Melde dich an oder wechsle die Quelle.
+No offline copy. Add the original music service first.	オフライン版がありません。先に元の音楽サービスを追加してください。	Keine Offlinekopie vorhanden. Füge zuerst den ursprünglichen Musikdienst hinzu.
+No offline music yet	オフライン曲はまだありません	Noch keine Offline-Musik
+No offline tracks in this category	この分類にオフライン曲はありません	Keine Offline-Titel in dieser Kategorie
+No online tracks to check	確認するオンライン曲がありません	Keine Onlinetitel zu prüfen
+No other matches. You can play the selection directly.	他に候補がありません。選択した曲をそのまま再生できます。	Keine weiteren Treffer. Du kannst die Auswahl direkt abspielen.
+No other online lyrics found.	他のオンライン歌詞は見つかりませんでした。	Keine weiteren Liedtexte online gefunden.
+No other playable tracks yet. Try signing in to start a mix.	他に再生できる曲がありません。ログインしてからミックスを開始してください。	Noch keine weiteren abspielbaren Titel. Melde dich an, um einen Mix zu starten.
+No other tracks	ほかに曲がありません	Keine weiteren Titel
+No overlap. Adjust the offset or check track lengths.	重なる部分がありません。オフセットか曲の長さを確認してください。	Keine Überlappung. Versatz anpassen oder Titellängen prüfen.
+No playable frames in the MP4	MP4に再生できるフレームがありません	Keine abspielbaren Bilder in der MP4-Datei
+No playable songs. Check your sources and library folders.	再生できる曲がありません。音楽サービスとフォルダーをご確認ください。	Keine abspielbaren Titel. Quellen und Musikordner prüfen.
+No playable tracks. Check the library or music source.	再生できる曲がありません。ライブラリまたは音源を確認してください。	Keine abspielbaren Titel. Prüfe die Mediathek oder Musikquelle.
+No playable version available	再生できる版がありません	Keine abspielbare Version
+No recommendations yet	おすすめはまだありません	Noch keine Empfehlungen
+No ReplayGain tags	ReplayGain タグなし	Keine ReplayGain-Tags
+No saved online songs left to download	ダウンロード待ちのオンライン曲はお気に入りにありません	Keine weiteren gespeicherten Onlinetitel zum Herunterladen
+No songs yet · Select Next to retry	曲がありません · 「次へ」で再試行	Noch keine Titel · Mit „Weiter“ erneut versuchen
+No source plugin available	利用可能な音源プラグインがありません	Kein Quellen-Plugin verfügbar
+No sources	音楽ソースなし	Keine Quellen
+No system default device	既定の機器がありません	Kein Systemstandardgerät
+No track selected	曲が選択されていません	Kein Titel ausgewählt
+No tracks match these tags	すべてのタグに一致する曲がありません	Keine Titel mit diesen Tags
+No tracks need analysis	分析が必要な曲はありません	Keine Titel zur Analyse
+No tracks yet	曲がありません	Noch keine Titel
+No valid playback URL. Check the plugin or try another quality.	有効な再生 URL がありません。プラグインを確認するか、別の音質をお試しください。	Keine gültige Wiedergabe-URL. Plugin prüfen oder eine andere Qualität wählen.
+None	なし	Keine
+Not analyzed	未解析	Nicht analysiert
+Not checked	未確認	Ungeprüft
+Not enough audio data. Using the default scene.	音声データ不足のため、既定のシーンを使います。	Zu wenig Audiodaten. Standardszene wird verwendet.
+Not enough disk space to download.	ダウンロード用の空き容量が足りません。	Zu wenig Speicherplatz für Download.
+Not played in 90 days	90日間未再生	90 Tage nicht gespielt
+Notes (optional)	メモ（任意）	Notizen (optional)
+Nothing needs attention	確認が必要な項目はありません	Nichts zu prüfen
+Nothing played yet	まだ再生していません	Noch nichts abgespielt
+Nothing to add. Current details were kept.	追加情報が見つかりません。現在の情報を保持しました。	Keine Ergänzungen gefunden. Die bisherigen Angaben bleiben erhalten.
+Nothing to process. Duplicate or superseded tasks were skipped.	処理する項目がありません。重複または古いタスクはスキップしました。	Nichts zu verarbeiten. Doppelte oder überholte Aufträge wurden übersprungen.
+Now playing	再生中	Läuft gerade
+Ocean	オーシャン	Ozean
+Off	オフ	Aus
+Off	オフ	Aus	关闭
+Offline	オフライン	Offline
+Offline file unavailable. Rescan your library.	ファイルが使えません。再スキャンしてください。	Offline-Datei nicht verfügbar. Mediathek neu scannen.
+Offline music	オフライン	Offline-Musik
+Older play	以前の再生	Frühere Wiedergabe
+On	オン	Ein
+Online	オンライン	Online
+Online	配信	Online	音乐源
+Online	配信	Online	音源
+Online lyrics unavailable.	オンライン歌詞を利用できません。	Online-Liedtexte nicht verfügbar.
+Online music	オンライン音楽	Online-Musik
+Online picks	オンラインのおすすめ	Online-Tipps
+Online search failed. Try again later.	オンライン検索に失敗しました。後でもう一度お試しください。	Online-Suche fehlgeschlagen. Später erneut versuchen.
+Online search is unavailable.	オンライン検索を利用できません。	Onlinesuche nicht verfügbar.
+Online tracks can only be added to mixed playlists	オンライン曲はミックスリストにのみ追加できます	Online-Titel können nur zu gemischten Listen hinzugefügt werden
+Only added services are used. They may receive search terms, track titles or artist names. Previews never trigger a source switch.	追加済みのサービスにのみ検索語、曲名、アーティスト名を送ることがあります。試聴時は自動切り替えを行いません。	Nur hinzugefügte Dienste können Suchbegriffe, Titel und Künstlernamen erhalten. Bei Hörproben wird die Quelle nie gewechselt.
+Only filled fields and newly selected artwork will be saved.	入力した項目と新しく選んだカバーだけを保存します。	Nur ausgefüllte Felder und neu gewählte Cover werden gespeichert.
+Opacity	不透明度	Deckkraft
+Open	開く	Öffnen
+Open downloads folder	ダウンロード先を開く	Downloadordner öffnen
+Open DSP	DSP を開く	DSP öffnen
+Open Music Map	音楽マップを開く	Musikkarte öffnen
+Open Music Map to resume analysis	音楽マップを開いて解析を再開	Musikkarte zum Fortsetzen der Analyse öffnen
+Open themes folder	テーマのフォルダーを開く	Designordner öffnen
+Opening device	機器を開いています	Gerät wird geöffnet
+Opening local file	ローカルファイルを開いています	Lokale Datei wird geöffnet
+Or type a new playlist name…	または新しいリスト名を入力…	Oder neuen Listennamen eingeben…
+Orbit	軌道	Umlaufbahn
+Orbit 3D	3D 軌道	3D-Orbit
+Orbit 3D · Chrome	3D 軌道 · クローム	3D-Orbit · Chrom
+Original	オリジナル	Original
+Original	元のキュー	Alte Liste	原队列
+Original	原曲	Original	原声
+Original	原版	Original	原版
+Original file	元のファイル	Originaldatei
+Original file found. Scan your library again.	元のファイルが見つかりました。ライブラリを再スキャンしてください。	Originaldatei gefunden. Scanne deine Mediathek erneut.
+Original queue restored	元のキューを復元しました	Ursprüngliche Warteschlange wiederhergestellt
+Original track unavailable. It remains first in the queue.	元の曲は現在再生できません。キューの先頭に残しています。	Der ursprüngliche Titel ist nicht verfügbar. Er bleibt am Anfang der Warteschlange.
+Other albums	他のアルバム	Weitere Alben
+Other apps can play audio at the same time. Windows uses the system mix format.	他のアプリも同時に再生できます。Windows のシステムミックス形式で出力します。	Andere Apps können gleichzeitig Audio abspielen. Windows nutzt das System-Mixformat.
+Out	出力	Ton
+Output	出力	Ausgabe
+Output details	出力の詳細	Ausgabedetails
+Output device	出力機器	Ausgabegerät
+Output mode	出力モード	Ausgabemodus
+Output failed	出力失敗	Ausgabefehler
+Output lost	出力切断	Ausgabe getrennt
+Output · Appearance · Account	出力 · 外観 · アカウント	Ausgabe · Design · Konto
+Outro	アウトロ	Outro
+Over a day	1日以上	Über ein Tag
+Pan	横移動	Seitlich
+Panel	背景	Fläche
+Panels / Headers	パネル・見出し	Bereiche / Kopfzeilen
+Paper Orbit	紙の軌道	Papierorbit
+Partial	途中まで	Teilweise
+Partial plays only	途中まで聴いた曲のみ	Nur teilweise abgespielte Titel
+Partita	パルティータ	Partita
+Partita · Cloud steps	パルティータ · 雲の階段	Partita · Wolkentreppe
+Path updated. Audio file unchanged.	パスを更新しました。音声ファイルは変更されていません。	Pfad aktualisiert. Audiodatei unverändert.
+Pause	一時停止	Pause
+Pause analysis	解析を一時停止	Analyse pausieren
+Pause history	履歴を一時停止	Verlauf pausieren
+Pause preview	プレビューを一時停止	Vorschau pausieren
+Pause scan	スキャンを一時停止	Scan pausieren
+Paused	一時停止中	Pausiert
+Paused tasks, failed downloads and incomplete albums appear here.	一時停止中のタスク、失敗したダウンロード、未完了のアルバムを表示します。	Hier erscheinen pausierte Aufgaben, fehlgeschlagene Downloads und unvollständige Alben.
+Paused · Resume analysis to build the map	一時停止中 · 解析を再開するとマップを作成します	Pausiert · Analyse fortsetzen, um die Karte zu erstellen
+Pausing	停止中	Pausiert gleich
+PCM downsample	PCM に変換	PCM-Abtastrate senken
+PCM falls back to shared mode if exclusive access fails. DoP pauses if exclusive access cannot be restored.	排他接続に失敗した場合は PCM を共有出力に切り替えます。DoP は排他接続を復旧できない場合に一時停止します。	PCM wechselt bei fehlendem Exklusivzugriff zur gemeinsamen Ausgabe. DoP pausiert, wenn exklusiver Zugriff nicht wiederhergestellt werden kann.
+PCM · Source precision confirmed	PCM · 原音の精度を確認	PCM · Quellpräzision bestätigt
+Peak format	最高音質	Bestes Format
+PEQ(Custom)	PEQ（カスタム）	PEQ (Eigene)
+PEQ(Flat)	PEQ（フラット）	PEQ (Neutral)
+PEQ(Vocal)	PEQ（ボーカル）	PEQ (Stimme)
+PEQ(Warm)	PEQ（ウォーム）	PEQ (Warm)
+Period	期間	Zeitraum
+Personal radio	マイラジオ	Mein Radio
+Personal radio can’t fetch new songs right now	現在、パーソナルラジオの新曲を取得できません	Das persönliche Radio kann derzeit keine neuen Titel laden
+Personal radio has no new songs right now	マイラジオに新しい曲はまだありません	Dein Radio hat gerade keine neuen Titel
+Personal radio requires NetEase Music	パーソナルラジオには NetEase Music が必要です	Persönliches Radio erfordert NetEase Music
+Personal radio timed out	パーソナルラジオの読み込みがタイムアウトしました	Zeitüberschreitung beim persönlichen Radio
+Personal radio · Autoplay	マイラジオ · 自動再生	Mein Radio · Automatik
+Phase correlation	位相相関	Phasenkorrelation
+Pick a song from your library	ライブラリから曲を選択	Titel aus der Mediathek wählen
+Pick a song to see synced lyrics	曲を選択すると同期歌詞を表示します	Für synchronen Liedtext einen Titel wählen
+Pick last line	終了行を選択	Letzte Zeile wählen
+Picks	おすすめ	Tipps
+Pin	固定	Fixieren
+Pin first	先頭に固定	Anheften
+Pine	パイン	Kiefer
+Pinned	固定済み	Angeheftet
+Play	再生	Abspielen
+Play	選択を再生	Auswahl spielen	播放选区
+Play / Pause	再生 / 一時停止	Abspielen / Pause
+Play a local song and save a section to see it here.	ローカル曲を再生して区間を保存するとここに表示されます。	Bei einem lokalen Titel eine Passage speichern, um sie hier zu sehen.
+Play a local track that supports seeking.	再生位置を変更できるローカルの曲を再生してください。	Spiele einen lokalen Titel ab, bei dem sich die Wiedergabeposition ändern lässt.
+Play a local track, then drag on the waveform or select two lyric lines.	ローカルの曲を再生し、波形をドラッグするか、歌詞を2行選んでください。	Spiele einen lokalen Titel und ziehe über die Wellenform oder wähle zwei Liedtextzeilen aus.
+Play a song to see lyrics	再生すると歌詞を表示します	Für Liedtexte einen Titel abspielen
+Play a track to see its actual sample rate, gain and output format.	再生すると実際のサンプルレート、ゲイン、出力形式を表示します。	Titel abspielen, um Abtastrate, Verstärkung und Ausgabeformat zu sehen.
+Play all	すべて再生	Alle abspielen
+Play full track	曲全体を再生	Ganzen Titel abspielen
+Play it again	もう一度聴く	Noch einmal hören
+Play local and online favorites in one queue	ローカルとオンラインのお気に入りを同じキューで再生	Lokale und Online-Favoriten gemeinsam abspielen
+Play map	マップを再生	Karte spielen
+Play matches	該当曲を再生	Treffer spielen
+Play mix	ミックス再生	Mix spielen
+Play or favorite an online track to enable testing.	オンラインの曲を再生するか、お気に入りに登録するとテストできます。	Zum Testen einen Online-Titel abspielen oder favorisieren.
+Play or pause	再生・一時停止	Wiedergabe oder Pause
+Play preview	プレビューを再生	Vorschau starten
+Play queue	再生キュー	Warteschlange
+Play region	エリアを再生	Region spielen
+Play selected	選択を再生	Auswahl spielen
+Play the local track you want to link.	関連付けるローカルの曲を再生してください。	Spiele den lokalen Titel ab, den du verknüpfen möchtest.
+Play this track first	先にこの曲を再生してください	Zuerst diesen Titel abspielen
+Playback paused. Check your audio device.	再生を一時停止しました。オーディオデバイスを確認してください。	Wiedergabe pausiert. Prüfe dein Audiogerät.
+Playback plugins	再生プラグイン	Wiedergabe-Plugins
+Playback resumed	再生を再開しました	Wiedergabe fortgesetzt
+Playback stopped as scheduled.	予定どおり再生を停止しました。	Wiedergabe wie geplant beendet.
+Player bar	再生バー	Playerleiste
+Player controls	再生操作	Wiedergabesteuerung
+Player · Show album cover	プレーヤー · ジャケットを表示	Player · Albumcover anzeigen
+Player · Show audio meters	プレーヤー · メーターを表示	Player · Audioanzeigen einblenden
+Playing	再生中	Wiedergabe
+Playing next	次に再生します	Wird als Nächstes gespielt
+Playlist	プレイリスト	Wiedergabeliste
+Playlist exceeds 32 MB	リストが32 MB を超えています	Liste ist größer als 32 MB
+Playlist name	リスト名	Listenname
+Playlist name, e.g. Late Night	リスト名（例：深夜の音楽）	Listenname, z. B. Spätabends
+Playlist or source changed. Check again.	プレイリストまたは音源が変更されました。もう一度確認してください。	Playlist oder Quelle geändert. Bitte erneut prüfen.
+Playlist picks	おすすめリスト	Listentipps
+Playlist request timed out. Try again.	リストの読み込みがタイムアウトしました。もう一度お試しください。	Zeitüberschreitung beim Abruf der Liste. Erneut versuchen.
+Playlist sync failed. Try again.	リストを同期できません。もう一度お試しください。	Listensynchronisierung fehlgeschlagen. Erneut versuchen.
+Playlist updated	プレイリストを更新しました	Playlist aktualisiert
+Playlist updated. Select it again.	リストが更新されました。もう一度選択してください。	Liste aktualisiert. Erneut auswählen.
+Playlists	リスト	Listen
+Plays by hour   /   Local time	時間帯別の再生   /   現地時間	Nach Uhrzeit   /   Ortszeit
+Plugin check unavailable.	プラグインのテストを利用できません。	Plugin-Prüfung nicht verfügbar.
+Plugin disabled.	プラグインを無効にしました。	Plugin deaktiviert.
+Plugin failed to start. Check that the file is complete and supports LX.	プラグインを起動できません。ファイルが完全で LX に対応しているか確認してください。	Plugin-Start fehlgeschlagen. Datei auf Vollständigkeit und LX-Kompatibilität prüfen.
+Plugin file not found.	プラグインファイルが見つかりません。	Plugin-Datei nicht gefunden.
+Plugin files must be 2 MB or smaller.	プラグインファイルの上限は 2 MB です。	Plugin-Dateien dürfen höchstens 2 MB groß sein.
+Plugin order updated.	プラグインの順序を更新しました。	Plugin-Reihenfolge aktualisiert.
+Plugin removed.	プラグインを削除しました。	Plugin entfernt.
+Plugin removed. Your original file was kept.	プラグインを削除しました。元のファイルは保持されています。	Plugin entfernt. Originaldatei beibehalten.
+Plugin resource limit reached. You can add up to 32 plugins.	プラグインのリソース上限に達しました。最大 32 個まで追加できます。	Ressourcenlimit erreicht. Es können höchstens 32 Plugins hinzugefügt werden.
+Plugin startup timed out.	プラグインの起動がタイムアウトしました。	Zeitüberschreitung beim Plugin-Start.
+Pop	ポップ	Pop
+Pre-chorus	サビ前	Pre-Refrain
+Preamp	プリアンプ	Vorstufe
+Preamp gain	プリアンプゲイン	Vorverstärkung
+Precision	精度	Präzision
+Prefer current source	現在のサービスを優先	Aktuelle Quelle bevorzugen
+Prefer DoP	DoP 優先	DoP bevorzugen
+Prefer exclusive	排他優先	Exklusiv bevorzugt
+Prefer exclusive mode	排他モードを優先	Exklusivmodus bevorzugen
+Prefer local	ローカル優先	Lokal zuerst
+Prefer offline copies	オフライン版を優先	Offline-Kopien bevorzugen
+Preferred quality	優先する音質	Bevorzugte Qualität
+Preferred streaming quality	優先する配信音質	Bevorzugte Streaming-Qualität
+Preferred version set	優先バージョンを設定しました	Bevorzugte Version festgelegt
+Preferred versions file is too large	優先バージョンのファイルが大きすぎます	Datei mit bevorzugten Versionen zu groß
+Preparing	準備中	Vorbereitung
+Preparing QR code…	QR コードを準備中…	QR-Code wird erstellt…
+Press a shortcut. Esc cancels, Backspace clears.	キーを入力。Esc で中止、Backspace で解除。	Kürzel drücken. Esc bricht ab, Rücktaste löscht.
+Press Enter to play from the saved position.	Enterキーで保存した位置から再生します。	Mit der Eingabetaste ab der gespeicherten Position abspielen.
+Press keys	キーを入力	Tasten drücken
+Prevent clipping	クリッピング防止	Clipping verhindern
+Preview	プレビュー	Vorschau
+Preview	プレビュー	Vorschau	预览
+Preview	試聴	Anhören	试听
+Preview only	試聴のみ	Nur Hörprobe
+Preview start	試聴開始位置	Vorschau ab
+Preview time	プレビュー位置	Vorschauposition
+Previewing a clip. Choose “Use for track” to save its scene.	クリップを試聴中です。「曲に適用」でシーンを保存できます。	Clip-Vorschau. Mit „Für Titel“ die Szene speichern.
+Previous	前へ	Zurück
+Previous	前の曲	Voriger Titel	上一曲
+Previous	前の曲	Voriger Titel	上一首
+Previous	前へ	Zurück	上一页
+Previous key	前のキー	Voriger Key
+Previous page	前のページ	Vorige Seite
+Previous track	前の曲	Vorheriger Titel
+Previous track unavailable	前の曲は現在再生できません	Vorheriger Titel nicht verfügbar
+Previous view Alt+Left	前の表示 Alt+←	Vorige Ansicht Alt+←
+Processed	処理済み	Verarbeitet
+Processing	処理	Verarbeitung
+Profile folder unavailable. Name not saved.	プロファイルフォルダーが使えず、名前を保存できませんでした。	Profilordner nicht verfügbar. Name nicht gespeichert.
+Profile name	プロファイル名	Profilname
+Profile unavailable. Tags were not saved.	プロファイルが使えず、タグを保存できませんでした。	Profil nicht verfügbar. Tags nicht gespeichert.
+Progressive Rock	プログレッシブロック	Progressive Rock
+Punk	パンク	Punk
+Put the FLAC, WAV or APE album image beside its matching .cue file.	FLAC、WAV、APE のアルバム音源を対応する .cue ファイルと同じフォルダーに置いてください。	FLAC-, WAV- oder APE-Album neben die passende .cue-Datei legen.
+QR code expired. Refresh to try again.	QRコードの有効期限が切れました。更新してください。	QR-Code abgelaufen. Aktualisiere ihn und versuche es erneut.
+QR code unavailable. Refresh to try again.	QRコードを利用できません。更新してください。	QR-Code nicht verfügbar. Aktualisiere ihn und versuche es erneut.
+QR sign-in · Personal radio	QR ログイン · マイラジオ	QR-Anmeldung · Mein Radio
+Quality / source	音質・提供元	Qualität / Quelle
+Quality unavailable from this source	この音楽ソースでは指定の音質を利用できません	Gewählte Qualität bei dieser Quelle nicht verfügbar
+Queue	キュー	Warteschlange
+Queue	キュー	Liste	队列
+Queue	キューに戻る	Zur Liste	回到队列
+Queue	ダウンロード	Downloads	下载任务
+Queue	リスト	Liste	播放列表
+Queue	再生キュー	Warteschlange	播放队列
+Queue	最後へ	Einreihen	加入队尾
+Queue all	すべてキューへ	Alle einreihen
+Queue cleared · Undo available	キューを消去しました · 取り消し可能	Warteschlange geleert · Rückgängig möglich
+Queue playlists are busy. Try again shortly.	保存済みキューを処理中です。しばらくしてからお試しください。	Gespeicherte Warteschlangen werden verarbeitet. Versuche es gleich noch einmal.
+Queue restored · Current track keeps playing	キューを復元しました · 現在の曲は再生を続けます	Warteschlange wiederhergestellt · Aktueller Titel läuft weiter
+Queued	待機中	Wartend
+Queued track unavailable. Your queue was kept.	キューの曲を再生できません。キューは保持されています。	Titel in der Warteschlange nicht verfügbar. Die Warteschlange bleibt erhalten.
+Queued · Drag to reorder	待機中 · ドラッグで並べ替え	Wartend · Zum Sortieren ziehen
+Quick search	クイック検索	Schnellsuche
+Quit Forma	Formaを終了	Forma beenden
+R&B	R&B	R&B
+Radio	ラジオ	Radio
+Radio is temporarily unavailable	ラジオは一時的に利用できません	Radio vorübergehend nicht verfügbar
+Radio seed	ラジオの起点	Starttitel des Radios
+Rain	雨	Regen
+Rain themes	雨のテーマ	Regen-Designs
+Rainy night	雨の夜	Regennacht
+Range	範囲	Bereich
+Rap	ラップ	Rap
+Rate	レート	Rate
+Reached the next line boundary	隣の行との境界に達しました	Grenze zur nächsten Zeile erreicht
+Reached the next word boundary	隣の単語との境界に達しました	Grenze zum nächsten Wort erreicht
+Read-only catalog check. Values inferred from filenames count as present. A track may appear in several groups.	ライブラリ情報の確認のみで、音声ファイルは変更しません。ファイル名から推定した値は入力済みとし、同じ曲が複数のグループに表示される場合があります。	Nur Katalogprüfung ohne Änderungen an Audiodateien. Werte aus Dateinamen gelten als vorhanden. Ein Titel kann in mehreren Gruppen erscheinen.
+Reading both clips. Files stay unchanged.	両方のクリップを読み込み中です。ファイルは変更されません。	Beide Clips werden gelesen. Dateien bleiben unverändert.
+Reading lyrics…	歌詞を読み込み中…	Liedtext wird gelesen…
+Reading tags and artwork…	タグとカバーを読み込み中…	Tags und Cover werden gelesen…
+Ready	準備完了	Bereit
+Ready for comparison. Select “Use this” to edit.	比較用に読み込みました。「この版を使う」で編集を開始します。	Zum Vergleich geladen. Zum Bearbeiten „Diese Version verwenden“ wählen.
+Recently added	最近追加した曲	Zuletzt hinzugefügt
+Recently played	最近再生した曲	Zuletzt gespielt
+Recommendations are temporarily unavailable	おすすめを一時的に利用できません	Empfehlungen vorübergehend nicht verfügbar
+Reconnecting	再接続中	Verbinden
+Reconnecting audio output…	音声出力に再接続中…	Ausgabe wird neu verbunden…
+Reconnecting. The signal path will update when the connection returns.	再接続中です。復旧後に信号経路を更新します。	Die Verbindung wird wiederhergestellt. Danach wird der Signalweg aktualisiert.
+Recording	録音の関係	Aufnahme
+Recycle	ごみ箱へ	In den Papierkorb
+Rediscover	再発見	Wiederentdecken
+Redo	やり直す	Wiederholen
+Redownload	再取得	Neu laden
+Redraw	再描画	Neu zeichnen
+Reduce motion	動きを減らす	Weniger Bewegung
+Reduce texture and rain detail to lower GPU use.	質感と雨の細部を抑え、GPU 負荷を軽減します。	Weniger Textur- und Regendetails entlasten die GPU.
+Reduced motion is on. Scrub to inspect still frames.	動きを減らしています。タイムラインをドラッグして静止画を確認できます。	Weniger Bewegung aktiv. Für Einzelbilder die Zeitleiste verschieben.
+Reflection	水鏡	Spiegelung
+Reflection · Tides	水鏡 · 潮汐	Spiegelung · Gezeiten
+Refraction	屈折	Brechung
+Refresh	更新	Aktualisieren
+Refresh devices	機器を更新	Geräte aktualisieren
+Refresh QR	QR 更新	QR erneuern
+Refresh the QR code	QR コードを更新	QR-Code aktualisieren
+Refreshing…	更新中…	Aktualisierung…
+Region names can have up to 16 characters	エリア名は16文字までです	Regionsnamen dürfen höchstens 16 Zeichen lang sein
+Release year	リリース年	Erscheinungsjahr
+Relink	再度関連付ける	Neu verknüpfen
+Reload	再読み込み	Neu laden
+Remove	削除	Entfernen
+Remove clip	クリップを削除	Clip entfernen
+Remove from favorites	お気に入りから削除	Aus Favoriten entfernen
+Remove from playlist	リストから削除	Aus Liste entfernen
+Remove from saved music	保存した曲から削除	Aus gespeicherter Musik entfernen
+Remove selected	選択を削除	Auswahl entfernen
+Remove source	サービス削除	Quelle entfernen
+Removed from Liked Songs	「お気に入りの曲」から削除しました	Aus „Lieblingssongs“ entfernt
+Removed from playlist	プレイリストから削除しました	Aus Playlist entfernt
+Removing this source signs you out. Downloaded tracks stay on this device.	削除するとこのサービスからログアウトします。取得済みの曲はこの端末に残ります。	Beim Entfernen wirst du abgemeldet. Downloads bleiben auf diesem Gerät.
+Rename	名前変更	Umbenennen
+Rename playlist	リスト名を変更	Liste umbenennen
+Repair	修復	Reparieren
+Repair library	ライブラリを修復	Mediathek reparieren
+Repair playlist	リスト修復	Liste reparieren
+Repair the missing file path first.	先に見つからないファイルのパスを修復してください。	Repariere zuerst den Pfad der fehlenden Datei.
+Repeat all	全曲リピート	Alle wiederholen
+Repeat off	リピートなし	Wiederholung aus
+Repeat one	1曲リピート	Titel wiederholen
+Repeated lines	繰り返しのフレーズ	Wiederholte Zeilen
+Replace	置き換え	Ersetzen
+Replace queue and replay	キューを置き換えて再生	Warteschlange ersetzen und abspielen
+Replay top tracks	よく聴く曲を再生	Top-Titel spielen
+ReplayGain	ReplayGain	ReplayGain
+ReplayGain tagged	ReplayGain タグ付き	Mit ReplayGain
+Request declined by the service	サービスに要求を拒否されました	Anfrage vom Dienst abgelehnt
+Request interrupted	要求が中断されました	Anfrage unterbrochen
+Request timed out	要求がタイムアウトしました	Zeitüberschreitung bei der Anfrage
+Request timed out.	要求がタイムアウトしました。	Zeitüberschreitung bei der Anfrage.
+Requested / Active	要求・実際	Angefordert / Aktiv
+Resampling	リサンプリング	Resampling
+Rescan	再スキャン	Neu scannen
+Reset	リセット	Zurücksetzen
+Reset filters	絞り込み解除	Filter zurücksetzen
+Reset lyric offset	歌詞のずれをリセット	Textversatz zurücksetzen
+Reset shortcuts	ショートカットをリセット	Tastenkürzel zurücksetzen
+Reset this area	このエリアを初期化	Bereich zurücksetzen
+Resonance	共鳴	Resonanz
+Response	反応の強さ	Reaktion
+Restarting	再取得中	Neustart läuft
+Restore	復元	Wiederherstellen
+Restore	下書きを復元	Entwurf laden	还原草稿
+Restore originals	元に戻す	Originale wiederherstellen
+Restore queue	キューを復元	Warteschlange wiederherstellen
+Resume	再開	Fortsetzen
+Resume analysis	解析を再開	Analyse fortsetzen
+Resume history	履歴を再開	Verlauf fortsetzen
+Resuming	再開中	Fortsetzung läuft
+Retry	再試行	Erneut
+Retry failed	失敗分を再試行	Fehler wiederholen
+Retry playback	再生を再試行	Erneut abspielen
+Retrying…	再試行中…	Erneuter Versuch…
+Reveal	表示	Einblenden
+Review	要確認	Prüfen
+Review match	候補を確認	Treffer prüfen
+Revisit favorites	お気に入りをもう一度	Favoriten wiederhören
+Ride from a seaside crossing into the sunset	海辺の踏切から電車で夕焼けの中へ	Vom Bahnübergang am Meer in den Sonnenuntergang fahren
+Rift	亀裂	Bruch
+Right	右寄せ	Rechts
+Right-click the tray icon to quit	トレイアイコンを右クリックして終了	Zum Beenden auf das Symbol im Infobereich rechtsklicken
+Rock	ロック	Rock
+Roma	ローマ	Rom
+Roma · Arcades	ローマ · 回廊	Rom · Arkaden
+Romanization	ローマ字	Umschrift
+Rose	ローズ	Rosa
+Round	丸ゴシック	Rund
+Rule-based · Updates when reopened	条件に基づき、開き直すと更新	Regelbasiert · Aktualisiert beim Öffnen
+Run this check in the plugin worker.	プラグインの処理スレッドでテストを実行してください。	Prüfung im Plugin-Thread ausführen.
+Same album	同じアルバム	Gleiches Album
+Same album title	同名のアルバム	Gleicher Albumtitel
+Same artist	同じアーティスト	Gleicher Künstler
+Same genre	同じジャンル	Gleiches Genre
+Same recording	同じ録音	Gleiche Aufnahme
+Same take	同じ録音	Gleiche Aufnahme
+Sample playlist	サンプルリスト	Beispielliste
+Sans	ゴシック	Serifenlos
+Save	保存	Speichern
+Save & apply	保存して適用	Sichern und anwenden
+Save changes	変更を保存	Änderungen speichern
+Save clip	クリップを保存	Clip speichern
+Save copy	複製を保存	Kopie sichern
+Save cover	ジャケットを保存	Cover speichern
+Save favorites	お気に入りを保存	Favoriten sichern
+Save listening history	再生履歴を保存	Hörverlauf speichern
+Save locally	端末に保存	Lokal speichern
+Save LRC	LRC で保存	Als LRC speichern
+Save lyrics	歌詞を保存	Liedtext speichern
+Save playlist	リストを保存	Liste speichern
+Save power during video playback	動画再生時に省電力にする	Strom bei Videos sparen
+Save selection	選択を保存	Auswahl speichern
+Save template	テンプレートを保存	Vorlage speichern
+Save the theme, motion and shots as JSON. Lyrics, music and file paths are excluded.	テーマ、動き、カットを JSON に保存します。歌詞、音声、ファイルパスは含まれません。	Thema, Bewegung und Kameraeinstellungen als JSON speichern. Liedtext, Musik und Dateipfade sind ausgeschlossen.
+Save to file	音声ファイルに保存	In Audiodatei speichern
+Save to restore the original metadata and cover.	保存すると元のメタデータとカバーに戻ります。	Beim Speichern werden die ursprünglichen Metadaten und das Cover wiederhergestellt.
+Save to this device	この端末に保存	Auf Gerät speichern
+Save to track	この曲に保存	Für diesen Titel speichern
+Save TTML	TTML で保存	Als TTML speichern
+Save your favorite moments	お気に入りの瞬間を残そう	Halte deine Lieblingsmomente fest
+Saved	保存済み	Gespeichert
+Saved	お気に入り	Favoriten	收藏
+Saved	お気に入り済み	Favorisiert	已收藏
+Saved	保存済み	Gespeichert	当前版本已保存
+Saved an anonymized audio report locally	匿名化したオーディオレポートを端末に保存しました	Anonymisierter Audiobericht lokal gespeichert
+Saved as a playlist in Forma	Formaのプレイリストとして保存しました	Als Playlist in Forma gespeichert
+Saved as a separate recording	別の録音として保存しました	Als separate Aufnahme gespeichert
+Saved clips	保存したクリップ	Gespeicherte Clips
+Saved in Forma only. Audio files stay unchanged.	Formaにのみ保存します。音声ファイルは変更されません。	Nur in Forma gespeichert. Audiodateien bleiben unverändert.
+Saved music	保存した音楽	Gespeicherte Musik
+Saved online	オンラインで保存済み	Online gespeichert
+Saved queue removed	保存済みキューを削除しました	Gespeicherte Warteschlange entfernt
+Saved to Liked Songs	「お気に入りの曲」に保存しました	In „Lieblingssongs“ gespeichert
+Saving	保存中	Speichern
+Saving to library…	ライブラリに保存中…	Wird in der Mediathek gespeichert…
+Saving…	保存中…	Wird gespeichert…
+Scan again	再スキャン	Erneut scannen
+Scan and save all	すべて分析して保存	Alle analysieren und speichern
+Scan changes	変更分をスキャン	Änderungen erfassen
+Scan for changes and reconnect moved or renamed files	変更を探し、移動・改名したファイルを再リンク	Änderungen suchen und verschobene oder umbenannte Dateien neu verknüpfen
+Scan in the app	アプリでスキャン	In der App scannen
+Scan loudness	音量を解析	Lautheit messen
+Scan the code to sign in again. Other services stay signed in.	コードをスキャンして再ログインしてください。他のサービスのログインは維持されます。	Zur erneuten Anmeldung Code scannen. Andere Dienste bleiben angemeldet.
+Scan to sign in	スキャンしてログイン	Zur Anmeldung scannen
+Scan tracks with REPLAYGAIN_* tags to add them here.	REPLAYGAIN_* タグ付きの曲をスキャンすると表示されます。	Titel mit REPLAYGAIN_*-Tags durch Scannen hinzufügen.
+Scan with Bodian Music	Bodian Music でスキャン	Mit Bodian Music scannen
+Scan with Douyin	Douyin でスキャン	Mit Douyin scannen
+Scan with KuGou	KuGou でスキャン	Mit KuGou scannen
+Scan with NetEase Cloud Music	NetEase Cloud Music でスキャン	Mit NetEase Cloud Music scannen
+Scan with QQ Music	QQ Music でスキャン	Mit QQ Music scannen
+Scanned	スキャン済み	Eingelesen
+Scanned. Confirm sign-in on your phone.	スキャンしました。スマートフォンでログインを確認してください。	Gescannt. Bestätige die Anmeldung auf deinem Smartphone.
+Scanning	スキャン中	Scan läuft
+Scanning. Results will update when the scan finishes.	スキャン終了後に結果を更新します。	Die Ergebnisse werden nach dem Scan aktualisiert.
+Scanning…	スキャン中…	Scan läuft…
+Scene	シーン	Szene
+Scene	シーン付き	Mit Szene	附演出
+Scene and shots loaded	シーンとカットを読み込みました	Szene und Einstellungen geladen
+Scene direction	シーン演出	Szenenregie
+Scene file too large	シーンファイルが大きすぎます	Szenendatei zu groß
+Scene quality	シーン画質	Szenenqualität
+Scene · Album colors	シーン · ジャケットの色	Szene · Coverfarben
+Scene · Architectural sketch	シーン · 建築スケッチ	Szene · Architekturskizze
+Scene · Classic scroll	シーン · クラシック	Szene · Klassischer Lauftext
+Scene · Coastal tram	シーン · 海辺の電車	Szene · Küstenbahn
+Scene · DOOM	シーン · DOOM	Szene · DOOM
+Scene · MAD	シーン · MAD	Szene · MAD
+Scene · Misty glass	シーン · 曇りガラス	Szene · Beschlagenes Glas
+Scene · Monet	シーン · モネ	Szene · Monet
+Scene · Orbit	シーン · 星の軌跡	Szene · Sternbahn
+Scene · Rome	シーン · ローマ	Szene · Rom
+Scripts run on import and may access the internet and track information. Only import trusted files. New plugins start disabled.	スクリプトは読み込み時に実行され、インターネットや曲情報にアクセスする場合があります。信頼できるファイルのみ読み込んでください。新しいプラグインは無効の状態で追加されます。	Skripte laufen schon beim Import und können auf Internet und Titelinformationen zugreifen. Nur vertrauenswürdige Dateien importieren. Neue Plugins sind anfangs deaktiviert.
+Scroll	スクロール	Lauftext
+Scroll down for Home	下にスクロールで全体表示	Für die Übersicht nach unten scrollen
+Scroll for timing and loudness	スクロールしてタイミングとラウドネスを調整	Für Timing und Lautheit scrollen
+Scroll · Fluid light	スクロール · 流れる光	Lauftext · Fließendes Licht
+Search	検索	Suche
+Search a service without switching the active account.	アカウントを切り替えずに各サービスの曲を検索できます。	Einen Dienst durchsuchen, ohne das aktive Konto zu wechseln.
+Search albums or artists	アルバムやアーティストを検索	Alben oder Künstler suchen
+Search all sources by default	既定ですべてのサービスを検索	Alle Quellen durchsuchen
+Search by song, artist or album. Type > for commands.	曲名、アーティスト、アルバムを検索。> でコマンドを表示。	Titel, Künstler oder Album suchen. > für Befehle.
+Search library	ライブラリを検索	Mediathek durchsuchen
+Search local tracks and online favorites by title, artist or album	ローカル曲とオンラインのお気に入りを曲名、アーティスト、アルバムで検索	Lokale Titel und Online-Favoriten nach Titel, Künstler oder Album durchsuchen
+Search lyrics, clips or Pinyin. Type > for all commands.	歌詞、クリップ、ピンインを検索。> ですべてのコマンドを表示。	Liedtext, Clips oder Pinyin suchen. > für alle Befehle.
+Search online	オンライン検索	Online suchen
+Search songs	曲を検索	Titel suchen
+Search tracks	曲を検索	Titel suchen
+Search tracks, artists or albums	曲、アーティスト、アルバムを検索	Titel, Künstler oder Alben suchen
+Searching…	検索中…	Suche läuft…
+See top artists, genres, sources and listening times	よく聴くアーティスト、ジャンル、音楽サービス、時間帯を表示	Häufige Künstler, Genres, Quellen und Hörzeiten ansehen
+Select	選択	Auswählen
+Select A and B from any albums. Files and tags stay unchanged.	任意のアルバムからAとBを選択してください。ファイルとタグは変更されません。	Wähle A und B aus beliebigen Alben. Dateien und Tags bleiben unverändert.
+Select a colored bar below the waveform to reopen a clip.	波形の下の色付きバーを選ぶと、保存したクリップが開きます。	Wähle einen farbigen Balken unter der Wellenform, um einen Clip erneut zu öffnen.
+Select a later shot or split the first shot.	次のカットを選択するか、最初のカットを分割してください。	Spätere Einstellung wählen oder erste teilen.
+Select a line or word to adjust timing.	行または単語を選んでタイミングを調整します。	Zeile oder Wort wählen, um das Timing anzupassen.
+Select a local .js file.	ローカルの .js ファイルを選択してください。	Lokale .js-Datei auswählen.
+Select a lyric line for framing or choose a scene for the song.	歌詞の行を選んで構図を設定するか、曲全体のシーンを選んでください。	Eine Liedtextzeile für den Bildausschnitt oder eine Szene für den ganzen Titel wählen.
+Select a song to play	再生する曲を選択	Titel zum Abspielen auswählen
+Select a track to play.	再生する曲を選んでください。	Wähle einen Titel zum Abspielen.
+Select a word on the timeline to adjust its start. Moving a line also moves its backing vocals.	タイムラインで単語を選び、歌い出しを調整します。行を移動するとコーラスも移動します。	Ein Wort auf der Zeitleiste wählen, um seinen Einsatz anzupassen. Beim Verschieben einer Zeile werden die Begleitstimmen mitverschoben.
+Select a word or line	単語または行を選択	Wort oder Zeile auswählen
+Select all	すべて選択	Alle wählen
+Select an LX source plugin saved as a .js file	.jsファイルのLX音源プラグインを選んでください	Wähle ein LX-Quellen-Plugin als .js-Datei aus
+Select at least two different tracks on the map	音楽マップで異なる曲を2曲以上選んでください	Wähle mindestens zwei verschiedene Titel auf der Musikkarte aus
+Select clip	クリップを選択	Clip auswählen
+Select tracks on the left, then choose Add to playlist	左から曲を選び「リストに追加」を押してください	Links Titel auswählen und „Zur Liste hinzufügen“ wählen
+Select tracks to save or add to a playlist	曲を選択して保存またはリストに追加	Titel zum Speichern oder Hinzufügen auswählen
+Selected	選択済み	Auswahl
+Selected	選択	Auswahl	查看已选
+Selected device disconnected	選択した機器は未接続	Gewähltes Gerät getrennt
+Selected quality unavailable.	選択した音質を利用できません。	Gewählte Qualität nicht verfügbar.
+Selected track	選択した曲	Ausgewählter Titel
+Selected · Default	選択済み · 既定	Ausgewählt · Standard
+Separate with commas · 8 max · Local only	カンマ区切り · 最大8個 · 端末にのみ保存	Kommas als Trenner · Max. 8 · Nur lokal
+Service disconnected. Try again.	サービスとの接続が切れました。再試行してください。	Dienst getrennt. Erneut versuchen.
+Service temporarily unavailable	一時的にサービスを利用できません	Dienst vorübergehend nicht verfügbar
+Set A	A を設定	A setzen
+Set A at the start point	開始位置で A を設定	A am Startpunkt setzen
+Set album for all tracks	全曲にアルバム名を設定	Album für alle Titel festlegen
+Set as default	既定に設定	Als Standard festlegen
+Set as preferred	優先に設定	Bevorzugen
+Set B	B を設定	B setzen
+Set B at least 0.25 seconds after A.	B点はA点より0.25秒以上後に設定してください。	Setze B mindestens 0,25 Sekunden nach A.
+Set default	既定に設定	Als Standard
+Set shortcuts now and enable them when ready.	先にショートカットを設定し、後から有効にできます。	Kürzel jetzt festlegen und später aktivieren.
+Set to playhead	再生位置に合わせる	Auf Wiedergabeposition setzen
+Set up close to tray and global shortcuts	トレイへの格納とグローバルショートカットを設定	Infobereich und globale Tastenkürzel einrichten
+Settings	設定	Einstellungen
+Settings folder unavailable	設定フォルダーが見つかりません	Einstellungsordner nicht verfügbar
+Several songs couldn’t play. Check your connection or sign in again.	複数の曲を再生できません。接続を確認するか、再度ログインしてください。	Mehrere Titel konnten nicht abgespielt werden. Prüfe die Verbindung oder melde dich erneut an.
+Share scene	シーンを共有	Szene teilen
+Shared	共有	Gemeinsam
+Shared fallback	共有に切り替え	Gemeinsame Ersatzausgabe
+Shared mix	共有ミックス	Gemeinsamer Mix
+Shared resampling	共有モードでの変換	Resampling im gemeinsamen Modus
+Shortcut already in use by Forma	このショートカットはFormaで使用中です	Tastenkürzel in Forma bereits belegt
+Shortcut in use by Windows or another app	ショートカットはWindowsまたは他のアプリが使用中です	Tastenkürzel wird von Windows oder einer anderen App verwendet
+Shortcuts unavailable. Restart Forma.	ショートカットが使えません。Forma を再起動してください。	Kürzel nicht verfügbar. Forma neu starten.
+Shot	カット	Einstellung
+shot	カット	Einstellung
+Shots	カット	Kameraeinstellungen
+shots	カット	Einstellungen
+Show album cover	ジャケットを表示	Albumcover anzeigen
+Show artwork	ジャケットを表示	Cover anzeigen
+Show cover art with lyrics	歌詞とジャケットを表示	Cover mit Liedtext anzeigen
+Show desktop through window	デスクトップを透かして表示	Desktop durchscheinen lassen
+Show Forma	Formaを表示	Forma anzeigen
+Show in a separate window	別ウィンドウで表示	Im eigenen Fenster anzeigen
+Show in folder	フォルダーで表示	Im Ordner anzeigen
+Show in folder is unavailable on this platform	この環境ではフォルダー内に表示できません	Auf dieser Plattform ist „Im Ordner anzeigen“ nicht verfügbar.
+Show live spectrum, levels and phase on the player glass	プレーヤーにスペクトル、レベル、位相をリアルタイム表示	Spektrum, Pegel und Phase live auf der Player-Fläche anzeigen
+Show lyrics	歌詞を表示	Liedtext anzeigen
+Show or hide the always-on-top player	常に手前に表示するプレーヤーの切り替え	Vordergrund-Player ein- oder ausblenden
+Shuffle	シャッフル	Zufall
+Sign back in to NetEase Music to resume personal radio	パーソナルラジオを再開するには NetEase Music に再度ログインしてください	Für das persönliche Radio erneut bei NetEase Music anmelden
+Sign in for daily picks and personal radio	ログインして今日のおすすめとマイラジオを利用	Für Tagestipps und persönliches Radio anmelden
+Sign in required	要ログイン	Anmeldung erforderlich
+Sign in to a music service to see your playlists.	サービスにログインするとリストを表示できます	Für deine Listen bei einem Musikdienst anmelden.
+Sign in to this service first	先にこのサービスにログインしてください	Zuerst bei diesem Dienst anmelden
+Sign out	ログアウト	Abmelden
+Sign-in request timed out. Refresh the QR code.	ログイン要求がタイムアウトしました。QR コードを更新してください。	Zeitüberschreitung bei der Anmeldung. QR-Code aktualisieren.
+Signal path	信号経路	Signalweg
+Signal path and output	信号経路と出力	Signalweg und Ausgabe
+Signal path before pause	一時停止前の信号経路	Signalweg vor der Pause
+Signed in	ログイン済み	Angemeldet
+Signed in, but credentials couldn’t be saved on this device	ログインしましたが、この端末に認証情報を保存できませんでした	Angemeldet, aber die Anmeldedaten konnten auf diesem Gerät nicht gespeichert werden
+Signed out	未ログイン	Abgemeldet
+Signed out on this device. Waiting for the service to confirm.	この端末からログアウトしました。サービスの確認を待っています。	Auf diesem Gerät abgemeldet. Bestätigung des Dienstes steht noch aus.
+Signing out of this service	このサービスからログアウト中	Abmeldung vom Dienst läuft
+Signing out of this source. Try again shortly.	この音楽ソースからログアウト中です。しばらくしてからお試しください。	Abmeldung bei dieser Quelle läuft. Gleich erneut versuchen.
+Signing out…	ログアウト中…	Abmeldung läuft…
+Similar	類似	Ähnlich
+Similar dynamics	強弱の変化が近い	Ähnliche Dynamik
+Similar energy	エネルギーが近い	Ähnliche Energie
+Similar frequency balance	帯域バランスが近い	Ähnliche Frequenzverteilung
+Similar overall sound	全体の響きが近い	Ähnlicher Gesamtklang
+Similar rhythmic density	リズムの密度が近い	Ähnliche rhythmische Dichte
+Similar songs	似ている曲	Ähnliche Titel
+Similar sound · Liked	似たサウンド · お気に入り	Ähnlicher Klang · Favorit
+Similar sound · Played in full in the last 30 days	似たサウンド · 過去30日間に最後まで再生	Ähnlicher Klang · In den letzten 30 Tagen ganz gehört
+Similar sound · Recently played	似たサウンド · 最近再生	Ähnlicher Klang · Kürzlich gespielt
+Similar tempo	テンポが近い	Ähnliches Tempo
+Similar tracks	似ている曲	Ähnliche Titel
+Sketchbook	スケッチブック	Skizzenbuch
+Skipped	スキップしました	Übersprungen
+Skipped a preview-only track.	試聴専用の曲をスキップしました。	Hörprobe übersprungen.
+Sky	空色	Himmel
+Sleep timer	スリープタイマー	Schlaftimer
+Sleep timer and A–B loop	スリープタイマーと A–B リピート	Schlaftimer und A–B-Schleife
+Sleep timer ended. Playback paused.	スリープタイマーが終了し、再生を一時停止しました。	Schlaftimer abgelaufen. Wiedergabe pausiert.
+Slow	遅い	Langsam
+Smart	自動	Smart
+Smart lists	自動リスト	Smart-Listen
+Smart playlist	自動リスト	Smart-Liste
+Smart playlist rules	自動リストのルール	Regeln der Smart-Liste
+Smart rules	自動選曲ルール	Intelligente Regeln
+Smoke	煙	Rauch
+Smooth	滑らか	Sanft
+Soft and spacious	柔らかく広がりのある音	Sanft und weit
+Soft echo	柔らかな残像	Sanftes Echo
+Softer stereo separation on headphones	ヘッドホンの左右の分離を和らげる	Sanftere Kanaltrennung mit Kopfhörern
+Softness	柔らかさ	Weichheit
+Software mute sets all output samples to zero.	ソフトウェアミュートにより全出力サンプルがゼロになります。	Software-Stummschaltung setzt alle Ausgabewerte auf null.
+Some global shortcuts are unavailable. Check Desktop settings.	一部のキーが使えません。デスクトップ設定をご確認ください。	Einige Kürzel sind nicht verfügbar. Desktop-Einstellungen prüfen.
+Some plugins failed to start. Disable and re-enable them or remove them.	一部のプラグインを起動できませんでした。無効にしてから再度有効にするか、削除してください。	Einige Plugins konnten nicht starten. Deaktivieren und erneut aktivieren oder entfernen.
+Some tags disagree. Fill in the conflicting fields.	一部のタグが一致しません。該当する項目を入力してください。	Einige Tags widersprechen sich. Fülle die betroffenen Felder aus.
+Something different	気分を変えて	Etwas anderes
+Song preview	楽曲プレビュー	Titelvorschau
+Song preview · Timeline scaled to the current track	楽曲プレビュー · 現在の曲に合わせたタイムライン	Titelvorschau · Zeitleiste an den aktuellen Titel angepasst
+Song, artist or album	曲名、アーティスト、アルバム	Titel, Künstler oder Album
+Song, artist, album or ID	曲名、アーティスト、アルバム、ID	Titel, Künstler, Album oder ID
+Songs	曲	Titel
+Songs, artists, lyrics or clips	曲、歌手、歌詞、クリップを検索	Titel, Künstler, Texte oder Clips
+Soul	ソウル	Soul
+Sound	サウンド	Klang
+Soundtrack	サウンドトラック	Soundtrack
+Source	音源	Quelle
+Source changed or missing. Relink it in Saved clips.	音源が変更されたか見つかりません。「保存済みクリップ」で関連付け直してください。	Quelle geändert oder nicht gefunden. Unter „Gespeicherte Clips“ neu verknüpfen.
+Source changed. Relink this clip.	音源が変更されました。このクリップを関連付け直してください。	Die Quelle hat sich geändert. Verknüpfe den Clip erneut.
+Source changed. Saving is disabled.	読み込み元が変わったため、保存できません。	Quelle geändert. Speichern deaktiviert.
+Source error	音源エラー	Quellenfehler
+Source pick	サービスのおすすめ	Tipp des Anbieters
+Source plugins unavailable	音楽ソースのプラグインを利用できません	Quellen-Plugins nicht verfügbar
+Source priority	サービスの優先順位	Quellenpriorität
+Source settings couldn’t be saved. Changes apply only to this window.	音源設定を保存できませんでした。変更はこのウィンドウでのみ有効です。	Quelleneinstellungen konnten nicht gespeichert werden. Änderungen gelten nur für dieses Fenster.
+Source unavailable	音源が使えません	Quelle nicht verfügbar
+Sources	音楽サービス	Quellen
+Sources	音源	Quellen	音乐源
+Space	空間	Raum
+Space 01 · Home	スペース 01 · ホーム	Bereich 01 · Start
+Space 02 · Library	スペース 02 · ライブラリ	Bereich 02 · Mediathek
+Space 03 · Player	スペース 03 · プレーヤー	Bereich 03 · Player
+Space 04 · Settings	スペース 04 · 設定	Bereich 04 · Einstellungen
+Sparse attacks and cool artwork	まばらなアタックと寒色のジャケット	Wenige Anschläge und kühle Coverfarben
+Speakers	スピーカー	Lautsprecher
+Spectrum	スペクトル	Spektrum
+Spectrum and phase	スペクトルと位相	Spektrum und Phase
+Speed limit	速度制限	Tempolimit
+Split	分割	Trennen
+Split shot	カット分割	Szene teilen
+Standard	標準	Standard
+Star Map	星図	Sternkarte
+Star Map · Stardust	星図 · 星屑	Sternkarte · Sternenstaub
+Starfall	星降る島	Sternenfall
+Start	開始位置	Startpunkt
+Start a continuous mix from your library and online sources	ライブラリとオンラインの曲で連続ミックスを開始	Fortlaufenden Mix aus Mediathek und Online-Quellen starten
+Start radio	ラジオ開始	Radio starten
+Start your radio below the map once analysis finishes	解析後、マップの下からマイラジオを開始できます	Nach der Analyse unter der Karte dein Radio starten
+Stats	統計	Statistik
+Status	状態	Status
+Steady pulse and cool artwork	安定したリズムと寒色のジャケット	Gleichmäßiger Puls und kühle Coverfarben
+Still	静止	Still
+Still	余白	Freiraum	留白
+Still Peak	静かな峰	Stiller Gipfel
+Still signing out. Try again shortly.	ログアウト中です。しばらくしてからお試しください。	Abmeldung läuft noch. Gleich erneut versuchen.
+Still · Gradient	静寂 · グラデーション	Stille · Farbverlauf
+Stone	石床	Stein
+Stop	試聴を停止	Stoppen
+Stop adding	追加停止	Zugabe stoppen
+Stop after a time, song or album, or loop part of a local track	時間、曲、アルバムで停止、またはローカル曲の一部を繰り返し再生	Nach Zeit, Titel oder Album stoppen oder einen lokalen Abschnitt wiederholen
+Stop after this album	このアルバムの終了後に停止	Nach diesem Album stoppen
+Stop after this track	この曲の終了後に停止	Nach diesem Titel stoppen
+Stop check	確認を停止	Prüfung stoppen
+Stop matching	ラウドネス合わせを解除	Abgleich beenden
+Stopped	停止済み	Gestoppt
+Stopped adding tracks. Your queue will keep playing.	曲の追加を停止しました。キューの再生は続きます。	Keine weiteren Titel. Die Warteschlange läuft weiter.
+Stream interrupted. Press Play to retry.	ストリーミングが中断されました。「再生」で再試行してください。	Stream unterbrochen. Zum erneuten Versuch auf „Abspielen“ drücken.
+Streaming	ストリーミング	Streaming
+Streaming quality	ストリーミング音質	Streaming-Qualität
+Streaming unavailable	ストリーミングを利用できません	Streaming nicht verfügbar
+Strict exclusive mode selected	排他モードのみを選択しました	Strikter Exklusivmodus gewählt
+Strict exclusive playback paused. Check the device and source format, then retry or switch to shared mode.	厳密な排他再生を一時停止しました。機器と音源形式を確認し、再試行するか共有に切り替えてください。	Strikt exklusive Wiedergabe pausiert. Gerät und Quellformat prüfen, erneut versuchen oder gemeinsame Ausgabe wählen.
+Strings	弦	Saiten
+Strings · Overtones	弦 · 倍音	Saiten · Obertöne
+Stroke	一画ずつ	Strichweise
+Strong attacks and high energy	強いアタックと高いエネルギー	Starke Anschläge und viel Energie
+Strong dynamic contrasts	大きな強弱の変化	Starke Dynamikunterschiede
+Studio	スタジオ	Studio
+Studio edit	スタジオ調整版	Studiofassung
+Style	スタイル	Stil
+Subscription required	要会員登録	Abo erforderlich
+Subscription required for this version	この版には会員登録が必要です	Abo für diese Version erforderlich
+Suggested · 	おすすめ · 	Vorschlag · 
+Sun	太陽	Sonne
+Sun River	晴れ川	Sonnenfluss
+Sun X	光源 X	Sonne X
+Sun Y	光源 Y	Sonne Y
+Surface	質感	Material
+Switch	切り替え	Wechseln
+Switch between the album cover and synced lyrics	ジャケットと同期歌詞を切り替え	Zwischen Albumcover und synchronem Liedtext wechseln
+Switch between the workspace and the full-screen lyrics stage	ワークスペースと全画面の歌詞ステージを切り替え	Zwischen Arbeitsbereich und Liedtext im Vollbild wechseln
+Switch sources if playback stops	再生停止時に別のサービスへ切り替え	Bei Wiedergabestopp Quelle wechseln
+Switch to dark glass	ダークガラスに切り替え	Zu dunklem Glas wechseln
+Switch to light glass	ライトガラスに切り替え	Zu hellem Glas wechseln
+Switch to this track’s source first	先にこの曲の音楽ソースに切り替えてください	Zuerst zur Quelle dieses Titels wechseln
+Switch to WASAPI exclusive	WASAPI 排他モードに切り替え	WASAPI exklusiv verwenden
+Switch to WASAPI shared	WASAPI 共有モードに切り替え	WASAPI gemeinsam verwenden
+Switching headphones on one DAC? Select a profile to recall tuning and output mode. Volume stays the same.	同じ DAC でヘッドホンを替えるときは、プロファイルで調整と出力モードを呼び出せます。音量は変わりません。	Bei mehreren Kopfhörern am selben DAC ruft ein Profil Klang und Ausgabemodus ab. Die Lautstärke bleibt gleich.
+Switching loops from the same start. Closing pauses playback.	切り替えると同じ位置から繰り返します。閉じると一時停止します。	Beim Wechsel beginnt die Schleife am selben Punkt. Beim Schließen pausiert die Wiedergabe.
+Switching tuning	調整を切り替え中	Klangwechsel
+Sync on sign-in	ログイン時に同期	Bei Anmeldung abgleichen
+Sync playlists	リストを同期	Listen abgleichen
+Syncing playlists…	リストを同期中…	Listen werden synchronisiert…
+Syncs on sign-in	ログイン時に同期	Abgleich bei Anmeldung
+System	システム	System
+System default	システム既定	Systemstandard
+System default uses shared profiles. Select a device to save its tuning and output mode separately.	システム既定ではプロファイルを共有します。機器を選択すると調整と出力モードを個別に保存できます。	Der Systemstandard nutzt gemeinsame Profile. Ein Gerät wählen, um Klang und Ausgabemodus getrennt zu speichern.
+System mix format	システムミックス形式	System-Mixformat
+System mixer	システムミキサー	Systemmixer
+Tags	タグ	Tags
+Tags and artwork saved	タグとカバーを保存しました	Tags und Cover gespeichert
+Tap the heart beside a track or on the player bar to save it here.	曲の横か再生バーのハートを押すとここに保存されます。	Über das Herz neben einem Titel oder in der Playerleiste hier speichern.
+Tap the heart in search results or the player to save a favorite	検索結果またはプレーヤーのハートでお気に入りに登録	Über das Herz in Suche oder Player als Favorit speichern
+Target device	出力先	Zielgerät
+Tasks	タスク	Aufgaben
+Tasks pause after restart. Canceling or removing a task clears temporary data and keeps music already in your library.	再起動後は一時停止します。中止や削除で一時データを消去しますが、ライブラリの曲は残ります。	Nach einem Neustart pausieren die Aufgaben. Abbrechen oder Entfernen löscht temporäre Daten. Musik in der Mediathek bleibt erhalten.
+Test	テスト	Test
+Text	歌詞	Text
+The active source comes first by default. Move a source up to set a fixed order for search, Favorites and automatic switching.	既定では現在のサービスを優先します。上に移動すると検索、お気に入り、自動切り替えの順序が固定されます。	Standardmäßig hat die aktive Quelle Vorrang. Eine Quelle nach oben verschieben, um die Reihenfolge für Suche, Favoriten und automatische Wechsel festzulegen.
+The album track list is incomplete.	アルバムの曲一覧が不完全です。	Titelliste des Albums unvollständig.
+The artist changed. Search again.	アーティストが変わりました。もう一度検索してください。	Der Künstler hat gewechselt. Suche erneut.
+The current track changed. Mix canceled.	再生中の曲が変わったため、ミックスをキャンセルしました。	Aktueller Titel geändert. Mix abgebrochen.
+The decoder cannot confirm integer PCM precision. Bit-perfect output is uncertain even in exclusive mode.	デコーダーが整数 PCM の精度を確認できません。排他モードでもビット一致は不明です。	Der Decoder kann die Ganzzahl-PCM-Präzision nicht bestätigen. Bitgenauigkeit ist auch im Exklusivmodus ungewiss.
+The default plays on request. Changing the link removes B from this group.	指定して再生するときは既定版を使用します。関連付けを変えるとBはこのグループから外れます。	Bei direkter Auswahl wird die Standardversion abgespielt. Eine Änderung der Verknüpfung entfernt B aus dieser Gruppe.
+The device rejected the requested audio format.	要求した音声形式が機器に拒否されました。	Gerät hat das angeforderte Audioformat abgelehnt.
+The first scan sets a baseline. Later scans record when tracks are added.	初回スキャンを基準に、次回以降は追加日時を記録します。	Der erste Scan erfasst den Bestand. Danach wird das Hinzufügedatum gespeichert.
+The folder holds 32 themes. Move an unused theme out first.	テーマは32件までです。不要なテーマをフォルダーから移動してください。	Der Ordner enthält 32 Designs. Zuerst ein ungenutztes Design verschieben.
+The list of missing files is too large	見つからないファイルの一覧が大きすぎます	Liste fehlender Dateien zu groß
+The local plugin folder is unavailable.	ローカルのプラグインフォルダーを利用できません。	Lokaler Plugin-Ordner nicht verfügbar.
+The louder clip is attenuated in place of playback normalization.	試聴中は音量の正規化に代えて、大きい方のクリップの音量のみを下げます。	Beim Vorhören wird statt der Normalisierung nur der lautere Clip abgesenkt.
+The new file has different lyrics or scene settings. Check the version.	新しいファイルには別の歌詞またはシーン設定があります。バージョンを確認してください。	Die neue Datei enthält einen anderen Liedtext oder andere Szeneneinstellungen. Version prüfen.
+The new path can’t be empty	新しいパスは空にできません	Der neue Pfad darf nicht leer sein
+The queue is full. Clear completed tasks first.	キューがいっぱいです。完了した項目を消去してください。	Warteschlange voll. Fertige Aufgaben löschen.
+The running Forma window is not responding.	起動中のFormaウィンドウが応答しません。	Das geöffnete Forma-Fenster reagiert nicht.
+The selected device is disconnected or disabled. Reconnect it or choose another.	選択した機器が切断または無効です。接続し直すか別の機器を選んでください。	Gewähltes Gerät getrennt oder deaktiviert. Erneut verbinden oder anderes Gerät wählen.
+The source changed. Select the clip again.	音源が変更されました。クリップを選び直してください。	Die Quelle hat sich geändert. Wähle den Clip erneut aus.
+The track will be located when analysis resumes	解析を再開すると曲の位置を表示します	Nach Fortsetzung der Analyse wird der Titel angezeigt
+The tray is unavailable. Closing the window will quit Forma.	トレイが使えないため、ウィンドウを閉じると Forma が終了します。	Infobereich nicht verfügbar. Beim Schließen wird Forma beendet.
+Theme	テーマ	Design
+Theme and motion	テーマと動き	Design und Bewegung
+Theme engine	テーマエンジン	Design-Engine
+Theme font	テーマのフォント	Designschrift
+Theme name	テーマ名	Designname
+Theme Studio	テーマスタジオ	Designstudio
+Theme timeline	テーマのタイムライン	Design-Zeitleiste
+Themes folder unavailable	テーマフォルダーが使えません	Designordner nicht verfügbar
+These copies share the same service and track ID. Quality and album may differ. Forma keeps all copies.	これらは提供元と曲 ID が同じです。音質やアルバムが異なる場合もあり、すべてのコピーを保持します。	Dienst und Titel-ID stimmen überein. Qualität und Album können abweichen. Forma behält alle Kopien.
+These CUE tracks share one audio file. Locate the file to manage it manually and avoid deleting the whole album.	これらの CUE トラックは音声ファイルを共有しています。アルバム全体の削除を防ぐため、ファイルの場所を開いて手動で管理してください。	Diese CUE-Titel teilen sich eine Audiodatei. Die Datei im Ordner anzeigen und manuell verwalten, um nicht das gesamte Album zu löschen.
+These tracks are already in that playlist	これらの曲はすでにリストにあります	Diese Titel sind bereits in der Liste
+This album changed. Select it again.	アルバムが変更されました。選び直してください。	Das Album wurde geändert. Wähle es erneut aus.
+This album only offers previews. No full tracks are available.	このアルバムは試聴のみです。フル音源は取得できません。	Dieses Album enthält nur Hörproben. Keine vollständigen Titel verfügbar.
+This clip uses a saved scene. Changes apply to this playback only.	このクリップには保存したシーンがあります。変更は今回の再生にのみ適用されます。	Dieser Clip nutzt eine gespeicherte Szene. Änderungen gelten nur für diese Wiedergabe.
+This device does not allow exclusive access.	この機器は排他接続に対応していません。	Dieses Gerät erlaubt keinen exklusiven Zugriff.
+This file contains no displayable lyrics.	表示できる歌詞がありません。	Die Datei enthält keinen anzeigbaren Liedtext.
+This folder is already in your library.	このフォルダーはすでにライブラリにあります。	Dieser Ordner ist bereits in deiner Mediathek.
+This map already has a region with that name	同じ名前のエリアがすでにあります	Dieser Regionsname ist schon vergeben
+This order applies to matches in search, Favorites and automatic switching. Your manual picks come first.	検索、お気に入り、自動切り替えの照合順です。手動の選択が優先されます。	Diese Reihenfolge gilt für Suche, Favoriten und automatische Wechsel. Manuelle Auswahl hat Vorrang.
+This playlist is empty.	このプレイリストは空です。	Diese Playlist ist leer.
+This plugin does not provide a playback URL for the current service.	このプラグインには現在のサービス用の再生 URL がありません。	Dieses Plugin liefert keine Wiedergabe-URL für den aktuellen Dienst.
+This plugin has already been added.	このプラグインは追加済みです。	Dieses Plugin wurde bereits hinzugefügt.
+This plugin has been removed.	このプラグインは削除済みです。	Dieses Plugin wurde entfernt.
+This plugin is disabled.	このプラグインは無効です。	Dieses Plugin ist deaktiviert.
+This service did not provide a sign-in code	このサービスからログインコードが返されませんでした	Dieser Dienst hat keinen Anmeldecode bereitgestellt
+This source isn’t installed in this build	このバージョンにはこの音楽ソースが含まれていません	Diese Quelle ist in dieser Version nicht installiert
+This time	今回のみ	Diesmal
+This track	この曲	Dieser Titel
+This track is no longer in your library	この曲はライブラリから削除されています	Dieser Titel ist nicht mehr in deiner Mediathek
+This track’s saved scene takes priority.	この曲に保存したシーンを優先します。	Die gespeicherte Titelszene hat Vorrang.
+Tide	潮汐	Gezeiten
+Tide Bay	潮の入り江	Gezeitenbucht
+Tide Station	潮汐観測所	Gezeitenstation
+Tilt	傾き	Neigung
+Tilt · Darkroom	傾き · 暗室	Neigung · Dunkelkammer
+Time	時間	Dauer
+Time	時間	Zeit	时间
+Time played	再生時間	Hörzeit
+Timed out waiting for Forma.	Formaの起動を待機中にタイムアウトしました。	Zeitüberschreitung beim Warten auf Forma.
+Timing	タイミング	Timing
+Timing estimate	時間から推定	Zeitschätzung
+Title	曲名	Titel
+Title - Artist	曲名 - アーティスト	Titel - Künstler
+Title, artist or album	曲名、アーティスト、アルバム	Titel, Künstler oder Album
+Title, artist, album	曲名、アーティスト、アルバム	Titel, Künstler, Album
+Title, artist, album, tag	曲名、歌手、アルバム、タグ	Titel, Künstler, Album, Tag
+Title-based. Japanese titles using only kanji may be missed.	曲名で判定します。漢字だけの日本語曲名は検出されないことがあります。	Erkennung anhand des Titels. Japanische Titel nur in Kanji können fehlen.
+To next key	次のフレームまで	Bis zum nächsten Key
+Today	今日	Heute
+Toggle desktop lyrics	デスクトップ歌詞の表示切り替え	Desktop-Liedtext ein/aus
+Toggle favorite	お気に入りの切り替え	Favoritenstatus ändern
+Toggle mini player	ミニプレーヤーの表示切り替え	Mini-Player ein/aus
+Too many requests. Try again later.	要求が多すぎます。しばらくしてから再試行してください。	Zu viele Anfragen. Später erneut versuchen.
+Top artist	よく聴くアーティスト	Oft gehörter Künstler
+Top artists	よく聴く歌手	Top-Künstler
+Total time	合計時間	Gesamtdauer
+Track	曲	Titel
+Track ETA	曲の残り時間	Restzeit pro Titel
+Track folders	曲のフォルダー	Titelordner
+Track missing from library	ライブラリに曲が見つかりません	Titel fehlt in der Mediathek
+Track moved to Recycle Bin	曲をごみ箱に移動しました	Titel in den Papierkorb verschoben
+Track no.	曲番号	Titelnr.
+Track number	トラック番号	Titelnummer
+Track scene	この曲のシーン	Titelszene
+Track settings unavailable.	曲の設定を読み込めません。	Titeleinstellungen nicht verfügbar.
+Track title	曲名	Titel
+Track unavailable	再生できない曲	Titel nicht verfügbar
+Track unavailable. Your queue was kept.	曲を再生できません。キューは保持されています。	Titel nicht verfügbar. Die Warteschlange bleibt erhalten.
+Tracks	曲数	Titel
+Tracks	曲	Titel	曲目
+Tracks	曲	Titel	歌曲
+Train	列車	Zug
+Trans.	翻訳	Übers.
+Transfer interrupted. Try again.	転送が中断しました。再試行してください。	Übertragung unterbrochen. Erneut versuchen.
+Translation	翻訳	Übersetzung
+Transparent player background	プレーヤーの背景を透明にする	Transparenter Player-Hintergrund
+Travertine	トラバーチン	Travertin
+Tray and hotkeys	トレイとホットキー	Infobereich und Kürzel
+Tray unavailable. Closing the window will quit Forma.	トレイが使えません。ウィンドウを閉じると Forma が終了します。	Infobereich nicht verfügbar. Beim Schließen wird Forma beendet.
+Trust and import	信頼して読み込む	Vertrauen und importieren
+Try another search or reset the filters.	別の語句を試すか絞り込みを解除してください。	Andere Suche versuchen oder Filter zurücksetzen.
+Tune audio	音質調整	Klang anpassen
+Tune →	調整 →	Klang →
+Tuning	調整	Klang
+Tuning is changing. Buffered audio still uses the previous settings.	調整を切り替えています。バッファー内の音声には前の設定が残っています。	Klang wird umgestellt. Gepuffertes Audio nutzt noch die alten Einstellungen.
+Turn off Reduce motion to use this setting.	この設定を使うには「動きを減らす」をオフにしてください。	Hierfür „Weniger Bewegung“ ausschalten.
+Turn off shuffle	シャッフルを解除	Zufall ausschalten
+Turn off the sleep timer before looping.	繰り返す前にスリープタイマーをオフにしてください。	Schalte vor dem Wiederholen den Schlaftimer aus.
+Turn off the sleep timer first.	先にスリープタイマーをオフにしてください。	Schalte zuerst den Schlaftimer aus.
+Two rows	2段	Zwei Zeilen
+Typeface	書体	Schrift
+UI	外観	UI
+Ultra	最高	Ultra
+Unable to read missing files. Original list kept.	見つからないファイルの記録を読み込めません。元の一覧を保持しました。	Fehlende Dateien konnten nicht gelesen werden. Die ursprüngliche Liste bleibt erhalten.
+Unassigned	未設定	Nicht belegt
+Unconfirmed	未確認	Unbestätigt
+Underruns	音切れ	Aussetzer
+Undo	元に戻す	Rückgängig
+Undo clear	消去を取り消す	Leeren rückgängig
+Undo restore	復元を取り消す	Wiederherstellung rückgängig
+Undo split	分割を元に戻す	Trennung aufheben
+Undone	元に戻しました	Rückgängig gemacht
+Unexpected response format	予期しない応答形式です	Unerwartetes Antwortformat
+Unfinished	聴きかけ	Unvollständig
+Unfinished listens	聴きかけの曲	Angehörte Titel
+Unknown artist	不明なアーティスト	Unbekannter Künstler
+Unknown scene format	シーンの形式を認識できません	Unbekanntes Szenenformat
+Unknown source	提供元不明	Unbekannte Quelle
+Unknown source or track ID	不明な音楽ソースまたは曲 ID です	Unbekannte Quelle oder Titel-ID
+Unlike	お気に入りから削除	Gefällt mir nicht mehr
+Unlike on 	お気に入りを解除 · 	Gefällt mir nicht mehr auf 
+Unlimited	無制限	Unbegrenzt
+Unlinked	未リンク	Ohne Zuordnung
+Unlock	解除	Freigeben
+Unmute	ミュート解除	Ton an
+Unnamed plugin	名前のないプラグイン	Unbenanntes Plugin
+Unplayed	未再生	Ungespielt
+Unplayed since import	追加後未再生	Seit Import ungespielt
+Unsupported arrangement version	未対応の演出バージョンです	Version des Arrangements nicht unterstützt
+Unsupported audio format.	非対応の音声形式です。	Audioformat nicht unterstützt.
+Untagged	タグなし	Ohne Tags
+Untitled album	無題のアルバム	Unbenanntes Album
+Up next	次に再生	Als Nächstes
+Up to 12 characters. Leave blank to reset. Enter saves, Esc cancels.	12文字まで。空欄で初期化、Enter で保存、Esc で中止。	Bis zu 12 Zeichen. Leer zum Zurücksetzen, Eingabe zum Speichern, Esc zum Abbrechen.
+USB DAC	USB DAC	USB-DAC
+Use a single line of up to 12 characters.	改行なしで12文字以内にしてください。	Eine Zeile mit höchstens 12 Zeichen eingeben.
+Use auto	自動を使う	Automatik
+Use Ctrl, Alt or Win. Windows reserves F12.	Ctrl、Alt、Win のいずれかと組み合わせてください。F12 は Windows の予約キーです。	Mit Strg, Alt oder Win kombinieren. F12 ist für Windows reserviert.
+Use default	既定を使う	Standard
+Use finer textures and refresh the rain more often.	質感を細かくし、雨をより頻繁に更新します。	Feinere Texturen und häufigere Aktualisierung des Regens.
+Use for track	曲に適用	Für Titel
+Use Next or Last beside a track to queue it.	曲の横の「次へ」または「最後へ」でキューに追加できます。	Neben dem Titel „Weiter“ oder „Ans Ende“ wählen.
+Use original	元の版に戻す	Original verwenden
+Use playhead	再生位置を使う	Abspielposition verwenden
+Use Song preview to see the lighting follow song sections.	「楽曲プレビュー」で曲のセクションに合わせた照明を確認できます。	Mit „Titelvorschau“ die Beleuchtung der einzelnen Abschnitte ansehen.
+Use system default	システム既定を使用	Systemstandard verwenden
+Use the .m3u or .m3u8 extension	拡張子は .m3u または .m3u8 にしてください	Dateiendung .m3u oder .m3u8 verwenden
+Use the original theme timeline	テーマの元のタイムラインを使用	Originalen Design-Zeitverlauf verwenden
+Use the original timeline when there are no cues	目印がなければ元のタイムラインを使用	Ohne Markierungen den ursprünglichen Zeitverlauf nutzen
+Use the playlist icon beside a local track to add it here.	ローカル曲の横のリストアイコンから追加できます。	Über das Listensymbol neben einem lokalen Titel hinzufügen.
+Use this	この版を使う	Diese Version verwenden
+Use this version	この版を使う	Diese Version nutzen
+Use up to 8 personal tags per track	曲ごとに8個までタグを設定できます	Maximal 8 eigene Tags pro Titel
+Use {artist}, {album}, {title}, {id} and {source}. Separate up to two folder levels with /. Forma adds the file extension.	{artist}、{album}、{title}、{id}、{source} が使えます。/ で2階層まで指定可能です。拡張子は自動で付きます。	{artist}, {album}, {title}, {id} und {source} verwenden. Mit / bis zu zwei Ordnerebenen trennen. Forma ergänzt die Dateiendung.
+Used by cinematic scenes. Scroll, handwriting and reduced motion keep their own layout.	シネマシーンに適用されます。スクロール、手書き、視差効果を減らすモードでは元の配置を使います。	Gilt für Filmszenen. Lauftext, Handschrift und reduzierte Bewegung behalten ihr eigenes Layout.
+Uses ITU-R BS.1770-4 and EBU R128 K-weighting to measure track and album gain, peaks and TT-DR dynamic range. Saves tags in each file for live DSP normalization.	ITU-R BS.1770-4 と EBU R128 の K 特性で、曲とアルバムのゲイン、ピーク、TT-DR ダイナミックレンジを測定します。結果を各ファイルのタグに保存し、DSP のリアルタイム音量調整に使用します。	Misst mit K-Gewichtung nach ITU-R BS.1770-4 und EBU R128 die Verstärkung für Titel und Album, Spitzenpegel und den TT-DR-Dynamikumfang. Speichert die Werte als Tags für die DSP-Normalisierung in Echtzeit.
+Using the last valid version	前回の有効なバージョンを使用中	Letzte gültige Version wird verwendet
+Variation	変化	Variation
+Verifying audio	音声確認中	Audio wird geprüft
+Verifying audio and lyrics	音声と歌詞を確認中	Audio und Liedtext werden geprüft
+Verse	ヴァース	Strophe
+Versions	バージョン	Versionen
+Video stride is out of range	動画の行幅が範囲外です	Videozeilenabstand außerhalb des gültigen Bereichs
+View saved clips	保存済みクリップを表示	Gespeicherte Clips anzeigen
+View task	タスク表示	Aufgabe ansehen
+Vinyl	レコード	Vinyl
+Vinyl · Fluted glass	レコード · モールガラス	Vinyl · Riffelglas
+Violet	バイオレット	Violett
+Vocal	ボーカル	Stimme
+Vocal gap	歌の合間	Gesangspause
+Voice	歌唱パート	Stimme
+Volume	音量	Lautstärke
+Volume down	音量を下げる	Leiser
+Volume up	音量を上げる	Lauter
+Wait for analysis to finish before starting radio	分析が終わってからラジオを開始してください	Warte mit dem Radiostart, bis die Analyse abgeschlossen ist
+Wait for the current playlist to finish saving	現在のリストの保存完了までお待ちください	Speichern der aktuellen Liste abwarten
+Wait for the scan to finish	スキャンが終わるまでお待ちください	Warte, bis der Scan abgeschlossen ist
+Waiting for analysis	解析待ち	Analyse ausstehend
+Waiting for audio	音声待ち	Warten auf Audio
+Waiting for data	データ待ち	Warten auf Daten
+Waiting for output	出力待ち	Warten auf Ausgabe
+Waiting for output device	出力機器を待っています	Warten auf Ausgabegerät
+Waiting for playback…	再生を待っています…	Warten auf Wiedergabe…
+Waiting for the source	音源待ち	Warten auf Quelle
+Waiting to connect	接続待ち	Warten auf Verbindung
+Waiting to retry	再試行待ち	Warten auf neuen Versuch
+Walk past summer poppies to a red parasol	夏のひなげし畑を抜け、赤い日傘のもとへ	Durch sommerlichen Mohn zu einem roten Sonnenschirm spazieren
+Wall	壁	Wand
+Wall and space themes	壁・空間のテーマ	Wand- und Raumdesigns
+Wall shadows	壁の影	Wandschatten
+Warm	ウォーム	Warm
+Warm white	温白色	Warmweiß
+Warmth	色温度	Wärme
+WASAPI exclusive	WASAPI 排他	WASAPI exklusiv
+WASAPI shared	WASAPI 共有	WASAPI gemeinsam
+WASAPI shared mode selected	WASAPI共有モードを選択しました	Gemeinsamer WASAPI-Modus gewählt
+WASAPI · Ready	WASAPI · 準備完了	WASAPI · Bereit
+Waveform	波形	Wellenform
+Web	配信	Web
+Wetness	濡れ具合	Nässe
+Whale Sea	鯨の海	Walmeer
+White	ホワイト	Weiß
+Why this track	この曲の選曲理由	Warum dieser Titel
+Wide	ワイド	Breit
+Wide	遠景	Fern	远景
+Wind	風速	Wind
+Window view	窓の景色	Fensterblick
+Windows desktop	Windows デスクトップ	Windows-Desktop
+Windows mixes the audio. The system mix format is unavailable, so resampling cannot be confirmed.	Windows がミックスします。システムミックス形式を取得できないため、再変換の有無は未確認です。	Windows mischt das Audio. Da das Mixformat unbekannt ist, lässt sich Resampling nicht bestätigen.
+Windows or another app uses this shortcut.	Windows または他のアプリが使用中です。	Windows oder eine andere App verwendet dieses Kürzel.
+Windows rejected the background dimensions	Windowsが背景のサイズを受け付けませんでした	Windows hat die Hintergrundabmessungen abgelehnt
+Windows reported a video decoding error	Windowsが動画のデコードエラーを報告しました	Windows meldet einen Fehler beim Dekodieren des Videos
+Windows resampling	Windows で変換	Windows-Resampling
+Wipe	ワイプ	Wischen
+Word	単語ごと	Wortweise
+Word timing	単語ごと	Wortgenau
+Words split, zoom and regroup in colors from the album cover	ジャケットの色をまとい、文字が分かれて大きくなり、再び集まります	Wörter teilen sich, wachsen und ordnen sich in den Coverfarben neu
+Working…	処理中…	In Arbeit…
+Workspace	ワークスペース	Arbeitsbereich
+Write tags	タグを書き込む	Tags schreiben
+Year	年	Jahr
+Year, e.g. 2025	年（例：2025）	Jahr, z. B. 2025
+You have unsaved changes	未保存の変更があります	Ungespeicherte Änderungen
+Your files and favorites will be kept	ファイルとお気に入りは残ります	Dateien und Favoriten bleiben erhalten
+Your library and listening habits	ライブラリと再生傾向から	Mediathek und Hörgewohnheiten
+Your library has no albums. Add a music folder first.	ライブラリにアルバムがありません。音楽フォルダーを追加してください。	Die Mediathek enthält keine Alben. Füge zuerst einen Musikordner hinzu.
+Your listening history will appear here	再生履歴がここに表示されます	Hier erscheint dein Hörverlauf
+Your queue is empty	キューは空です	Warteschlange ist leer
+Your top tracks will appear here as you listen	よく聴く曲がここに表示されます	Hier erscheinen deine meistgehörten Titel
+↑ ↓ Select    ·    Enter to locate    ·    Esc to clear	↑ ↓ 選択    ·    Enter で位置表示    ·    Esc でクリア	↑ ↓ Auswählen    ·    Eingabe zum Anzeigen    ·    Esc zum Löschen
+↑ ↓ Select clip · Enter Play from bookmark	↑ ↓ クリップ選択 · Enter で保存位置から再生	↑ ↓ Clip wählen · Eingabe ab Lesezeichen spielen
+−1 s	−1秒	−1 s
+−5 s	−5秒	−5 s
+✓ Signed in	✓ ログイン済み	✓ Angemeldet
+Light	照明	Licht	光照
+Clips	クリップ	Clips	片段
+Clips	保存クリップ	Gespeicherte Clips	片段收藏
+Timing	タイミング調整	Textversatz	校时
+Timing	クロック	Takt	时钟
+Lyrics	歌詞の抜粋	Textauszug	歌词选段
+Scene	没入シーン	Vollbildszene	沉浸场景
+Mist	霧の窓	Regenfenster	雾笺雨窗
+Queue	再生リスト	Titelfolge	聆听序列
+Edit lighting, cameras and transitions for rain, walls or spaces	雨、壁、空間の照明、カメラ、切り替えを編集	Licht, Kamera und Übergänge für Regen, Wände oder Räume bearbeiten
+Red	赤	Rot
+Green	緑	Grün
+Blue	青	Blau
+Texture seed	テクスチャのシード	Textur-Startwert
+Saved and applied	保存して適用しました	Gespeichert und angewendet
+Saved the copy but could not apply it.	複製を保存しましたが、適用できませんでした。	Kopie gespeichert, konnte aber nicht angewendet werden.
+Ground	地面	Boden	地面
+Horizon	地平線	Horizont	天际线
+Frame	フレーム	Rahmen	构架
+Material	素材	Werkstoff	表面材质
+Letter	文字	Zeichen	逐字
+Stroke	筆画	Strich	逐笔
+Word	単語	Wort	逐词
+Line	行	Zeile	整句
+Orbit	軌道	Orbit	星轨纸页
+Orbit	軌道	Orbit	星轨
+Scroll	縦送り	Lauftext	滚动
+Apply to draft	下書きに反映	In Entwurf übernehmen
+Can’t create a lyric draft.	歌詞の下書きを作成できません。	Liedtextentwurf kann nicht erstellt werden.
+Can’t open draft or scene file.	下書きまたはシーンのファイルを開けません。	Entwurfs- oder Szenendatei kann nicht geöffnet werden.
+Choose lyrics, a draft or a scene	歌詞、下書き、シーンを選択	Liedtext, Entwurf oder Szene auswählen
+Enter lead text other than the instrumental marker.	間奏記号以外の歌詞を入力してください。	Bitte einen Liedtext eingeben. Das Zeichen für eine Instrumentalpause ist reserviert.
+Finish composing text first.	先に入力を確定してください。	Bitte zuerst die Texteingabe abschließen.
+Forma JSON keeps the text, translations, romanization, exact timing, backing vocals and shots. Import it and select “Use this” in Compare to resume editing.	Forma JSON は歌詞、翻訳、ローマ字、正確なタイミング、コーラス、構図を保存します。再編集するには読み込んで「比較」で「この版を使う」を選択します。	Forma JSON speichert Liedtext, Übersetzungen, Umschrift, genaue Zeiten, Begleitstimmen und Kameraeinstellungen. Zum Weiterbearbeiten importieren und unter „Vergleich“ diese Version auswählen.
+Invalid timing. Check the time ranges and line order.	時刻が無効です。時間範囲と行の順序を確認してください。	Ungültige Zeitangaben. Zeitbereiche und Zeilenfolge prüfen.
+Lead text	原文	Originaltext
+Line added to draft.	この行を下書きに反映しました。	Zeile in den Entwurf übernommen.
+Lyric draft exceeds 8 MB.	歌詞の下書きが 8 MB を超えています。	Der Liedtextentwurf ist größer als 8 MB.
+Lyric draft exported.	歌詞の下書きを書き出しました。	Liedtextentwurf exportiert.
+Next line	次の行	Nächste Zeile
+Press Enter or select another line to apply. Check word times after editing the lead. Clear either alternate field to remove it.	Enter キーまたは行の切り替えで下書きに反映します。原文を変更したらタイミングを確認してください。翻訳やローマ字は空欄にすると削除できます。	Mit Enter oder einem Zeilenwechsel übernehmen. Nach Änderungen am Originaltext die Wortzeiten prüfen. Zum Entfernen der Übersetzung oder Umschrift das jeweilige Feld leeren.
+Redone	やり直しました	Wiederholt
+Save lyric draft	歌詞の下書きを保存	Liedtextentwurf speichern
+Save to track to apply. The original file is kept.	曲に保存すると反映されます。元のファイルは保持されます。	Zum Anwenden für diesen Titel speichern. Die Originaldatei bleibt erhalten.
+Set and advance	合わせて次の行へ	Setzen und weiter
+The word times don’t match the lead text. You can still edit the other fields.	タイミングが原文と一致しません。他の欄は編集できます。	Die Wortzeiten passen nicht zum Originaltext. Die anderen Felder können weiterhin bearbeitet werden.
+Unknown draft or scene format.	下書きまたはシーンの形式を認識できません。	Unbekanntes Entwurfs- oder Szenenformat.
+Use one line per field, up to 16 KB.	各欄は 1 行、16 KB 以内で入力してください。	Pro Feld eine Zeile mit höchstens 16 KB eingeben.
+User guide	使い方	Anleitung
+Third-party notices	第三者ライセンス	Lizenzen Dritter
+Document missing. Extract the complete player archive.	ドキュメントがありません。配布ファイルをすべて展開してください。	Dokument fehlt. Entpacke das gesamte Programmarchiv.
+A studio edit already exists. Choose Replace to overwrite it.	編集済みの歌詞があります。「置き換え」で上書きします。	Bereits bearbeitet. Mit „Ersetzen“ wird die gespeicherte Version überschrieben.
+Built-in rain has no JSON file. Edit and save a copy, then select it to export.	内蔵の雨のテーマには JSON ファイルがありません。編集してコピーを保存し、そのコピーを選んで書き出してください。	Das integrierte Regendesign hat keine JSON-Datei. Nach dem Bearbeiten eine Kopie speichern und diese zum Exportieren auswählen.
+Choose a JSON theme file	テーマの JSON ファイルを選択	JSON-Designdatei auswählen
+Couldn’t open the file picker.	ファイル選択画面を開けませんでした。	Die Dateiauswahl konnte nicht geöffnet werden.
+Export current rain theme	現在の雨のテーマを書き出す	Aktuelles Regendesign exportieren
+Export current wall or space theme	現在の壁・空間のテーマを書き出す	Aktuelles Wand- oder Raumdesign exportieren
+Exporting theme…	テーマを書き出しています…	Design wird exportiert…
+Import a JSON theme up to 256 KiB. Select it to apply it. See 主题制作 next to Forma for templates and a guide.	256 KiB までの JSON テーマを読み込めます。選択すると適用されます。テンプレートとガイドは Forma と同じ場所にある「主题制作」フォルダーにあります。	JSON-Designs bis 256 KiB importieren und zum Anwenden auswählen. Vorlagen und Anleitung liegen im Ordner „主题制作“ neben Forma.
+Import theme	テーマを読み込む	Design importieren
+Importing theme…	テーマを読み込んでいます…	Design wird importiert…
+Settings could not be saved safely. Changes apply only to this session.	設定を安全に保存できません。変更は今回の起動中のみ有効です。	Die Einstellungen konnten nicht sicher gespeichert werden. Änderungen gelten nur für diese Sitzung.
+Settings restored from backup.	バックアップから設定を復元しました。	Einstellungen aus der Sicherung wiederhergestellt.
+Unsupported settings version. Changes apply only to this session.	この設定ファイルのバージョンには対応していません。変更は今回の起動中のみ有効です。	Diese Version der Einstellungsdatei wird nicht unterstützt. Änderungen gelten nur für diese Sitzung.
+Can’t save playlists right now. Try again shortly.	今はプレイリストを保存できません。しばらくしてからもう一度お試しください。	Die Playlist kann gerade nicht gespeichert werden. Bitte später erneut versuchen.
+Open a local region, filter by tag, select tracks or open Picks first.	ローカルのマップでエリアを開くか、タグで絞り込むか、曲を選ぶか、おすすめを開いてください。	Auf der lokalen Karte eine Region öffnen, nach Tags filtern, Titel auswählen oder Tipps öffnen.
+Region	エリア	Region
+Save to My playlists?	「マイリスト」に保存しますか？	In „Meine Listen“ speichern?
+Saves one static playlist. Save again after the results change to keep both versions.	選んだ内容を固定のプレイリストとして保存します。結果が変わってからもう一度保存すると、両方のリストが残ります。	Eine Playlist wird ohne automatische Aktualisierung gespeichert. Bei geänderten Ergebnissen bleiben beim erneuten Speichern beide Versionen erhalten.
+Selection	選択範囲	Auswahl
+Static playlist	固定プレイリスト	Statische Playlist
+1940s	1940年代	1940er
+1950s	1950年代	1950er
+1960s	1960年代	1960er
+1970s	1970年代	1970er
+1980s	1980年代	1980er
+1990s	1990年代	1990er
+2000s	2000年代	2000er
+2010s	2010年代	2010er
+2020s	2020年代	2020er
+A cappella	アカペラ	A cappella
+Bright and lively	明るく軽快	Hell und lebhaft
+Bright treble	明るい高音	Helle Höhen
+Brisk tempo	軽快なテンポ	Flottes Tempo
+Chinese style	中国風	Chinesischer Stil
+Clear pulse	明瞭なビート	Klarer Puls
+Decade clues	年代の手がかり	Jahrzehnt
+Demo	デモ	Demo
+Dense rhythm	密なリズム	Dichter Rhythmus
+Disco	ディスコ	Disco
+Driving rhythm	力強いリズム	Treibender Rhythmus
+Drum & Bass	ドラムンベース	Drum & Bass
+Dynamic contrasts	強弱が鮮明	Dynamische Kontraste
+Extended mix	ロングミックス	Extended Mix
+Fast tempo	速いテンポ	Schnelles Tempo
+Forward mids	中音域が際立つ	Präsente Mitten
+Funk	ファンク	Funk
+Hard Rock	ハードロック	Hardrock
+House	ハウス	House
+Indie Pop	インディーポップ	Indie-Pop
+Karaoke	カラオケ	Karaoke
+Live	ライブ	Live
+Mid-tempo	ミドルテンポ	Mittleres Tempo
+New Age	ニューエイジ	New Age
+Orchestral	管弦楽	Orchester
+Piano	ピアノ	Klavier
+Pop Rock	ポップロック	Pop-Rock
+Post-Rock	ポストロック	Post-Rock
+Prominent bass	低音が際立つ	Betonter Bass
+Radio edit	ラジオ版	Radiofassung
+Reggae	レゲエ	Reggae
+Relaxed flow	ゆったり	Entspannt
+Remastered	リマスター版	Remaster
+Remix	リミックス	Remix
+Slow tempo	遅いテンポ	Langsames Tempo
+Spacious pauses	間が多い	Viele Pausen
+Sparse rhythm	音数の少ないリズム	Lockerer Rhythmus
+Sustained energy	厚みのある音	Durchgehend kraftvoll
+Synth-Pop	シンセポップ	Synthiepop
+Techno	テクノ	Techno
+Text clues	表記から推定	Aus Text abgeleitet
+Trance	トランス	Trance
+Warm tone	温かい音色	Warmer Klang
+Grouped by artist and source	アーティストと音楽ソースで分類	Nach Künstler und Quelle
+Find by tag	タグで検索	Nach Tag suchen
+Latin music	ラテン音楽	Lateinamerikanische Musik
+Model estimate	モデルの推定	Modellschätzung
+ · Style model unavailable	 · ジャンル判定モデルを利用できません	 · Stilmodell nicht verfügbar
+Alternative	オルタナティブ	Alternative
+Classic Rock	クラシックロック	Classic Rock
+Experimental	実験音楽	Experimentell
+Chill	チル	Chill
+Mellow	メロウ	Sanft
+Guitar	ギター	Gitarre
+Party	パーティー	Party
+Easy listening	イージーリスニング	Easy Listening
+Melancholy	切ない	Melancholisch
+Cheerful	陽気	Fröhlich
+Fine seek ×0.1	微調整 ×0.1	Feinsuche ×0,1
+Drag up for fine seek	上にドラッグして微調整	Für Feinsuche hochziehen

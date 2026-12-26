@@ -6,10 +6,11 @@
 
 use std::{marker::PhantomData, rc::Rc};
 
+use crate::{ControlFeedback, ReliefKind, ReliefMotion, feedback::Travel, list::row_feedback};
 use forma_theme::{ControlMetrics, ControlPalette};
 use gpui::{
-    AnimationExt, Context, Div, ElementId, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    Role, SpringAnimation, SpringConfig, Stateful, Window, div, prelude::*, px, rgb, rgba,
+    Context, Div, ElementId, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, PathBuilder,
+    Role, Stateful, Window, canvas, div, point, prelude::*, px, rgb, rgba,
 };
 
 /// Indentation added per nesting level.
@@ -56,6 +57,7 @@ pub struct Tree<V> {
     selected: Option<usize>,
     focus: FocusHandle,
     row_height: f32,
+    reduced: bool,
     on_select: Option<Rc<dyn Fn(&mut V, usize, &mut Window, &mut Context<V>)>>,
     on_toggle: Option<Rc<dyn Fn(&mut V, usize, &mut Window, &mut Context<V>)>>,
     _view: PhantomData<fn(&mut V)>,
@@ -74,6 +76,7 @@ impl<V: 'static> Tree<V> {
             selected,
             focus: focus.clone(),
             row_height: DEFAULT_ROW_HEIGHT,
+            reduced: false,
             on_select: None,
             on_toggle: None,
             _view: PhantomData,
@@ -82,6 +85,11 @@ impl<V: 'static> Tree<V> {
 
     pub fn row_height(mut self, row_height: f32) -> Self {
         self.row_height = row_height.max(16.0);
+        self
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced = reduced;
         self
     }
 
@@ -109,7 +117,8 @@ impl<V: 'static> Tree<V> {
     ) -> Stateful<Div> {
         let container_id = self.id.clone();
         let focus = self.focus.clone();
-        let selected = self.selected;
+        let selected = self.selected.filter(|&i| i < self.rows.len());
+        let reduced = self.reduced || cx.reduce_motion();
         let select = self.on_select.clone();
         let toggle = self.on_toggle.clone();
         let row_height = self.row_height;
@@ -133,7 +142,7 @@ impl<V: 'static> Tree<V> {
             .border_1()
             .border_color(rgba(0x00000000))
             .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
-            .track_focus(&focus)
+            .track_focus(&focus.clone().tab_stop(true))
             .tab_index(0)
             .on_key_down({
                 let shapes = shapes.clone();
@@ -199,54 +208,71 @@ impl<V: 'static> Tree<V> {
         for (index, row) in self.rows.iter().enumerate() {
             let is_selected = selected == Some(index);
             let indent = row.depth as f32 * INDENT;
-            let glyph = if row.leaf {
-                ""
-            } else if row.expanded {
-                "▾"
-            } else {
-                "▸"
-            };
-
+            let identity = format!("{container_id:?}:{index}:{}:{}", row.depth, row.label);
             let mut chevron = div()
-                .id(ElementId::Name(
-                    format!("{container_id:?}:chevron:{index}").into(),
-                ))
+                .id(ElementId::Name(format!("{identity}:chevron").into()))
                 .relative()
+                .flex_none()
                 .w(px(CHEVRON_WIDTH))
                 .h(px(row_height))
                 .flex()
                 .items_center()
-                .justify_center()
-                .text_size(px(metrics.meta_size))
-                .text_color(rgb(palette.text_muted))
-                .child(glyph.to_string());
+                .justify_center();
             if !row.leaf {
-                chevron = chevron.cursor_pointer().on_mouse_down(MouseButton::Left, {
-                    let toggle = toggle.clone();
-                    cx.listener(
-                        move |view: &mut V,
-                              _event: &MouseDownEvent,
-                              window: &mut Window,
-                              cx: &mut Context<V>| {
-                            if let Some(toggle) = toggle.as_ref() {
+                let expanded = row.expanded;
+                let motion = ReliefMotion::default();
+                let interactive = toggle.is_some();
+                if let Some(toggle) = toggle.clone() {
+                    let focus = focus.clone();
+                    chevron = chevron
+                        .cursor_pointer()
+                        .block_mouse_except_scroll()
+                        .relief_feedback(
+                            palette, expanded, reduced, ReliefKind::Inscription, motion.clone(),
+                        )
+                        .on_mouse_down(MouseButton::Left, cx.listener(
+                            move |view, _: &MouseDownEvent, window, cx| {
+                                focus.focus(window, cx);
                                 toggle(view, index, window, cx);
-                            }
-                            // The chevron toggles; it must not select the row.
-                            cx.stop_propagation();
-                        },
-                    )
-                });
+                                cx.stop_propagation();
+                            },
+                        ));
+                }
+                // The hinge and the row have separate hit areas. Rotate one
+                // fixed stroke around its centre as the branch opens.
+                chevron = chevron.child(canvas(
+                    |_, _, _| (),
+                    move |b, _, w, _| {
+                        let pose = motion.pose();
+                        let turn = if interactive { pose.selection } else { f32::from(expanded) };
+                        let (sin, cos) = (turn * std::f32::consts::FRAC_PI_2).sin_cos();
+                        let down = if pose.reduced { 0. } else { 1.1 * pose.press };
+                        let vertex = |x: f32, y: f32| {
+                            b.center() + point(px(x * cos - y * sin), px(x * sin + y * cos + down))
+                        };
+                        let mut path = PathBuilder::default().with_style(gpui::PathStyle::Stroke(
+                            gpui::StrokeOptions {
+                                line_width: 1.45,
+                                line_cap: gpui::LineCap::Round,
+                                line_join: gpui::LineJoin::Round,
+                                miter_limit: 4.,
+                            },
+                        ));
+                        path.move_to(vertex(-1.7, -3.4));
+                        path.line_to(vertex(1.7, 0.));
+                        path.line_to(vertex(-1.7, 3.4));
+                        motion.paint_paths(w, &[path.build().ok()], palette.text_muted, 1., palette);
+                    },
+                ).size(px(14.)));
             }
-
             let mut row_element = div()
-                .id(ElementId::Name(
-                    format!("{container_id:?}:row:{index}").into(),
-                ))
+                .id(ElementId::Name(format!("{identity}:row").into()))
                 .relative()
                 .role(Role::TreeItem)
                 .aria_label(row.label.clone())
                 .aria_selected(is_selected)
-                .aria_expanded(row.expanded)
+                .when(is_selected, |row| row.aria_active_descendant())
+                .when(!row.leaf, |item| item.aria_expanded(row.expanded))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -256,27 +282,11 @@ impl<V: 'static> Tree<V> {
                 .pr(px(8.0))
                 .rounded(px(metrics.control_radius))
                 .text_size(px(metrics.body_size))
-                .text_color(rgb(palette.text))
-                .hover(move |style| style.bg(rgb(palette.surface_hover)))
-                .cursor_pointer()
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(0.0))
-                        .left(px(0.0))
-                        .right(px(0.0))
-                        .bottom(px(0.0))
-                        .bg(rgb(palette.surface_hover))
-                        .with_spring(
-                            ElementId::Name(
-                                format!("{container_id:?}:row:{index}:sel").into(),
-                            ),
-                            SpringAnimation::new(SpringConfig::new(420.0, 34.0, 1.0))
-                                .to(if is_selected { 1.0 } else { 0.0 })
-                                .with_epsilon(0.02),
-                            |overlay, opacity| overlay.opacity(opacity),
-                        ),
-                );
+                .text_color(rgb(palette.text));
+            let ink = Travel::default();
+            row_element = row_feedback(
+                row_element, palette, metrics.control_radius, is_selected, select.is_some(), reduced, &ink,
+            );
             row_element = row_element.on_mouse_down(MouseButton::Left, {
                 let focus = focus.clone();
                 let select = select.clone();
@@ -296,10 +306,51 @@ impl<V: 'static> Tree<V> {
             container = container.child(
                 row_element
                     .child(chevron)
-                    .child(div().relative().flex_1().truncate().child(row.label.clone())),
+                    .child(ink.wrap(div().relative().flex_1().truncate().child(row.label.clone()))),
             );
         }
 
         container
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn disclosure_is_independent_of_row_selection_and_keeps_keyboard_focus(cx: &mut gpui::TestAppContext) {
+    use std::cell::Cell;
+    struct View(FocusHandle, Rc<Cell<(usize, bool)>>);
+    impl Render for View {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (selected, open) = self.1.get();
+            Tree::<Self>::new(
+                "tree".into(),
+                vec![TreeRow::new("A", 0).expanded(open), TreeRow::new("B", 0).leaf(true)],
+                Some(selected),
+                &self.0,
+            )
+            .reduced_motion(true)
+            .on_toggle(|s, index, _, cx| {
+                assert_eq!(index, 0);
+                let (selected, open) = s.1.get();
+                s.1.set((selected, !open));
+                cx.notify();
+            })
+            .on_select(|s, i, _, cx| {
+                s.1.set((i, s.1.get().1));
+                cx.notify();
+            })
+            .into_element(ControlPalette::LIGHT, ControlMetrics::DEFAULT, cx)
+            .w(px(200.))
+        }
+    }
+    let state = Rc::new(Cell::new((0, false)));
+    let (_, window) = cx.add_window_view(|_, cx| View(cx.focus_handle(), state.clone()));
+    window.simulate_click(point(px(66.), px(46.)), Default::default());
+    assert_eq!(state.get(), (1, false));
+    window.simulate_click(point(px(14.), px(16.)), Default::default());
+    assert_eq!(state.get(), (1, true));
+    window.simulate_keystrokes("home left");
+    assert_eq!(state.get(), (0, false));
+    window.simulate_keystrokes("right end");
+    assert_eq!(state.get(), (1, true));
 }

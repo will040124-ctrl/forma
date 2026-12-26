@@ -1,0 +1,58 @@
+Forma HiFi 1.0.1
+Anleitung für Windows x64
+
+1  Die ersten Titel abspielen
+
+Klicke vor dem Update mit der rechten Maustaste auf das Forma-Symbol im Infobereich und wähle „Forma beenden“. Beim Schließen des Fensters kann die alte Version weiterlaufen.
+
+Nach der MSI-Installation findest du „Forma HiFi“ im Startmenü. Für die portable Version entpackst du die gesamte ZIP-Datei und öffnest forma-hifi.exe. Lass den Ordner monet neben der Programmdatei. Beide Versionen übernehmen Mediathek und Einstellungen.
+
+Drücke Strg+K (Ctrl+K), suche nach „Sprache“ und wähle „Deutsch“. Du kannst auch direkt >Deutsch eingeben.
+
+Alt+M öffnet „Gehe zu“. Wähle deinen Musikordner unter Einstellungen → Mediathek → Ordner hinzufügen. In schmalen Fenstern heißt die Rubrik „Musik“. Strg+K findet Titel und Interpreten. Nach dem Wiederanschließen eines Laufwerks hilft „Neu scannen“.
+
+2  Die Wiedergabe steuern
+
+Wählen Sie unter Einstellungen → Ton den Modus „Gemeinsam“, um zwischen der Systemkonvertierung und Forma Sinc zu wechseln. Bei unterschiedlichen Abtastraten passt Forma Sinc die Wiedergabe an die Geräterate an. Dafür müssen die Kanalzahlen übereinstimmen und der gemeinsame Mix muss 32-Bit-Gleitkommazahlen verwenden. Im Signalweg erscheint dann „App-Resampling“. Die Einstellung gilt nur für den gemeinsamen Modus.
+
+Der Strich auf dem Keramikschieber markiert die aktuelle Position. Ziehe den Zeiger bei gedrückter Maustaste nach oben, um die Position mit einem Zehntel der normalen Geschwindigkeit einzustellen. Lass los, um zur gewählten Stelle zu springen. Mit Esc brichst du ab. Ein Klick auf den Lautsprecher schaltet den Ton aus oder wieder ein.
+
+In der Mediathek lassen sich Qualität, Abtastrate und Format kombinieren. „Alle Qualitäten“ lässt die übrigen Filter aktiv. Bei einer leeren Liste zeigt Forma die aktiven Filter in der Mitte an. Mit „Filter löschen“ siehst du wieder die ganze Mediathek.
+
+L wechselt zwischen Cover und Liedtext, F schaltet den Vollbildmodus um. G öffnet und schließt das Kontrollzentrum. Klicke dort unter „Liedtext“ auf den Namen oder das Symbol der aktuellen Szene. Wähle eine Szene mit den Pfeiltasten und bestätige mit Enter.
+
+Den „Mini-Player“ öffnest du über die Playerleiste oder das Kontrollzentrum. Erscheint nach dem Neustart der letzte Titel, kannst du mit der Wiedergabetaste weiterhören.
+
+Bei Online-Titeln findest du den Downloadpfeil neben dem Herzsymbol. Suche mit Strg+K nach „Downloads“, um den Fortschritt zu prüfen oder einen Download erneut zu starten. Die Verfügbarkeit hängt von Dienst, Konto, Titel und Qualitätsstufe ab.
+
+3  Liedtexte synchronisieren
+
+Forma liest jetzt auch SRT-Untertitel. Lege Night.lrc oder Night.srt neben Night.flac ab. Ergänze für Übersetzung und Umschrift Night.translation.lrc und Night.romanization.lrc mit passenden Zeitmarken. Verwende UTF-8 oder UTF-16 mit Byte Order Mark (BOM). Pro Datei sind 2 MiB zulässig.
+
+Unter Kontrollzentrum → Liedtext → Textversatz lässt du den Text mit − um 100 ms früher erscheinen, mit + um 100 ms später. Der runde Pfeil setzt den Versatz zurück. Jeder CUE-Titel behält seine eigene Textquelle und Zeitkorrektur. Die Zeitmarken einer gemeinsamen Textdatei zählen ab Beginn der gesamten Aufnahme.
+
+4  Eine Zeile bearbeiten
+
+Wähle einen Titel und suche mit Strg+K nach „Liedtextstudio“. Bearbeite unter „Text“ den Originaltext, die Übersetzung oder die Umschrift. Enter übernimmt die Zeile in den Entwurf. Prüfe unter „Textversatz“ die Wortzeiten und wähle „Für diesen Titel speichern“. Die Originaldatei bleibt erhalten. „Ersetzen“ überschreibt eine frühere Studiobearbeitung.
+
+Zum Weiterarbeiten wählst du Exportieren → Liedtextentwurf speichern. Öffne die .lyrics.json-Datei später über „Import“ und wähle Vergleich → Diese Version verwenden. Der Export übernimmt die Zeiten des Entwurfs ohne Wiedergabeversatz.
+
+5  Ein Design gestalten
+
+Suche mit Strg+K nach „Designstudio“. Verschiebe die „Vorschauposition“, wähle „Key setzen“ und passe unter „Licht“ die Beleuchtung an. Die Vorschau verändert die Wiedergabeposition nicht. Benenne die Kopie und wähle „Sichern und anwenden“.
+
+Über Einstellungen → Liedtext → Design-Engine → Design importieren kannst du eine JSON-Datei bis 256 KiB laden. Wähle das importierte Design aus, um es anzuwenden. „Exportieren“ speichert das ausgewählte Design. Öffne bei „Integriert · Regen“ zuerst „Bearbeiten“, wähle „Kopie sichern“ und markiere diese Kopie vor dem Export.
+
+6  Tags und Einstellungen
+
+Öffne mit Strg+K die „Musikkarte“. Auf der lokalen Karte kannst du über das Tag-Symbol neben einem Titel eigene Tags vergeben. Suche mit Strg+F zum Beispiel nach #Jazz. Die Audiodateien bleiben unverändert.
+
+Die lokale Karte öffnet sich mit „Tags“. Solange sie geöffnet ist, ergänzt Forma fehlende Tags anhand von Titelinformationen, Rhythmus, Klangfarbe und Dynamik. Das integrierte Windows-Modell schätzt anhand kurzer Ausschnitte auch Stil, Stimmung oder Instrument. Die Verarbeitung bleibt auf deinem Rechner. Eigene Tags haben Vorrang, da Schätzungen falsch sein können. Die übrigen Quellen funktionieren auch ohne Modell.
+
+Wähle Tags über der Karte aus oder finde unter „Klang“ ähnliche Aufnahmen. Mit „Liste speichern“ kannst du eine Region, eine Auswahl, gefilterte Titel oder Empfehlungen als feste Liste unter „Meine Listen → Musikkarte“ speichern. Bestätige dazu die gewünschte Auswahl.
+
+Beim Wechsel zwischen „Lokal“ und „Online“ bleibt der jeweilige Kartenausschnitt erhalten. Die Onlinekarte gruppiert Titel nach gemeinsamen Tags, sonst nach Interpret oder Quelle. Mit „Aktualisieren“ lädst du die aktuelle Liste.
+
+Unter Einstellungen → Design findest du „Weniger Bewegung“. Ganz unten stehen die Versionsnummer und „Anleitung“. Auch die Suche nach „Anleitung“ mit Strg+K öffnet diesen Text.
+
+Fehlt die Einstellungsdatei oder ist sie beschädigt, kann Forma eine gültige Sicherung aus %APPDATA%\forma-hifi\settings.txt.bak laden. Falls Änderungen laut Hinweis nur für diese Sitzung gelten, beende Forma und sichere den Ordner %APPDATA%\forma-hifi.

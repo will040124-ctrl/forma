@@ -305,8 +305,22 @@ pub(in crate::hub) fn search_and_return(
                 .atlas_search_hits()
                 .expect("query was not sent to the atlas");
             assert!(!s.immersive.enabled && !s.immersive.sheet_open);
-            assert_eq!(hits.len(), 1);
-            assert!(s.tracks[hits[0]].title.contains("海风电车"));
+            // The map exposes each matching file, including quieter masters
+            // from the nested demo folder. Only radio deduplicates the queue.
+            let expected = s
+                .tracks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, t)| t.title.contains("海风电车").then_some(i))
+                .collect::<std::collections::HashSet<_>>();
+            assert!(!expected.is_empty());
+            assert_eq!(hits.len(), expected.len());
+            assert_eq!(
+                hits.iter()
+                    .copied()
+                    .collect::<std::collections::HashSet<_>>(),
+                expected
+            );
             hits[0]
         })
         .unwrap();

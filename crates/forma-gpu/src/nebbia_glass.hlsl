@@ -1,3 +1,8 @@
+// Matches forma_scene::Look and Frame register-for-register.
+struct SceneLook {
+    float4 eye, sun, grade, climate, flags, shadows;
+    float4 fog, optics, ink, kind;
+};
 cbuffer Weather : register(b0) {
     float seconds;
     float cover_mix;
@@ -8,7 +13,20 @@ cbuffer Weather : register(b0) {
     uint total_drops;
     float has_wipe;
     float side_window;
+    SceneLook previousLight, incomingLight;
+    float4 change;
 };
+
+// The transition moves the light behind the pane. A single physical water
+// film and a single handwriting mask survive the entire exposure.
+float scene_weight(float2 uv) {
+    float k = change.x;
+    if (k <= 0. || k >= 1. || change.y < .5) return k;
+    float across = (uv.x + .16 * (1. - uv.y)) / 1.16;
+    float radial = length((uv - .5)*float2(aspect,1.)) / (.5*length(float2(aspect,1.)));
+    float progress = change.y < 1.5 ? across : radial;
+    return 1. - smoothstep(k*1.24-.24,k*1.24,progress);
+}
 
 struct Drop {
     // x, y, radius in viewport height units, stretch
@@ -280,13 +298,14 @@ SurfaceWater sample_water(float2 uv) {
     return water;
 }
 
-float3 side_glass(float2 uv, float3 glass, float3 back, float clear, SurfaceWater water_sample, float3 scene) {
+float3 side_glass(float2 uv, float3 glass, float3 back, float clear, SurfaceWater water_sample, float3 scene,
+                  float4 lightPos, float4 optics, float wetness) {
     float4 film = water_sample.film;
     float2 pane = uv * float2(aspect,1.0);
     float far_rain = showers(pane,0.78,1.21,23.0,1.58)
                    + showers(pane,0.97,1.76,14.0,6.72);
     float3 light = float3(0.11,0.15,0.185) + back * 0.60;
-    glass += light * (far_rain * 0.25 + film.a * 1.26);
+    glass += light * wetness * (far_rain * 0.25 + film.a * 1.26);
     [branch]
     if (film.g + film.b > 0.002) {
         float3 n = water_sample.normal;
@@ -295,17 +314,19 @@ float3 side_glass(float2 uv, float3 glass, float3 back, float clear, SurfaceWate
         float edge = 1.0-smoothstep(0.44,0.97,n.z);
         float3 transmitted = lerp(glass,scene,0.60) * (0.99-0.43*edge);
         float3 skylight = float3(0.49,0.68,0.83) + 0.43 * back;
-        float glint = pow(saturate(dot(n,normalize(float3(-0.31,-0.57,0.76)))),31.0);
+        float3 key = normalize(float3(lightPos.xy,max(.05,lightPos.z/60.)));
+        float glint = pow(saturate(dot(n,key)),31.0/optics.x);
         float rim = smoothstep(0.31,0.86,n.y) * (1.0-smoothstep(0.78,0.97,n.y));
-        float3 water = transmitted + glint * (0.58 + 0.40 * back)
-            + skylight * (0.64 * rim + 0.085 * edge + 0.18 * wake.x);
-        glass = lerp(glass, water, coverage * (1.0 - clear * 0.80));
+        float3 water = transmitted + optics.y * (glint * (0.58 + 0.40 * back)
+            + skylight * (0.64 * rim + 0.085 * edge + 0.18 * wake.x));
+        glass = lerp(glass, water, wetness * coverage * (1.0 - clear * 0.80));
     }
     return glass;
 }
 
-groupshared uint tile_drops[64];
-groupshared uint tile_count;
+// One bit per drop. Traversing the bits in ascending index order avoids
+// scheduling-dependent truncation and resolves equal-depth ties consistently.
+groupshared uint tile_bits[9];
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
@@ -314,9 +335,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
     float2 dim = max(float2((float)w, (float)h), float2(1.0, 1.0));
 
     // Cooperative 8x8 tile culling reduces per-pixel drop iterations from 268 to ~0-4.
-    if (gi == 0u) {
-        tile_count = 0u;
-    }
+    if (gi < 9u) tile_bits[gi] = 0u;
     GroupMemoryBarrierWithGroupSync();
 
     uint count = min(total_drops, 268u);
@@ -338,11 +357,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
                      && (min(d.trail.w, d.shape.x) - tpad <= tile_max.x);
         }
         if (hit_body || hit_trail) {
-            uint slot;
-            InterlockedAdd(tile_count, 1u, slot);
-            if (slot < 64u) {
-                tile_drops[slot] = di;
-            }
+            InterlockedOr(tile_bits[di >> 5u], 1u << (di & 31u));
         }
     }
     GroupMemoryBarrierWithGroupSync();
@@ -353,6 +368,13 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
     float2 px = float2((float)id.x + 0.5, (float)id.y + 0.5);
     float2 uv = px / dim;
     float2 aspect_vec = float2(aspect, 1.0);
+    float k = scene_weight(uv);
+    float4 lensPose=lerp(previousLight.eye,incomingLight.eye,k);
+    float4 keyLight=lerp(previousLight.sun,incomingLight.sun,k);
+    float4 climate=lerp(previousLight.climate,incomingLight.climate,k);
+    float4 optical=lerp(previousLight.optics,incomingLight.optics,k);
+    float4 steam=lerp(previousLight.fog,incomingLight.fog,k);
+    float4 tint=lerp(previousLight.grade,incomingLight.grade,k);
 
     // Condensation stays on the pane while the city and its light move behind it.
     float2 pane = uv * aspect_vec;
@@ -361,6 +383,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
     float moisture = fbm_mist(pane);
     float grain = ign(px) - ign(px + float2(13.0, 29.0));
     float mist = saturate(0.59 + banks * 0.22 + moisture * 0.15 + edge_fog * 0.24);
+    mist = saturate(mist + (climate.x-.5)*.6);
     float tooth = noise(pane * 185.0 + 7.4) - 0.5;
 
     // Sample finger-wiped fog handwriting mask with smooth organic condensation edge
@@ -401,9 +424,11 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
     float lens_seed = 0.0;
     bool lens_is_rain = false;
 
-    uint local_count = min(tile_count, 64u);
-    for (uint li = 0u; li < local_count; li++) {
-        uint i = tile_drops[li];
+    [loop] for (uint lane=0;lane<(count+31u)/32u;lane++) {
+      uint hits=tile_bits[lane];
+      [loop] while (hits != 0u) {
+        uint i = 32u*lane + (uint)firstbitlow(hits);
+        hits &= hits-1u;
         Drop drop = drops[i];
         float2 delta = (uv - drop.shape.xy) * aspect_vec;
         float max_x = drop.shape.z * 1.25;
@@ -441,6 +466,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
             float wet_width = drop.shape.z * lerp(0.17, 0.49, along * along);
             trail_clear = max(trail_clear, strength * 0.22 * (1.0 - smoothstep(0.0, wet_width, distance)));
         }
+      }
     }
 
     float clear = stroke_clear;
@@ -464,7 +490,13 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
         float2 point_uv = ray == 2 ? rain.bent : (ray == 3 ? refracted_uv : uv);
         float blur = ray == 0 ? saturate(0.28 + 0.77 * mist)
                    : ray == 1 ? 0.018 : ray == 2 ? 0.12 : 0.05;
-        float3 sample_color = environment(point_uv, blur);
+        // Keep glyphs and droplets on the window. Only the outdoor rays
+        // receive the lens/camera transform, including refracted rays.
+        point_uv = lerp(uv,point_uv,optical.z);
+        float zoom = max(.45,lensPose.w * (1.+.08*clamp(lensPose.z+4.,-3.,4.)));
+        float2 shift = .029*float2(lensPose.x,1.5-lensPose.y);
+        point_uv = (point_uv-.5) / zoom + .5 + shift;
+        float3 sample_color = environment(point_uv, saturate(blur * optical.x));
         if (ray == 0) soft_scene = sample_color;
         else if (ray == 1) sharp_scene = sample_color;
         else if (ray == 2) through_rain = sample_color;
@@ -504,7 +536,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
 
     color = color * (1.0 - shadow_mask) + trail_clear * haze * 0.11;
     if (side_window > 0.5) {
-        color = side_glass(uv,color,soft_scene,stroke_clear,rain,through_rain);
+        color = side_glass(uv,color,soft_scene,stroke_clear,rain,through_rain,keyLight,optical,climate.z);
     }
 
     // Refracting convex raindrop & stroke-bead lenses with chromatic dispersion and catchlight
@@ -525,6 +557,21 @@ void main(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_G
         color = lerp(color, bead, mask * (lens_is_rain ? 1.0 - stroke_clear * 0.70 : 1.0));
     }
 
+    float4 letters=lerp(previousLight.ink,incomingLight.ink,k);
+    float2 effects=lerp(float2(previousLight.kind.z==1., previousLight.kind.z==2.),
+                        float2(incomingLight.kind.z==1., incomingLight.kind.z==2.),k);
+    float glyph=saturate(stroke_clear*letters.a);
+    color=lerp(color,steam.rgb,steam.a * (1.-.88*glyph));
+    color=lerp(color,letters.rgb,effects.x*glyph);
+    color+=letters.rgb * effects.y * glyph * (1.3-.48*glyph);
+    [branch] if(optical.w>.001) {
+        float2 f=pane*31.+float2(.26*climate.y,-.18)*change.w+climate.ww;
+        float seed=h1(dot(floor(f),float2(7.47,73.19)));
+        float2 r=frac(f)-.5;
+        color+=steam.rgb * (1.-glyph) * optical.w * smoothstep(.87,.99,seed)
+            * exp2(-dot(r,r)*195.)*.24;
+    }
+    color*=tint.rgb*tint.w;
     float tpdf = (ign(px + float2(5.0, 11.0)) - ign(px + float2(31.0, 17.0))) * (1.15 / 255.0);
     color = clamp(color + float3(tpdf, tpdf, tpdf), float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0));
     stage[id.xy] = float4(color, 1.0);

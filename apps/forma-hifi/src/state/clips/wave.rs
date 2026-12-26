@@ -1,3 +1,4 @@
+use forma_ui::{ControlFeedback as _, ReliefKind, ReliefMotion};
 use super::*;
 use gpui::{
     Bounds, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, canvas, fill, point, px,
@@ -136,6 +137,8 @@ impl AppState {
             .map(|t| (t / draft.source.duration).clamp(0., 1.));
         let bounds = draft.wave.bounds.clone();
         let samples = draft.wave.samples.clone();
+        let held = draft.wave.drag.and_then(|drag| drag.edge);
+        let material = self.surfaces.get(SurfaceTarget::Search);
         let message = if draft.wave.failed {
             "无法读取波形，仍可拖动选段"
         } else {
@@ -148,8 +151,8 @@ impl AppState {
             .flex_none()
             .relative()
             .overflow_hidden()
-            .bg(rgba(p.elevation().well_bg))
             .rounded(px(12.))
+            .child(forma_ui::instrument_panel(p, 12., material))
             .cursor_crosshair()
             .on_mouse_down(
                 MouseButton::Left,
@@ -248,17 +251,23 @@ impl AppState {
                                 );
                             }
                         }
-                        for x in [a, z] {
+                        for (right, x) in [(false, a), (true, z)] {
                             let x = x.clamp(5., (w - 5.).max(5.));
                             window.paint_quad(fill(rect(x - 1., 0., 2., h), rgb(p.accent)));
-                            window.paint_quad(
-                                fill(rect(x - 5., (h - 26.) * 0.5, 10., 26.), rgb(p.accent))
-                                    .corner_radii(px(5.)),
+                            // The edge line and its grip share the same exact
+                            // time coordinate even at the mechanical stop.
+                            let pressure = if held == Some(right) { 0.84 } else { 0. };
+                            forma_ui::paint_keycap(
+                                rect(x - 5., (h - 26.) * 0.5, 10., 26.),
+                                5.,
+                                p,
+                                pressure,
+                                window,
                             );
-                            window.paint_quad(fill(
-                                rect(x - 0.7, (h - 11.) * 0.5, 1.4, 11.),
-                                rgb(p.on_accent),
-                            ));
+                            window.paint_quad(
+                                fill(rect(x - 0.7, (h - 11.) * 0.5, 1.4, 11.), rgb(p.text))
+                                    .corner_radii(px(0.7)),
+                            );
                         }
                         if let Some(time) = pos {
                             let x = w * time as f32;
@@ -272,6 +281,8 @@ impl AppState {
             .children(draft.markers.iter().rev().map(|&(index, a, b)| {
                 let duration = draft.source.duration;
                 let color = if self.theme_light { 0xa85729 } else { 0xffc27c };
+                let motion = ReliefMotion::default();
+                let marker = motion.clone();
                 div()
                     .id(gpui::ElementId::named_usize("clip:marker", index))
                     .absolute()
@@ -282,12 +293,33 @@ impl AppState {
                     .bottom_0()
                     .role(gpui::Role::Button)
                     .aria_label(self.clips.db.items[index].name.clone())
+                    .tab_index(0)
                     .cursor_pointer()
+                    .rounded(px(5.))
                     .flex()
                     .items_center()
-                    .opacity(0.82)
-                    .hover(|r| r.opacity(1.))
-                    .child(div().h(px(5.)).w_full().rounded_full().bg(rgb(color)))
+                    .focus_visible(move |r| r.bg(rgb(p.focus_ring).opacity(0.22)))
+                    .relief_feedback(p, false, self.reduced, ReliefKind::Inscription, motion.clone())
+                    .child(motion.wrap(
+                        canvas(
+                            |_, _, _| (),
+                            move |b, _, w, _| {
+                                let pose = marker.pose();
+                                let ink = rgb(color);
+                                let light = 0.18 + 0.08 * pose.hover - 0.22 * pose.press;
+                                let top = ink.blend(rgb(0xfff6df).opacity(light));
+                                let bottom = ink.blend(rgb(0x1f1007).opacity(0.20 - 0.18 * pose.press));
+                                let finish = gpui::linear_gradient(
+                                    180.,
+                                    gpui::linear_color_stop(top, 0.),
+                                    gpui::linear_color_stop(bottom, 1.),
+                                );
+                                w.paint_quad(fill(b, finish).corner_radii(px(2.5)));
+                            },
+                        )
+                        .h(px(5.))
+                        .w_full(),
+                    ))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |s, _: &gpui::ClickEvent, _, cx| {
                         cx.stop_propagation();

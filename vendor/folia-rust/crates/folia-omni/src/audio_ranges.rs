@@ -1,5 +1,7 @@
 // Validated priority byte ranges feed decoder seeks while the sequential cache download continues.
 
+pub(crate) mod resume;
+
 use std::fs::OpenOptions;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -9,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::OmniError;
 use folia_core::{Download, ReadRequest};
-use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, ETAG, IF_RANGE, RANGE};
+use reqwest::header::{ACCEPT_ENCODING, ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_RANGE, ETAG, IF_RANGE, RANGE};
 
 const RANGE_BYTES: u64 = 256 * 1024;
 
@@ -27,6 +29,11 @@ impl RangeResource {
         let validator = response.headers().get(ETAG)?.clone();
         let tag = validator.to_str().ok()?.strip_prefix('"')?.strip_suffix('"')?;
         if response.status() != reqwest::StatusCode::OK || !identity_encoded(response)
+            || response.headers().get_all(ETAG).iter().count() != 1
+            || response.headers().contains_key(CONTENT_RANGE)
+            || response.headers().get_all(ACCEPT_RANGES).iter().any(|value| {
+                value.to_str().is_ok_and(|list| list.split(',').any(|item| item.trim().eq_ignore_ascii_case("none")))
+            })
             || tag.contains('"') {
             return None;
         }
@@ -42,7 +49,9 @@ impl RangeResource {
 
     pub(crate) fn validate(&self, response: &reqwest::Response, start: u64, end: u64) -> Option<u64> {
         if response.status() != reqwest::StatusCode::PARTIAL_CONTENT || response.url() != &self.url
-            || response.headers().get(ETAG) != Some(&self.validator) || !identity_encoded(response) {
+            || response.headers().get(ETAG) != Some(&self.validator) || !identity_encoded(response)
+            || response.headers().get_all(ETAG).iter().count() != 1
+            || response.headers().get_all(CONTENT_RANGE).iter().count() != 1 {
             return None;
         }
         let (from, to, total) = content_range(response.headers().get(CONTENT_RANGE)?.to_str().ok()?)?;

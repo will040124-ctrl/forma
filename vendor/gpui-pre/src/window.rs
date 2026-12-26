@@ -2839,6 +2839,30 @@ impl Window {
         }
     }
 
+    /// Move forward or backward among tab stops in a rendered subtree,
+    /// wrapping within it. Returns false when the subtree has no tab stops.
+    /// The previously focused control can be outside the subtree.
+    pub fn focus_tab_within(
+        &mut self,
+        root: &FocusHandle,
+        reverse: bool,
+        cx: &mut App,
+    ) -> bool {
+        if !self.focus_enabled {
+            return false;
+        }
+        let frame = &mut self.rendered_frame;
+        let next = frame.tab_stops.step_within(self.focus.as_ref(), reverse, |id| {
+            id != root.id && frame.dispatch_tree.focus_contains(root.id, id)
+        });
+        if let Some(next) = next {
+            self.focus(&next, cx);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Accessor for the text system.
     pub fn text_system(&self) -> &Rc<WindowTextSystem> {
         &self.text_system
@@ -5451,6 +5475,26 @@ impl Window {
             content_mask,
             color.opacity(opacity),
         ));
+    }
+
+    /// Draw an immutable path, reusing its binned geometry across frames.
+    /// Replace the cache when changing control points, origin or stroke width.
+    pub fn paint_cached_path(
+        &mut self,
+        cache: &mut crate::CachedPath,
+        color: impl Into<Background>,
+        build: impl FnOnce() -> Option<Path>,
+    ) {
+        self.invalidator.debug_assert_paint();
+        let color: Background = color.into();
+        if let Some(path) = cache.prepare(
+            self.scale_factor(),
+            self.content_mask(),
+            color.opacity(self.element_opacity()),
+            build,
+        ) {
+            self.next_frame.scene.insert_primitive(path);
+        }
     }
 
     /// Paint an underline into the scene for the next frame at the current z-index.

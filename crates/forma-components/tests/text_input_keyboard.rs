@@ -86,3 +86,32 @@ fn a_dismissed_search_is_released_with_its_editor(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(weak.upgrade().is_none());
 }
+
+#[gpui::test]
+fn replacing_a_search_query_updates_the_editor_without_appending(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let log = changes.clone();
+    let window = cx.open_window(size(px(360.), px(160.)), |_, cx| {
+        let mut input = SearchInput::new("test:replace".into(), "搜索", ControlPalette::DARK, cx);
+        input.set_on_change(move |text, _, _| log.borrow_mut().push(text.to_owned()));
+        input
+    });
+    window
+        .update(cx, |input, w, cx| {
+            input.focus_handle(cx).focus(w, cx);
+            input.set_query("海岸公路", cx);
+            input.set_query("海风电车", cx);
+            assert_eq!(input.value(), "海风电车");
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(changes.borrow().is_empty());
+    cx.simulate_keystrokes(window.into(), "backspace");
+    assert_eq!(changes.borrow().as_slice(), ["海风电"]);
+    window
+        .update(cx, |input, _, cx| input.set_query("", cx))
+        .unwrap();
+    cx.simulate_keystrokes(window.into(), "a");
+    assert_eq!(changes.borrow().as_slice(), ["海风电", "a"]);
+}

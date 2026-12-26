@@ -4,13 +4,33 @@ use std::{
 };
 
 use forma_interaction::TextEdit;
+use forma_material::{SurfaceInset, SurfaceMaterial};
 use forma_theme::{ControlMetrics, ControlPalette};
 use gpui::{
     App, Bounds, Context, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
-    FocusHandle, GlobalElementId, KeyDownEvent, Role, LayoutId, MouseButton, MouseDownEvent, PaintQuad,
-    Pixels, Render, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
-    div, fill, point, prelude::*, px, relative, rgb, rgba, size,
+    FocusHandle, GlobalElementId, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, PaintQuad,
+    Pixels, Render, Role, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle,
+    Window, canvas, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
 };
+
+use crate::feedback::interaction;
+
+/// A search field and a standalone text editor share one shallow cut.
+/// The parent of a frameless editor owns the entire surface.
+pub(crate) fn field_well(
+    light: bool,
+    material: SurfaceMaterial,
+    hover: f32,
+    focus: f32,
+) -> SurfaceInset {
+    let mut well = SurfaceInset::instrument(light, material);
+    // Focus brings the text forward while deepening the upper inner edge.
+    let over = hover * (1. - focus);
+    well.coverage *= 0.86 + 0.12 * over - 0.20 * focus;
+    well.occlusion *= 0.90 + 0.19 * over + 0.36 * focus;
+    well.softness = 3.6 + 0.45 * focus;
+    well
+}
 
 /// Single-line input that owns its editing state, caret, selection and IME
 /// bridge. Parents bind change/submit handlers to their own entities.
@@ -20,6 +40,8 @@ pub struct TextInput {
     placeholder: SharedString,
     focus: FocusHandle,
     palette: ControlPalette,
+    material: SurfaceMaterial,
+    reduced: bool,
     width: f32,
     frameless: bool,
     disabled: bool,
@@ -46,6 +68,8 @@ impl TextInput {
             placeholder: placeholder.into().into(),
             focus: cx.focus_handle(),
             palette,
+            material: SurfaceMaterial::CeramicMatte,
+            reduced: false,
             width: 260.0,
             frameless: false,
             disabled: false,
@@ -96,6 +120,10 @@ impl TextInput {
         cx.notify();
     }
 
+    pub(crate) fn has_error(&self) -> bool {
+        self.error
+    }
+
     pub fn error_message(mut self, message: impl Into<String>) -> Self {
         self.error_message = Some(message.into());
         self.error = true;
@@ -125,6 +153,8 @@ impl TextInput {
     }
 
     pub fn set_value(&mut self, text: &str, cx: &mut Context<Self>) {
+        // Setting a field replaces all content, including any marked IME range.
+        self.edit = TextEdit::new();
         self.edit.replace_utf16(None, text);
         cx.notify();
     }
@@ -143,6 +173,18 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Update the hint without interrupting composition, selection or undo.
+    pub fn set_placeholder(&mut self, label: &'static str, cx: &mut Context<Self>) {
+        if self.placeholder.as_ref() != label {
+            self.placeholder = label.into();
+            cx.notify();
+        }
+    }
+
+    pub fn placeholder(&self) -> &SharedString {
+        &self.placeholder
+    }
+
     pub fn set_palette(&mut self, palette: ControlPalette, cx: &mut Context<Self>) {
         if self.palette == palette {
             return;
@@ -151,6 +193,21 @@ impl TextInput {
         self.text_color = palette.text;
         self.muted_color = palette.text_muted;
         cx.notify();
+    }
+
+    /// Change the mounting surface without replacing the live editor or
+    /// disturbing its selection, undo history or marked composition.
+    pub fn set_surface(
+        &mut self,
+        material: SurfaceMaterial,
+        reduced: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.material != material || self.reduced != reduced {
+            self.material = material;
+            self.reduced = reduced;
+            cx.notify();
+        }
     }
 
     pub fn set_on_change(
@@ -206,6 +263,12 @@ impl TextInput {
             return;
         }
         let key = event.keystroke.key.as_str();
+        // A composition belongs to the input method. Do not cycle focus
+        // through a dialog, submit its form or dismiss it under a candidate.
+        if self.is_composing() && matches!(key, "tab" | "enter" | "escape") {
+            cx.stop_propagation();
+            return;
+        }
         let shift = event.keystroke.modifiers.shift;
         let control = event.keystroke.modifiers.control;
         let mut content_changed = false;
@@ -463,7 +526,7 @@ impl EntityInputHandler for TextInput {
 }
 
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let metrics = ControlMetrics::DEFAULT;
         let focus = self.focus.clone();
@@ -473,8 +536,7 @@ impl Render for TextInput {
         self.text_color = palette.text;
         self.muted_color = palette.text_muted;
 
-        let focused = self.focus.is_focused(_window);
-        let elevation = palette.elevation();
+        let focused = !disabled && self.focus.is_focused(window);
         let mut root = div()
             .id(self.id.clone())
             .relative()
@@ -488,30 +550,54 @@ impl Render for TextInput {
             .role(Role::TextInput)
             .aria_label(self.placeholder.clone())
             .aria_description(if error {
-                error_message.clone().unwrap_or_else(|| "输入有误".to_string())
+                error_message.clone().unwrap_or_else(|| crate::control_text("输入有误", "Invalid input").to_string())
             } else {
                 String::new()
             });
         if !self.frameless {
+            let light = !palette.is_dark();
+            let material = self.material;
+            let reduced = self.reduced || cx.reduce_motion();
+            // Keep the original text viewport at all times. The transparent
+            // pixel is reserved for keyboard focus and validation only.
             root = root
                 .rounded(px(9.0))
-                .bg(rgba(elevation.well_bg))
                 .border_1()
                 .border_color(if error {
                     rgb(palette.error)
                 } else if focused {
                     rgb(palette.accent)
                 } else {
-                    rgba(elevation.cap_border)
+                    rgba(0)
                 })
-                .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)));
+                .when(!disabled && !error, |field| {
+                    field.focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
+                });
+            root = if disabled {
+                root.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |b, _, w, _| {
+                            let well = field_well(light, material, 0., 0.);
+                            forma_gpui::paint_surface_inset(w, b, 9., well);
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            } else {
+                root.child(interaction(focused, reduced, move |b, state, w| {
+                    let well = field_well(light, material, state.hover, state.selection);
+                    forma_gpui::paint_surface_inset(w, b, 9., well);
+                }))
+            };
         }
 
         if disabled {
             root = root.opacity(0.45);
         } else {
             root = root
-                .track_focus(&self.focus)
+                .track_focus(&self.focus.clone().tab_stop(true))
                 .on_mouse_down(
                     MouseButton::Left,
                     move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
@@ -726,5 +812,46 @@ impl Element for TextInputElement {
             view.last_layout = Some(line);
             view.last_bounds = Some(bounds);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn changing_finish_preserves_ime_selection_focus_and_viewport(cx: &mut gpui::TestAppContext) {
+        let win = cx.open_window(size(px(340.), px(96.)), |_, cx| {
+            TextInput::new("test:input-surface".into(), "曲名", ControlPalette::LIGHT, cx)
+        });
+        win.update(cx, |field, w, cx| {
+            field.focus_handle().focus(w, cx);
+            field.set_value("A", cx);
+            field.replace_and_mark_text_in_range(None, "海🌊", Some(1..3), w, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let viewport = win
+            .update(cx, |field, _, cx| {
+                let viewport = field.last_bounds.unwrap();
+                field.set_surface(SurfaceMaterial::DichroicOpal, true, cx);
+                field.set_palette(ControlPalette::DARK, cx);
+                field.set_error(true, cx);
+                viewport
+            })
+            .unwrap();
+        cx.run_until_parked();
+        win.update(cx, |field, w, cx| {
+            assert!(field.focus_handle().is_focused(w));
+            assert!(field.has_error() && field.is_composing());
+            assert_eq!(field.value(), "A海🌊");
+            assert_eq!(field.edit.marked_utf16(), Some(1..4));
+            assert_eq!(field.edit.selected_utf16(), 2..4);
+            assert_eq!(field.last_bounds, Some(viewport));
+            field.replace_text_in_range(None, "海岸", w, cx);
+            assert_eq!(field.value(), "A海岸");
+            assert!(!field.is_composing());
+        })
+        .unwrap();
     }
 }

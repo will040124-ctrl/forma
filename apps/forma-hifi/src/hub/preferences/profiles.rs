@@ -1,32 +1,31 @@
 use super::*;
 
-// Roving focus follows the active profile, including wrapped rows in a
-// compact window. Do not reinterpret the player's other shortcuts.
-fn profile_key(index: usize, count: usize, key: &str) -> Option<usize> {
-    if count == 0 || index >= count {
-        return None;
-    }
-    match key {
-        "left" | "up" => Some((index + count - 1) % count),
-        "right" | "down" => Some((index + 1) % count),
-        "home" => Some(0),
-        "end" => Some(count - 1),
-        "enter" | "space" => Some(index),
-        _ => None,
+fn profile_columns(available: f32, widest: f32) -> usize {
+    // Leave room for the focus border and both ends of the printed legend.
+    // A 3+2 group is easier to scan than four names and a single orphan.
+    let pitch = (widest + 16.).max(76.);
+    [5, 3, 2].into_iter().find(|n| available >= *n as f32 * pitch).unwrap_or(1)
+}
+
+fn profile_choices(count: usize, selected: usize, columns: usize) -> ChoiceGrid {
+    if count <= columns {
+        // On one line, both arrow pairs still move by a single item.
+        ChoiceGrid::new("prefs.device-profile", count, 1, selected)
+    } else {
+        ChoiceGrid::new("prefs.device-profile", count, columns, selected).centered_rows()
     }
 }
 
 impl AppState {
-    fn show_profile_section(&mut self, section: usize, cx: &mut Context<Self>) {
-        self.profile_name_input = None;
-        self.settings_section = section;
-        self.hub_settings_scroll.set_offset(Default::default());
-        cx.notify();
+    fn profile_display_name(&self) -> &str {
+        let (selected, names) = self.device_profile_names();
+        names[selected]
     }
 
     pub(crate) fn show_device_profiles(&mut self, cx: &mut Context<Self>) {
+        self.pick_preference(0, cx);
         self.reveal_device_profiles = true;
-        self.show_profile_section(0, cx);
+        cx.notify();
     }
 
     pub(super) fn device_tuning_header(
@@ -37,25 +36,34 @@ impl AppState {
     ) -> gpui::Div {
         div()
             .w_full()
+            .px(px(16.))
             .flex()
             .items_center()
             .gap(px(8.))
             .child(
                 note(
                     p,
-                    format!("调音自动保存到「{}」", self.active_device_profile()),
+                    crate::ui_format!(
+                        "调音自动保存到「{}」",
+                        "Tuning saves to “{}”",
+                        self.profile_display_name()
+                    ),
                 )
                 .min_w_0()
                 .flex_1()
                 .truncate(),
             )
             .child(
-                Button::new("prefs:go-output".into(), "设备档案")
-                    .variant(ButtonVariant::Tinted)
-                    .pill()
+                Button::new("prefs:go-output".into(), tr("设备档案", "Device profiles"))
+                    .variant(ButtonVariant::Ghost)
+                    .trailing_icon(IconSource::builtin(IconKind::ChevronRight))
                     .focus(&self.focus.get("prefs.go-output", cx))
-                    .on_click(cx.listener(|s, _, _, cx| s.show_device_profiles(cx)))
-                    .into_element(p, m)
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.show_device_profiles(cx);
+                        let selected = s.device_profile_names().0;
+                        s.focus.get(format!("prefs.device-profile.{selected}"), cx).focus(w, cx);
+                    }))
+                    .into_animated_element(p, m, self.reduced)
                     .py(px(5.))
                     .text_size(px(12.)),
             )
@@ -66,71 +74,66 @@ impl AppState {
         width: f32,
         p: ControlPalette,
         m: ControlMetrics,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let (selected, names) = self.device_profile_names();
-        let count = names.len();
-        let mut choices = actions()
-            .id("prefs:profile-group")
-            .w_full()
-            .role(gpui::Role::RadioGroup)
-            .aria_label("设备档案");
+        let widest = key_legend_width(window, names);
+        let columns = profile_columns(width - 2. * (GROUP_INSET + 1.), widest);
+        let grid = profile_choices(names.len(), selected, columns);
+        let mut keys = forma_ui::KeyMatrix::new(columns, 34.)
+            .centered_rows()
+            .reduced_motion(self.reduced);
         for (index, name) in names.into_iter().enumerate() {
-            let active = index == selected;
-            let mut button =
-                Button::new(ElementId::named_usize("prefs:device-profile", index), name)
-                    .variant(if active {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    })
-                    .pill()
-                    .focus(&self.focus.get(&format!("prefs.device-profile.{index}"), cx))
-                    .on_click(cx.listener(move |s, _, _, cx| s.select_device_profile(index, cx)));
-            if active {
-                button = button.leading_icon(IconSource::builtin(IconKind::Check), 12.);
-            }
-            choices = choices.child(
-                button
-                    .into_element(p, m)
-                    .role(gpui::Role::RadioButton)
-                    .aria_toggled(if active {
-                        gpui::Toggled::True
-                    } else {
-                        gpui::Toggled::False
-                    })
-                    .tab_stop(active)
-                    .on_key_down(cx.listener(move |s, ev: &KeyDownEvent, w, cx| {
-                        let key = &ev.keystroke;
-                        if key.modifiers.control || key.modifiers.alt || key.modifiers.platform {
-                            return;
-                        }
-                        if let Some(next) = profile_key(index, count, &key.key) {
-                            cx.stop_propagation();
-                            if ev.is_held {
-                                return;
-                            }
-                            s.select_device_profile(next, cx);
-                            s.focus
-                                .get(&format!("prefs.device-profile.{next}"), cx)
-                                .focus(w, cx);
-                        }
-                    }))
-                    .px(px(10.))
-                    .py(px(5.))
-                    .text_size(px(12.)),
+            let cell = grid.cell(
+                self,
+                index,
+                ElementId::named_usize("prefs:device-profile", index),
+                name,
+                cx,
+                |s, next, cx| s.select_device_profile(next, cx),
             );
+            keys = keys.key(cell, index == selected, name.to_owned());
         }
+        let choices = keys
+            .into_element_with_rows(p, |line, row| {
+                self.pref_row(&format!("profiles-{line}"), cx).child(row)
+            })
+            .id("prefs:profile-group")
+            .role(gpui::Role::RadioGroup)
+            .aria_label(tr("设备档案", "Device profiles"))
+            .p(px(1.));
         let tuning = if self.dsp.peq_enabled {
-            self.dsp.peq_preset_name.as_str()
+            preset_label(self.dsp.peq_preset_name.as_str())
         } else {
-            "直通"
+            tr("直通", "Bypass")
         };
         let mut summary = actions().gap(px(12.));
         for (label, value) in [
             ("EQ", tuning),
-            ("交叉馈送", self.dsp.crossfeed.label_zh()),
-            ("响度均衡", self.dsp.replay_gain.label_zh()),
+            (
+                tr("交叉馈送", "Crossfeed"),
+                tr(
+                    self.dsp.crossfeed.label_zh(),
+                    match self.dsp.crossfeed {
+                        forma_audio::CrossfeedMode::Off => "Off",
+                        forma_audio::CrossfeedMode::Default => "Default",
+                        forma_audio::CrossfeedMode::CMoy => "C.Moy",
+                        forma_audio::CrossfeedMode::JanMeier => "Meier",
+                    },
+                ),
+            ),
+            (
+                tr("响度均衡", "ReplayGain"),
+                tr(
+                    self.dsp.replay_gain.label_zh(),
+                    match self.dsp.replay_gain {
+                        forma_audio::ReplayGainMode::Off => "Off",
+                        forma_audio::ReplayGainMode::Track => "Track",
+                        forma_audio::ReplayGainMode::Album => "Album",
+                    },
+                ),
+            ),
         ] {
             summary = summary.child(
                 div()
@@ -143,30 +146,28 @@ impl AppState {
                         div()
                             .truncate()
                             .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.text))
                             .child(value.to_owned()),
                     ),
             );
         }
-        let mut panel = group(p, IconKind::Sliders, "设备档案")
+        let mut panel = group(p, IconKind::Sliders, tr("设备档案", "Device profiles"))
             .child(choices)
-            .child(summary)
-            .child(div().w_full().h(px(1.)).bg(rgba(p.elevation().hairline)));
+            .child(summary);
         if let Some(input) = self.profile_name_input.clone() {
-            let field_width = if width >= 790. {
-                (width - 12.) / 2.
-            } else {
-                width
-            };
             input.update(cx, |field, cx| {
-                field.set_width((field_width - 50.).clamp(90., 320.), cx);
+                field.set_width((width - 50.).clamp(90., 320.), cx);
                 field.set_palette(p, cx);
+                field.set_surface(self.surfaces.get(SurfaceTarget::Settings), self.reduced, cx);
+                field.set_placeholder(tr("档案名", "Profile name"), cx);
             });
             panel = panel
-                .child(div().child(input).on_key_down(cx.listener(
+                .child(self.pref_row("profile-name", cx).child(input).on_key_down(cx.listener(
                     |s, ev: &KeyDownEvent, w, cx| {
-                        // Keep typing (including Space and arrows) out of the player shortcuts.
+                        if !matches!(ev.keystroke.key.as_str(), "backspace" | "escape" | "enter") {
+                            return;
+                        }
                         cx.stop_propagation();
                         if ev.is_held {
                             return;
@@ -178,60 +179,74 @@ impl AppState {
                         }
                     },
                 )))
-                .child(note(p, "最多 12 个字，留空恢复原名。回车保存，Esc 取消。"))
-                .child(
+                .child(note(
+                    p,
+                    tr(
+                        "最多 12 个字，留空恢复原名。回车保存，Esc 取消。",
+                        "Up to 12 characters. Leave blank to reset. Enter saves, Esc cancels.",
+                    ),
+                ))
+                .child(self.pref_row("profile-save", cx).child(
                     actions()
                         .child(
-                            Button::new("prefs:profile-save".into(), "保存")
+                            Button::new("prefs:profile-save".into(), tr("保存", "Save"))
                                 .variant(ButtonVariant::Primary)
-                                .pill()
                                 .focus(&self.focus.get("prefs.profile-save", cx))
                                 .on_click(
                                     cx.listener(|s, _, w, cx| s.finish_profile_name(true, w, cx)),
                                 )
-                                .into_element(p, m),
+                                .into_animated_element(p, m, self.reduced),
                         )
                         .child(
-                            Button::new("prefs:profile-cancel".into(), "取消")
+                            Button::new("prefs:profile-cancel".into(), tr("取消", "Cancel"))
                                 .variant(ButtonVariant::Ghost)
-                                .pill()
                                 .focus(&self.focus.get("prefs.profile-cancel", cx))
                                 .on_click(
                                     cx.listener(|s, _, w, cx| s.finish_profile_name(false, w, cx)),
                                 )
-                                .into_element(p, m),
+                                .into_animated_element(p, m, self.reduced),
                         ),
-                );
+                ));
         } else {
-            let tuning = Button::new("prefs:go-dsp".into(), "调校声音")
+            let tuning = Button::new("prefs:go-dsp".into(), tr("调校声音", "Tune audio"))
                 .variant(ButtonVariant::Tinted)
-                .pill()
+                .leading_icon(IconSource::builtin(IconKind::Sliders), 14.)
                 .focus(&self.focus.get("prefs.go-dsp", cx))
-                .on_click(cx.listener(|s, _, _, cx| s.show_profile_section(1, cx)))
-                .into_element(p, m);
-            let edit = Button::new("prefs:profile-edit".into(), "重命名")
+                .on_click(cx.listener(|s, _, w, cx| s.open_preference(1, w, cx)))
+                .into_animated_element(p, m, self.reduced);
+            let edit = Button::new("prefs:profile-edit".into(), tr("重命名", "Rename"))
                 .variant(ButtonVariant::Ghost)
-                .pill()
                 .focus(&self.focus.get("prefs.profile-edit", cx))
                 .on_click(cx.listener(|s, _, w, cx| s.begin_profile_name(w, cx)))
-                .into_element(p, m);
+                .into_animated_element(p, m, self.reduced);
             let hint = if self.audio_output.device_id.is_none() {
-                "跟随系统默认时共用这组档案。选定设备后可分别保存调音和输出模式。"
+                tr(
+                    "跟随系统默认时共用这组档案。选定设备后可分别保存调音和输出模式。",
+                    "System default uses shared profiles. Select a device to save its tuning and output mode separately.",
+                )
             } else {
-                "同一台 DAC 换耳机时，手动切换档案即可恢复调音和输出模式。播放器音量保持不变。"
+                tr(
+                    "同一台 DAC 换耳机时，手动切换档案即可恢复调音和输出模式。播放器音量保持不变。",
+                    "Switching headphones on one DAC? Select a profile to recall tuning and output mode. Volume stays the same.",
+                )
             };
             panel = panel
-                .child(actions().child(tuning).child(edit))
+                .child(self.pref_row("profile-edit", cx).child(actions().child(tuning).child(edit)))
                 .child(note(p, hint));
         }
         panel
     }
 
     fn begin_profile_name(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let label = self.active_device_profile();
+        let label = self.profile_display_name();
         let p = self.palette();
         let input = cx.new(|cx| {
-            let mut field = forma_ui::TextInput::new("prefs:profile-name".into(), "档案名", p, cx);
+            let mut field = forma_ui::TextInput::new(
+                "prefs:profile-name".into(),
+                tr("档案名", "Profile name"),
+                p,
+                cx,
+            );
             field.set_value(label, cx);
             field
         });
@@ -249,10 +264,21 @@ impl AppState {
         }
         if save {
             let name = input.read(cx).value().to_owned();
-            self.rename_device_profile(&name, cx);
+            // Confirming the localized factory title must not turn it into a
+            // custom, persisted English label.
+            if name == self.profile_display_name() {
+                self.profile_name_input = None;
+                cx.notify();
+            } else {
+                self.rename_device_profile(&name, cx);
+            }
             if self.profile_name_input.is_none() {
                 self.show_toast(
-                    format!("已保存档案「{}」", self.active_device_profile()),
+                    crate::ui_format!(
+                        "已保存档案「{}」",
+                        "Saved profile “{}”",
+                        self.profile_display_name()
+                    ),
                     self.palette().accent,
                     cx,
                 );
@@ -269,10 +295,26 @@ impl AppState {
 
 #[test]
 fn device_profile_arrows_wrap_but_other_shortcuts_pass_through() {
-    assert_eq!(profile_key(0, 5, "left"), Some(4));
-    assert_eq!(profile_key(4, 5, "down"), Some(0));
-    assert_eq!(profile_key(2, 5, "home"), Some(0));
-    assert_eq!(profile_key(2, 5, "end"), Some(4));
-    assert_eq!(profile_key(2, 5, "escape"), None);
-    assert_eq!(profile_key(0, 0, "right"), None);
+    let profiles = profile_choices(5, 2, 5);
+    assert_eq!(profiles.tab_stop, 2);
+    assert_eq!(profiles.next(0, "left"), Some(4));
+    assert_eq!(profiles.next(4, "down"), Some(0));
+    assert_eq!(profiles.next(0, "up"), Some(4));
+    assert_eq!(profiles.next(2, "home"), Some(0));
+    assert_eq!(profiles.next(2, "end"), Some(4));
+    assert_eq!(profiles.next(2, "enter"), Some(2));
+    assert_eq!(profiles.next(2, "space"), Some(2));
+    assert_eq!(profiles.next(2, "escape"), None);
+    assert_eq!(profile_choices(0, 0, 1).next(0, "right"), None);
+}
+
+#[test]
+fn device_profile_keys_reflow_without_hiding_a_custom_name() {
+    assert_eq!(profile_columns(600., 90.), 5);
+    assert_eq!(profile_columns(500., 90.), 3);
+    assert_eq!(profile_columns(480., 160.), 2);
+    assert_eq!(profile_columns(230., 160.), 1);
+    let keys = profile_choices(5, 4, 3);
+    assert_eq!(keys.next(4, "up"), Some(2));
+    assert_eq!(keys.next(2, "down"), Some(4));
 }

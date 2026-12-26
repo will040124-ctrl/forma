@@ -22,6 +22,9 @@ impl AppState {
     pub(super) fn current_queue_track(&self) -> Option<QueueTrack> {
         if let Some(track) = self.current_track() {
             Some(QueueTrack::Local(track.path.clone(), track.cue_start))
+        } else if let Some(song) = self.online_queue.get(self.online_queue_pos) {
+            // A pending alternate is only a playback attempt for this queue entry.
+            Some(QueueTrack::Online(song.clone()))
         } else {
             self.current_online_song().map(QueueTrack::Online)
         }
@@ -48,6 +51,28 @@ impl AppState {
         }
         self.itinerary = Itinerary::default();
         self.saved_queues.invalidate_undo();
+    }
+
+    // Commit a new playlist only once a download is present or the playback
+    // worker accepted the request. A rejected switch leaves the live transport,
+    // cursor, scoped tail, FM state and shuffle history attached to the old song.
+    pub(super) fn start_online_order(
+        &mut self,
+        song: netease::OnlineSong,
+        open_player: bool,
+        cx: &mut Context<Self>,
+        install: impl FnOnce(&mut Self),
+    ) -> bool {
+        let accepted = self.send_play_with_order(song, None, open_player, cx, |state| {
+            state.leave_scope();
+            state.shuffle_played.clear();
+            install(state);
+        });
+        if accepted {
+            // Persist while still buffering, including cancellation before first output.
+            self.save_queue(false);
+        }
+        accepted
     }
 
     pub(super) fn reset_order(&mut self) {
@@ -106,17 +131,27 @@ impl AppState {
         cx.notify();
     }
 
-    pub(super) fn play_previous_queued(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(previous) = self.itinerary.previous.pop_back() else {
-            return false;
-        };
-        if let QueueTrack::Local(path, cue) = &previous
-            && self.find_local_track(path, *cue).is_none()
-        {
-            self.itinerary.previous.push_back(previous);
-            self.show_toast("上一首暂时不可用", self.palette().text_muted, cx);
-            return true;
+    pub(super) fn queued_track_available(&self, track: &QueueTrack) -> bool {
+        match track {
+            QueueTrack::Local(path, cue) => self.find_local_track(path, *cue).is_some(),
+            QueueTrack::Online(song) => self.can_start_online(song),
         }
+    }
+
+    pub(super) fn play_previous_queued(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.itinerary.previous.is_empty() {
+            return false;
+        }
+        let Some(index) = self
+            .itinerary
+            .previous
+            .iter()
+            .rposition(|track| self.queued_track_available(track))
+        else {
+            self.show_toast(crate::i18n::text("上一首暂时不可用", "Previous track unavailable"), self.palette().text_muted, cx);
+            return true;
+        };
+        let previous = self.itinerary.previous.remove(index).unwrap();
         let current = self.current_queue_track();
         let entry = self.queued(previous.clone());
         self.manual_queue.push_front(entry);
@@ -127,8 +162,16 @@ impl AppState {
                 let current = self.queued(track);
                 self.manual_queue.push_front(current);
             }
+            // If a skipped track becomes available it still belongs between
+            // the track just selected and the one we were listening to.
+            for skipped in self.itinerary.previous.split_off(index).into_iter().rev() {
+                let entry = self.queued(skipped);
+                self.manual_queue.push_front(entry);
+            }
         } else {
-            self.itinerary.previous.push_back(previous);
+            // A rejected request puts the temporary entry back at the front.
+            self.manual_queue.pop_front();
+            self.itinerary.previous.insert(index, previous);
         }
         self.refresh_playback_successor();
         self.save_queue(false);
@@ -137,6 +180,10 @@ impl AppState {
     }
 
     pub(super) fn cycle_scope(&mut self, cx: &mut Context<Self>) {
+        let generation = self.playback_generation;
+        let tail = self.manual_queue.len();
+        let previous = self.itinerary.previous.len();
+        let next_id = self.next_queue_id;
         if let Some(track) = self.current_queue_track() {
             self.itinerary.previous.push_back(track);
         }
@@ -146,6 +193,14 @@ impl AppState {
             self.manual_queue.push_back(entry);
         }
         self.play_next_manual(cx);
+        if self.playback_generation == generation {
+            // A refused wrap left its temporary entries in place. Restore
+            // the back stack without duplicating the current track on retry.
+            self.itinerary.previous = self.manual_queue.split_off(tail).into_iter()
+                .take(previous).map(|entry| entry.track).collect();
+            self.next_queue_id = next_id;
+            return;
+        }
         self.itinerary.previous.clear();
         self.save_queue(false);
     }
@@ -244,6 +299,33 @@ mod tests {
             assert_eq!(s.manual_queue.len(), 1);
             s.step_playback(-1, cx);
             assert_eq!(s.selected, Some(0));
+        });
+    }
+
+    #[gpui::test]
+    fn repeat_one_preserves_the_album_tail_until_a_manual_skip(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = cx.new(|cx| AppState::new(cx, tmp.path().into()));
+        app.update(cx, |s, cx| {
+            library(s);
+            s.play_from_selection(&[0, 1, 2], 0, cx);
+            s.repeat = RepeatMode::One;
+            s.refresh_playback_successor();
+            let mut end = s.engine.snapshot();
+            end.source = s.engine.current_source();
+            end.track = s.tracks[0].path.clone();
+            end.playing = false;
+            end.ended = true;
+            let generation = s.playback_generation;
+            s.advance_playback(&end, cx);
+            assert_ne!(s.playback_generation, generation);
+            assert_eq!(s.selected, Some(0));
+            assert_eq!(s.manual_queue.len(), 2);
+            assert!(s.itinerary.previous.is_empty());
+            s.step_playback(1, cx);
+            assert_eq!(s.selected, Some(1));
+            assert_eq!(s.manual_queue.len(), 1);
+            assert_eq!(s.itinerary.previous.len(), 1);
         });
     }
 

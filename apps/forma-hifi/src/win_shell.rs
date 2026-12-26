@@ -260,7 +260,7 @@ fn create_endpoint(endpoint: PCWSTR) -> Result<Option<(HINSTANCE, HWND)>, String
             WAIT_OBJECT_0 | WAIT_ABANDONED
         ) {
             let _ = CloseHandle(mutex);
-            return Err("等待 Forma 启动超时".into());
+            return Err(crate::i18n::text("等待 Forma 启动超时", "Timed out waiting for Forma.").into());
         }
         let _guard = StartupGuard(mutex);
         if let Ok(existing) = FindWindowW(endpoint, None) {
@@ -282,7 +282,7 @@ fn create_endpoint(endpoint: PCWSTR) -> Result<Option<(HINSTANCE, HWND)>, String
             return if sent.0 != 0 && accepted == 1 {
                 Ok(None)
             } else {
-                Err("正在运行的 Forma 无法响应唤醒请求".into())
+                Err(crate::i18n::text("正在运行的 Forma 无法响应唤醒请求", "The running Forma window is not responding.").into())
             };
         }
         let instance = HINSTANCE::from(GetModuleHandleW(None).map_err(|e| e.to_string())?);
@@ -432,9 +432,9 @@ impl Worker {
                 }
                 .map_err(|e| {
                     if e.code() == HRESULT::from_win32(ERROR_HOTKEY_ALREADY_REGISTERED.0) {
-                        "快捷键已被系统或其他应用占用".into()
+                        crate::i18n::text("快捷键已被系统或其他应用占用", "Shortcut in use by Windows or another app").into()
                     } else {
-                        format!("无法注册快捷键（{e}）")
+                        crate::ui_format!("无法注册快捷键（{e}）", "Can’t register shortcut ({e})")
                     }
                 })
             });
@@ -452,19 +452,19 @@ const MODIFIER_MASK: u16 = HOTKEY_ALT | HOTKEY_CONTROL | HOTKEY_SHIFT | HOTKEY_W
 
 fn validate_binding(binding: HotkeyBinding, registered: &[HotkeyBinding]) -> Result<(), String> {
     if !(1..=254).contains(&binding.key) || binding.modifiers & !MODIFIER_MASK != 0 {
-        return Err("无效的按键或修饰键".into());
+        return Err(crate::i18n::text("无效的按键或修饰键", "Invalid key or modifier").into());
     }
     if binding.key == VK_F12.0 {
-        return Err("F12 由系统保留给调试器".into());
+        return Err(crate::i18n::text("F12 由系统保留给调试器", "F12 is reserved by Windows.").into());
     }
     if binding.modifiers == 0 && !(0x70..=0x87).contains(&binding.key) {
-        return Err("请为普通按键添加修饰键".into());
+        return Err(crate::i18n::text("请为普通按键添加修饰键", "Add a modifier to this key.").into());
     }
     if registered
         .iter()
         .any(|b| b.modifiers == binding.modifiers && b.key == binding.key)
     {
-        return Err("与其他 Forma 快捷键重复".into());
+        return Err(crate::i18n::text("与其他 Forma 快捷键重复", "Shortcut already in use by Forma").into());
     }
     Ok(())
 }
@@ -514,20 +514,21 @@ fn remove_icon(hwnd: HWND) {
 fn tray_menu(hwnd: HWND) -> Option<ShellEvent> {
     use ShellAction::*;
     use ShellEvent::{Action, HideMain, Quit, ShowMain};
+    use crate::i18n::text;
     let items = [
-        (w!("显示主窗口"), Some(ShowMain)),
-        (w!("隐藏主窗口"), Some(HideMain)),
-        (w!("迷你播放器"), Some(Action(ToggleMiniPlayer))),
-        (w!("桌面歌词"), Some(Action(ToggleLyrics))),
-        (w!(""), None),
-        (w!("播放 / 暂停"), Some(Action(TogglePlayback))),
-        (w!("上一首"), Some(Action(Previous))),
-        (w!("下一首"), Some(Action(Next))),
-        (w!("收藏 / 取消收藏"), Some(Action(ToggleFavorite))),
-        (w!("提高音量"), Some(Action(VolumeUp))),
-        (w!("降低音量"), Some(Action(VolumeDown))),
-        (w!(""), None),
-        (w!("退出 Forma"), Some(Quit)),
+        (text("显示主窗口", "Show Forma"), Some(ShowMain)),
+        (text("隐藏主窗口", "Hide Forma"), Some(HideMain)),
+        (text("迷你播放器", "Mini player"), Some(Action(ToggleMiniPlayer))),
+        (text("桌面歌词", "Desktop lyrics"), Some(Action(ToggleLyrics))),
+        ("", None),
+        (text("播放 / 暂停", "Play / Pause"), Some(Action(TogglePlayback))),
+        (text("上一首", "Previous"), Some(Action(Previous))),
+        (text("下一首", "Next"), Some(Action(Next))),
+        (text("收藏 / 取消收藏", "Like / Unlike"), Some(Action(ToggleFavorite))),
+        (text("提高音量", "Volume up"), Some(Action(VolumeUp))),
+        (text("降低音量", "Volume down"), Some(Action(VolumeDown))),
+        ("", None),
+        (text("退出 Forma", "Quit Forma"), Some(Quit)),
     ];
     unsafe {
         let mut pt = POINT::default();
@@ -539,7 +540,8 @@ fn tray_menu(hwnd: HWND) -> Option<ShellEvent> {
             } else {
                 MF_SEPARATOR
             };
-            if AppendMenuW(menu, flags, index + 1, *label).is_err() {
+            let wide = windows::core::HSTRING::from(*label);
+            if AppendMenuW(menu, flags, index + 1, &wide).is_err() {
                 let _ = DestroyMenu(menu);
                 return None;
             }

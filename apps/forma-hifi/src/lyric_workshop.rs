@@ -13,6 +13,7 @@ use gpui::{Context, ScrollStrategy, UniformListScrollHandle};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, sync::Arc};
 
+mod editing;
 mod exchange;
 mod panel;
 
@@ -28,6 +29,7 @@ pub(crate) enum Framing {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Tab {
     Compare,
+    Text,
     #[default]
     Timing,
     Direct,
@@ -37,6 +39,7 @@ enum Tab {
 #[derive(Clone)]
 struct Draft {
     lyrics: Arc<LoadedLyrics>,
+    edit_lyrics: bool,
     scene: SavedScene,
     element: MadElement,
     edit_scene: bool,
@@ -49,6 +52,7 @@ impl Default for Draft {
                 lines: vec![],
                 word_timed: false,
             }),
+            edit_lyrics: false,
             scene: SavedScene::new(LyricStyle::Scroll, LyricStyle::Scroll.paired_backdrop(), 0),
             edit_scene: false,
             element: MadElement::Auto,
@@ -57,7 +61,12 @@ impl Default for Draft {
 }
 
 enum Undo {
-    Line(usize, LoadedLine, bool),
+    Line {
+        index: usize,
+        line: LoadedLine,
+        timed: bool,
+        edited: bool,
+    },
     Whole(Draft, usize),
 }
 
@@ -72,8 +81,10 @@ pub(crate) struct Workshop {
     tab: Tab,
     selected: usize,
     glyph: Option<usize>,
+    editor: Option<editing::LineEditor>,
     scroll: UniformListScrollHandle,
     undo: VecDeque<Undo>,
+    redo: Vec<Undo>,
     trimmed_undo: bool,
     dirty: bool,
     message: String,
@@ -102,11 +113,13 @@ impl Workshop {
     fn select(&mut self, i: usize) {
         self.selected = i.min(self.lines().len().saturating_sub(1));
         self.glyph = None;
+        self.editor = None;
         self.scroll
             .scroll_to_item(self.selected, ScrollStrategy::Nearest);
     }
 
     fn record(&mut self, action: Undo) {
+        self.redo.clear();
         if self.undo.len() >= 48 {
             self.undo.pop_front();
             self.trimmed_undo = true;
@@ -120,24 +133,53 @@ impl Workshop {
         self.record(Undo::Whole(self.draft.clone(), self.selected));
     }
 
+    // A single exchange works in both directions. A line edit keeps just
+    // the old line. Changing the source or scene keeps a shared snapshot.
+    fn exchange_edit(&mut self, action: Undo) -> Undo {
+        use std::mem::replace;
+        match action {
+            Undo::Line {
+                index,
+                line,
+                timed,
+                edited,
+            } => {
+                let draft = Arc::make_mut(&mut self.draft.lyrics);
+                let reverse = Undo::Line {
+                    index,
+                    line: replace(&mut draft.lines[index], line),
+                    timed: replace(&mut draft.word_timed, timed),
+                    edited: replace(&mut self.draft.edit_lyrics, edited),
+                };
+                self.select(index);
+                reverse
+            }
+            Undo::Whole(old, i) => {
+                let reverse = Undo::Whole(replace(&mut self.draft, old), self.selected);
+                self.select(i);
+                reverse
+            }
+        }
+    }
+
     fn undo(&mut self) {
         let Some(action) = self.undo.pop_back() else {
             return;
         };
-        match action {
-            Undo::Line(i, line, timed) => {
-                let draft = Arc::make_mut(&mut self.draft.lyrics);
-                draft.lines[i] = line;
-                draft.word_timed = timed;
-                self.select(i);
-            }
-            Undo::Whole(old, i) => {
-                self.draft = old;
-                self.select(i);
-            }
-        }
+        let reverse = self.exchange_edit(action);
+        self.redo.push(reverse);
         self.dirty = self.trimmed_undo || !self.undo.is_empty();
-        self.message = "已撤销".into();
+        self.message = crate::i18n::text("已撤销", "Undone").into();
+    }
+
+    fn redo(&mut self) {
+        let Some(action) = self.redo.pop() else {
+            return;
+        };
+        let reverse = self.exchange_edit(action);
+        self.undo.push_back(reverse);
+        self.dirty = true;
+        self.message = crate::i18n::text("已重做", "Redone").into();
     }
 
     fn edit_line(&mut self, op: impl FnOnce(&mut LoadedLine)) {
@@ -145,11 +187,48 @@ impl Workshop {
         let Some(before) = self.lines().get(i).cloned() else {
             return;
         };
-        self.record(Undo::Line(i, before, self.draft.lyrics.word_timed));
+        self.record(Undo::Line {
+            index: i,
+            line: before,
+            timed: self.draft.lyrics.word_timed,
+            edited: self.draft.edit_lyrics,
+        });
+        self.draft.edit_lyrics = true;
         op(&mut Arc::make_mut(&mut self.draft.lyrics).lines[i]);
     }
 
     fn nudge(&mut self, delta: f64) {
+        self.adjust_start(delta, false);
+    }
+
+    fn next_sung(&self) -> Option<usize> {
+        self.lines()
+            .iter()
+            .enumerate()
+            .skip(self.selected + 1)
+            .find(|(_, l)| l.text != folia_core::INTERLUDE_TEXT)
+            .map(|(i, _)| i)
+    }
+
+    fn mark(&mut self, time: f64, advance: bool) {
+        let Some(start) = self.target() else { return };
+        if !time.is_finite() || !start.is_finite() {
+            return;
+        }
+        let delta = time - start;
+        if delta.abs() >= 0.0001 {
+            self.adjust_start(delta, true);
+            if self.target().is_none_or(|t| (t - time).abs() >= 0.0001) {
+                return;
+            }
+        }
+        if advance && let Some(next) = self.next_sung() {
+            self.select(next);
+            self.message.clear();
+        }
+    }
+
+    fn adjust_start(&mut self, delta: f64, exact: bool) {
         let i = self.selected;
         let Some(line) = self.lines().get(i) else {
             return;
@@ -159,56 +238,69 @@ impl Workshop {
         }
         if let Some(index) = self.glyph {
             let mut words = glyph_clock(line);
-            if index >= words.len() {
+            if index >= words.len() || words[index].2.trim().is_empty() {
                 return;
             }
-            let lower = if index == 0 {
-                line.start
-            } else {
-                words[index - 1].0 + 0.001
-            };
+            // Unmarked separators get zero-length clocks at the start of
+            // the following word. They must not pin that word in place.
+            let prev = words[..index].iter().rposition(|w| !w.2.trim().is_empty());
+            let lower = prev.map_or(line.start, |j| words[j].0 + 0.001);
             let upper = words[index].1 - 0.001;
-            if upper < lower {
+            let requested = words[index].0 + delta;
+            if !lower.is_finite()
+                || !upper.is_finite()
+                || upper < lower
+                || !requested.is_finite()
+                || exact && !(lower..=upper).contains(&requested)
+            {
+                self.message =
+                    crate::i18n::text("已到相邻字的边界", "Reached the next word boundary").into();
                 return;
             }
-            let t = (words[index].0 + delta).clamp(lower, upper);
+            let t = requested.clamp(lower, upper);
             if (t - words[index].0).abs() < 0.0001 {
-                self.message = "已到相邻字的边界".into();
+                self.message =
+                    crate::i18n::text("已到相邻字的边界", "Reached the next word boundary").into();
                 return;
             }
-            if index > 0 {
-                let adjacent = (words[index - 1].1 - words[index].0).abs() < 0.002;
-                if adjacent || words[index - 1].1 > t {
-                    words[index - 1].1 = t;
+            if let Some(j) = prev {
+                let adjacent = (words[j].1 - words[index].0).abs() < 0.002;
+                if adjacent || words[j].1 > t {
+                    words[j].1 = t;
                 }
             }
             words[index].0 = t;
+            let words = match editing::preserve_word_groups(line, &words, index, prev) {
+                Ok(words) => words,
+                Err(reason) => {
+                    self.message = reason.into();
+                    return;
+                }
+            };
             self.edit_line(|l| l.words = words);
             Arc::make_mut(&mut self.draft.lyrics).word_timed = true;
         } else {
             let prev = if i == 0 {
                 0.
             } else {
-                self.lines()[i - 1].start + 0.001
+                (self.lines()[i - 1].start + 0.001).min(line.start)
             };
             let next = self
                 .lines()
                 .get(i + 1)
-                .map_or(f64::INFINITY, |l| l.start - 0.001);
-            let earliest = line
-                .background_vocals
-                .iter()
-                .map(|v| v.start)
-                .chain(line.words.iter().chain(&line.background).map(|w| w.0))
-                .fold(line.start, f64::min);
+                .map_or(f64::INFINITY, |l| (l.start - 0.001).max(line.start));
+            let earliest = editing::earliest_start(line);
             let lo = (prev - line.start).max(-earliest);
             let hi = next - line.start;
-            if hi < lo {
+            if !lo.is_finite() || hi.is_nan() || hi < lo || exact && !(lo..=hi).contains(&delta) {
+                self.message =
+                    crate::i18n::text("已到相邻行的边界", "Reached the next line boundary").into();
                 return;
             }
             let shift = delta.clamp(lo, hi);
             if shift.abs() < 0.0001 {
-                self.message = "已到相邻行的边界".into();
+                self.message =
+                    crate::i18n::text("已到相邻行的边界", "Reached the next line boundary").into();
                 return;
             }
             self.edit_line(|line| line.shift_time(shift, f64::INFINITY));
@@ -253,7 +345,7 @@ impl AppState {
     }
 
     pub(crate) fn begin_workshop(&mut self, cx: &mut Context<Self>) {
-        if !self.workshop.dirty {
+        if !self.workshop.dirty && !self.workshop.text_pending(cx) {
             self.load_workshop();
         }
         cx.notify();
@@ -293,11 +385,11 @@ impl AppState {
             a.reference = s
                 .preview
                 .clone()
-                .or_else(|| s.preferences.imported.clone())
-                .or_else(|| s.preferences.online.clone())
+                .or_else(|| s.preferences.source().imported.clone())
+                .or_else(|| s.preferences.source().online.clone())
                 .or_else(|| {
                     s.automatic.clone().map(|lyrics| SavedLyrics {
-                        label: "自动匹配".into(),
+                        label: crate::i18n::text("自动匹配", "Auto match").into(),
                         lyrics,
                     })
                 });
@@ -307,21 +399,37 @@ impl AppState {
 
     fn commit_workshop(&mut self, cx: &mut Context<Self>) {
         if !self.workshop_matches() || self.lyric_sources.load_failed {
-            self.workshop.message = "来源已变更，无法写入".into();
+            self.workshop.message = crate::i18n::text(
+                "来源已变更，无法写入",
+                "Source changed. Saving is disabled.",
+            )
+            .into();
             return;
         }
         let current = &self.workshop.draft;
         let mut next = self.lyric_sources.preferences.clone();
         let cue = self.visual_cue();
         next.active_cue = cue;
-        let changed_lyrics = !current.lyrics.lines.is_empty()
+        let changed_lyrics = current.edit_lyrics
+            && !current.lyrics.lines.is_empty()
             && !self
                 .lyric_sources
                 .current_lyrics()
                 .is_some_and(|src| Arc::ptr_eq(&src, &current.lyrics));
         if changed_lyrics {
+            // A track can be playing its original while an earlier custom
+            // version is still recoverable. The first click must not erase it.
+            if !next.workshop_active()
+                && next
+                    .workshop_copy()
+                    .is_some_and(|saved| !Arc::ptr_eq(&saved.lyrics, &current.lyrics))
+                && self.workshop.message != replace_prompt()
+            {
+                self.workshop.message = replace_prompt().into();
+                return;
+            }
             next.set_workshop(Some(SavedLyrics {
-                label: "工作室校准版".into(),
+                label: crate::i18n::text("工作室校准版", "Studio edit").into(),
                 lyrics: current.lyrics.clone(),
             }));
         }
@@ -337,14 +445,31 @@ impl AppState {
             }
             self.update_lyric_stage();
             self.workshop.dirty = false;
+            self.workshop.draft.edit_lyrics = false;
             self.workshop.draft.edit_scene = false;
             self.workshop.undo.clear();
+            self.workshop.redo.clear();
             self.workshop.trimmed_undo = false;
-            self.workshop.message = "已应用到本曲，原文件保留".into();
+            self.workshop.message = crate::i18n::text(
+                "已应用到本曲，原文件保留",
+                "Applied to this track. The original was kept.",
+            )
+            .into();
         } else {
-            self.workshop.message = "保存失败，已保留当前草稿".into();
+            self.workshop.message = crate::i18n::text(
+                "保存失败，已保留当前草稿",
+                "Couldn’t save. Your draft is safe.",
+            )
+            .into();
         }
     }
+}
+
+fn replace_prompt() -> &'static str {
+    crate::i18n::text(
+        "本曲已有校准版，点击「替换」会覆盖旧版",
+        "A studio edit already exists. Choose Replace to overwrite it.",
+    )
 }
 
 #[cfg(test)]

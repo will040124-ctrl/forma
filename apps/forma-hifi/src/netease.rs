@@ -23,6 +23,11 @@ use crate::lyrics_page::{self, LoadedLyrics};
 
 // Keep cookies, URLs and raw service payloads inside the adapter.
 pub(crate) fn issue(error: &OmniError) -> &'static str {
+    transfer_message(stored_issue(error))
+}
+
+// Download history stores the original reason independent of UI language.
+fn stored_issue(error: &OmniError) -> &'static str {
     match error {
         OmniError::Http(e) if e.is_timeout() => "请求超时",
         OmniError::Http(e) if e.is_connect() => "无法连接平台",
@@ -44,6 +49,14 @@ pub(crate) fn issue(error: &OmniError) -> &'static str {
 }
 mod accounts;
 mod combine;
+pub(crate) mod repair;
+mod downloads;
+pub(crate) use downloads::transfer_message;
+
+#[cfg(test)]
+pub(crate) async fn run_fixture_download(omni: Arc<Omni>, job: crate::downloads::Work, tx: mpsc::Sender<Evt>) {
+    downloads::run(omni, job, tx).await
+}
 pub(crate) mod discover;
 use accounts::SourceWorker;
 
@@ -105,7 +118,7 @@ fn reserved_name(s: &str) -> bool {
         .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n))
 }
 
-fn valid_online_id(provider: &str, id: &str) -> bool {
+pub(crate) fn valid_online_id(provider: &str, id: &str) -> bool {
     matches!(provider, "netease" | "kugou" | "qq" | "qishui" | "bodian")
         && !id.is_empty()
         && id.len() <= 144
@@ -115,17 +128,17 @@ fn valid_online_id(provider: &str, id: &str) -> bool {
         && !reserved_name(id)
 }
 
-fn download_root(library: &std::path::Path, provider: &str, suffix: &str) -> PathBuf {
+pub(crate) fn download_root(library: &std::path::Path, provider: &str, suffix: &str) -> PathBuf {
     // Keep the two existing NetEase directory names for users upgrading from 0.6.
     let name = if provider == "netease" {
         "网易云"
     } else {
-        crate::music_sources::name(provider)
+        crate::music_sources::storage_name(provider)
     };
     library.join(format!("{name}{suffix}"))
 }
 
-fn local_album_id(provider: &str, id: &str) -> String {
+pub(crate) fn local_album_id(provider: &str, id: &str) -> String {
     if provider == "netease" {
         id.to_owned()
     } else {
@@ -158,6 +171,17 @@ pub struct OnlineList {
     pub kind: ListKind,
     pub cover_key: String,
     pub cover_url: Option<String>,
+}
+
+impl OnlineList {
+    /// Only the two built-in feed captions follow the UI language.
+    pub(crate) fn display_name(&self) -> &str {
+        match self.kind {
+            ListKind::Daily => crate::i18n::text("每日推荐", "Daily picks"),
+            ListKind::Radar => crate::i18n::text(FM_TITLE, "Personal radio"),
+            ListKind::Playlist => &self.name,
+        }
+    }
 }
 
 /// Audio levels to try for a preference, best first with graceful fallback.
@@ -220,6 +244,7 @@ pub enum SourceAction {
 }
 
 pub enum Req {
+    CheckPlaylist(Option<repair::Batch>),
     Thumbnail(String),
     Discover {
         serial: u64,
@@ -233,17 +258,7 @@ pub enum Req {
         action: SourceAction,
     },
     Plugins(crate::source_plugins::Command),
-    DownloadAlbum {
-        provider: String,
-        id: String,
-        library: PathBuf,
-        quality: Quality,
-    },
-    DownloadTrack {
-        song: OnlineSong,
-        library: PathBuf,
-        quality: Quality,
-    },
+    Download(crate::downloads::Work),
     MoreFm {
         request: u64,
     },
@@ -278,6 +293,7 @@ pub enum Req {
 }
 
 pub enum Evt {
+    CheckedPlaylist(repair::Checked),
     Thumbnail {
         url: String,
         image: Option<Arc<RenderImage>>,
@@ -293,15 +309,7 @@ pub enum Evt {
     },
     SignedOut,
     Plugins(crate::source_plugins::Snapshot),
-    AlbumProgress(String),
-    AlbumFinished {
-        library: PathBuf,
-        result: Result<String, String>,
-    },
-    TrackDownloadFinished {
-        library: PathBuf,
-        result: Result<String, String>,
-    },
+    Download(crate::downloads::Notice),
     Ready,
     Qr(LoginQr),
     State(LoginState),
@@ -508,9 +516,9 @@ async fn fetch_fm(omni: &Omni) -> Result<Vec<OnlineSong>, String> {
     };
     match tokio::time::timeout(Duration::from_secs(8), omni.collection_detail(&fm)).await {
         Ok(Ok(detail)) => Ok(fm_songs(&detail.tracks)),
-        Ok(Err(OmniError::SignedOut)) => Err("请重新登录网易云音乐后继续私人漫游".into()),
-        Ok(Err(_)) => Err("私人漫游暂时无法获取新歌".into()),
-        Err(_) => Err("私人漫游加载超时".into()),
+        Ok(Err(OmniError::SignedOut)) => Err(crate::i18n::text("请重新登录网易云音乐后继续私人漫游", "Sign back in to NetEase Music to resume personal radio").into()),
+        Ok(Err(_)) => Err(crate::i18n::text("私人漫游暂时无法获取新歌", "Personal radio can’t fetch new songs right now").into()),
+        Err(_) => Err(crate::i18n::text("私人漫游加载超时", "Personal radio timed out").into()),
     }
 }
 
@@ -606,6 +614,26 @@ fn partial_lyric_titles_need_a_matching_artist_for_automatic_selection() {
     ));
 }
 
+// Keep the negotiated provider level separate from the decoder format.
+fn stream_level(requested: AudioQuality, resolved: AudioQuality, reason: Option<&str>, preview: bool) -> String {
+    let level = crate::catalog::quality_name(resolved);
+    let trial = if preview { crate::i18n::text(" · 试听", " · Preview") } else { "" };
+    if resolved < requested {
+        format!("{} → {level}{trial} · {}", crate::catalog::quality_name(requested),
+            reason.unwrap_or(crate::i18n::text("音源不支持所选档位", "Quality unavailable from this source")))
+    } else {
+        format!("{level}{trial}")
+    }
+}
+
+#[test]
+fn stream_level_explains_the_actual_fallback_without_guessing_account_status() {
+    use AudioQuality::*;
+    assert_eq!(stream_level(High, High, None, false), "高");
+    assert_eq!(stream_level(Hires, Lossless, None, true), "Hi-Res → 无损 · 试听 · 音源不支持所选档位");
+    assert_eq!(stream_level(Lossless, High, Some("高档位仅可试听"), false), "无损 → 高 · 高档位仅可试听");
+}
+
 async fn fetch_playback(omni: &Omni, etx: &mpsc::Sender<Evt>, playback: &PlaybackRequest) {
     let PlaybackRequest {
         request,
@@ -617,16 +645,17 @@ async fn fetch_playback(omni: &Omni, etx: &mpsc::Sender<Evt>, playback: &Playbac
     if !valid_online_id(&song.provider, &song.id) {
         let _ = etx.send(Evt::PlaybackError {
             request: *request,
-            message: "无法识别歌曲的音源或曲目编号".into(),
+            message: crate::i18n::text("无法识别歌曲的音源或曲目编号", "Unknown source or track ID").into(),
         });
         return;
     }
     let track = song.as_track();
     let mut chosen = None;
-    let mut problem = "获取音频失败";
+    let mut problem = crate::i18n::text("获取音频失败", "Couldn’t load audio");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     // Prefer the requested quality and a full song over a restricted preview.
-    for (resolved, label) in
+    let mut fallback = None;
+    for (resolved, _) in
         quality_chain(*quality, |q| omni.resolve_audio_quality(&song.provider, q))
     {
         let attempt =
@@ -634,11 +663,12 @@ async fn fetch_playback(omni: &Omni, etx: &mpsc::Sender<Evt>, playback: &Playbac
                 .await;
         match attempt {
             Err(_) => {
-                problem = "音频请求超时";
+                problem = crate::i18n::text("音频请求超时", "Audio request timed out");
                 break;
             }
             Ok(Err(error)) => {
                 problem = issue(&error);
+                fallback.get_or_insert(problem);
                 if matches!(error, OmniError::SignedOut | OmniError::CacheMoving) {
                     break;
                 }
@@ -649,7 +679,9 @@ async fn fetch_playback(omni: &Omni, etx: &mpsc::Sender<Evt>, playback: &Playbac
                     .file_stem()
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| name.ends_with("-preview"));
+                let label = stream_level(*quality, resolved, fallback, preview);
                 chosen = Some((input, lease, label, preview));
+                if preview { fallback.get_or_insert(crate::i18n::text("高档位仅可试听", "Higher quality is preview-only")); }
                 if !preview {
                     break;
                 }
@@ -678,7 +710,7 @@ async fn fetch_playback(omni: &Omni, etx: &mpsc::Sender<Evt>, playback: &Playbac
             duration: song.duration,
             title: song.title.clone(),
             artist: song.artist.clone(),
-            quality: label.to_owned(),
+            quality: label,
             preview,
             provider: song.provider.clone(),
             id: song.id.clone(),
@@ -729,214 +761,6 @@ async fn fetch_playback(omni: &Omni, etx: &mpsc::Sender<Evt>, playback: &Playbac
     }
 }
 
-async fn download_album(
-    omni: &Omni,
-    provider: &str,
-    id: &str,
-    library: &std::path::Path,
-    quality: Quality,
-    tx: &mpsc::Sender<Evt>,
-) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    use forma_library::{AlbumEntry, AlbumManifest};
-    use std::fs;
-
-    if !valid_online_id(provider, id) {
-        return Err("无效的音源或专辑编号".into());
-    }
-    let album = omni
-        .album(&OnlineId {
-            provider: provider.into(),
-            id: id.into(),
-        })
-        .await
-        .map_err(|_| "无法获取该音源的专辑信息")?;
-    if album.provider != provider {
-        return Err("专辑音源不匹配".into());
-    }
-    let detail = omni
-        .collection_detail(&album)
-        .await
-        .map_err(|_| "获取专辑曲目失败")?;
-    if detail.tracks.iter().any(|t| {
-        t.online.as_ref().is_none_or(|online| {
-            online.provider != provider || !valid_online_id(provider, &online.id)
-        })
-    }) {
-        return Err("专辑中的曲目音源或编号无效".into());
-    }
-    let total = detail.tracks.len();
-    if total == 0
-        || album
-            .track_count
-            .is_some_and(|count| count as usize > total)
-    {
-        return Err("未取得完整专辑曲目列表".into());
-    }
-    let root = download_root(library, provider, "专辑");
-    fs::create_dir_all(&root)?;
-    let dest = root.join(id);
-    let id = local_album_id(provider, id);
-    if dest.exists() {
-        let manifest: AlbumManifest =
-            serde_json::from_slice(&fs::read(dest.join("forma-album.json"))?)?;
-        if manifest.id == id
-            && manifest.tracks.len() == total
-            && manifest
-                .tracks
-                .iter()
-                .zip(&detail.tracks)
-                .all(|(entry, track)| {
-                    track
-                        .online
-                        .as_ref()
-                        .is_some_and(|song| song.id == entry.id)
-                        && std::path::Path::new(&entry.file)
-                            .file_name()
-                            .is_some_and(|name| name == entry.file.as_str())
-                        && dest.join(&entry.file).is_file()
-                })
-        {
-            return Ok(format!("《{}》已在本地曲库", album.name));
-        }
-        return Err("现有专辑目录与在线曲目不一致，已保留原文件".into());
-    }
-    let stage = tempfile::Builder::new()
-        .prefix(".album-")
-        .tempdir_in(&root)?;
-    let mut entries = Vec::with_capacity(total);
-    let mut album_cover_bytes: Option<Vec<u8>> = None;
-    if let Some(url) = album
-        .cover_url
-        .as_ref()
-        .or_else(|| detail.tracks.iter().find_map(|t| t.cover_url.as_ref()))
-    {
-        if let Ok(Ok(cover)) = tokio::time::timeout(
-            std::time::Duration::from_secs(6),
-            omni.fetch_cover(url, 1024),
-        )
-        .await
-            && let Ok(bytes) = fs::read(&*cover)
-        {
-            if let Ok(img) = image::load_from_memory(&bytes) {
-                let _ = img.save(stage.path().join("cover.png"));
-            }
-            album_cover_bytes = Some(bytes);
-        }
-    }
-    let mut skipped_preview = 0usize;
-    for (index, track) in detail.tracks.iter().enumerate() {
-        let _ = tx.send(Evt::AlbumProgress(format!(
-            "《{}》  {}/{} · {}",
-            album.name,
-            index + 1,
-            total,
-            track.title
-        )));
-        let online = track.online.as_ref().ok_or("曲目缺少在线 ID")?;
-        let mut chosen = None;
-        for (resolved, _) in
-            quality_chain(quality, |q| omni.resolve_audio_quality(&online.provider, q))
-        {
-            if let Ok(path) = omni.fetch_track_audio(track, resolved).await {
-                let preview = path
-                    .file_stem()
-                    .is_some_and(|n| n.to_string_lossy().ends_with("-preview"));
-                chosen = Some((path, preview));
-                if !preview {
-                    break;
-                }
-            }
-        }
-        let Some((source, preview)) = chosen else {
-            skipped_preview += 1;
-            continue;
-        };
-        if preview {
-            skipped_preview += 1;
-            continue;
-        }
-        let ext = source
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if !matches!(
-            ext.as_str(),
-            "flac" | "wav" | "mp3" | "m4a" | "aac" | "ogg" | "opus" | "alac"
-        ) {
-            skipped_preview += 1;
-            continue;
-        }
-        let title: String = track
-            .title
-            .chars()
-            .take(65)
-            .map(|c| {
-                if c.is_control() || r#"<>:"/\|?*"#.contains(c) {
-                    '_'
-                } else {
-                    c
-                }
-            })
-            .collect();
-        let stem = format!("{:03} - {}", entries.len() + 1, title);
-        let file = format!("{stem}.{ext}");
-        let local = stage.path().join(&file);
-        fs::copy(source, &local)?;
-        forma_audio::probe(&local)
-            .map_err(|e| format!("《{}》音频无法读取：{e:?}", track.title))?;
-        let _ = forma_library::embed_track_metadata(
-            &local,
-            Some(&track.title),
-            track.artist.as_deref(),
-            Some(&album.name),
-            album_cover_bytes.as_deref(),
-        );
-        save_online_lyrics_if_missing(omni, &online.provider, &online.id, stage.path(), &stem)
-            .await;
-        entries.push(AlbumEntry {
-            id: online.id.clone(),
-            file,
-            title: track.title.clone(),
-            artist: track.artist.clone().unwrap_or_default(),
-        });
-    }
-    if entries.is_empty() {
-        return Err("该专辑仅提供试听，暂无完整音轨可下载".into());
-    }
-    let downloaded = entries.len();
-    let manifest = AlbumManifest {
-        id,
-        name: album.name,
-        artist: album.creator.unwrap_or_else(|| {
-            detail
-                .artists
-                .iter()
-                .map(|a| a.name.as_str())
-                .collect::<Vec<_>>()
-                .join(" / ")
-        }),
-        published: detail.published,
-        tracks: entries,
-    };
-    fs::write(
-        stage.path().join("forma-album.json"),
-        serde_json::to_vec_pretty(&manifest)?,
-    )?;
-    fs::rename(stage.path(), dest)?;
-    if skipped_preview > 0 {
-        Ok(format!(
-            "《{}》已入库 · {} 首（跳过 {} 首试听）",
-            manifest.name, downloaded, skipped_preview
-        ))
-    } else {
-        Ok(format!(
-            "《{}》已加入本地曲库 · {} 首",
-            manifest.name, downloaded
-        ))
-    }
-}
-
 fn format_lrc_lines(lyrics: &folia_core::Lyrics) -> String {
     let mut out = String::new();
     for line in &lyrics.lines {
@@ -947,167 +771,6 @@ fn format_lrc_lines(lyrics: &folia_core::Lyrics) -> String {
         out.push_str(&format!("[{mins:02}:{secs:02}.{cs:02}]{}\n", line.text));
     }
     out
-}
-
-async fn save_online_lyrics_if_missing(
-    omni: &folia_omni::Omni,
-    provider: &str,
-    id: &str,
-    dir: &std::path::Path,
-    stem: &str,
-) {
-    let lrc_path = dir.join(format!("{stem}.lrc"));
-    if lrc_path.is_file() {
-        return;
-    }
-    if let Ok(Ok(Some(lyrics))) = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        omni.fetch_lyrics(&OnlineId {
-            provider: provider.to_string(),
-            id: id.to_string(),
-        }),
-    )
-    .await
-    {
-        let lrc_text = format_lrc_lines(&lyrics);
-        if !lrc_text.is_empty() {
-            let _ = std::fs::write(lrc_path, lrc_text);
-        }
-    }
-}
-
-async fn download_track(
-    omni: &Omni,
-    song: &OnlineSong,
-    library: &std::path::Path,
-    quality: Quality,
-    tx: &mpsc::Sender<Evt>,
-) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    use std::fs;
-
-    let _ = tx.send(Evt::AlbumProgress(format!("正在下载《{}》…", song.title)));
-    if !valid_online_id(&song.provider, &song.id) {
-        return Err("无效的音源或曲目编号".into());
-    }
-    let track = song.as_track();
-    let mut chosen = None;
-    for (resolved, label) in
-        quality_chain(quality, |q| omni.resolve_audio_quality(&song.provider, q))
-    {
-        if let Ok(path) = omni.fetch_track_audio(&track, resolved).await {
-            let preview = path
-                .file_stem()
-                .is_some_and(|n| n.to_string_lossy().ends_with("-preview"));
-            chosen = Some((path, preview, label));
-            if !preview {
-                break;
-            }
-        }
-    }
-    let Some((source, preview, label)) = chosen else {
-        return Err(format!("《{}》下载失败：所选音质不可用", song.title).into());
-    };
-    if preview {
-        return Err(format!("《{}》仅提供试听，无法下载完整版", song.title).into());
-    }
-    let ext = source
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if !matches!(
-        ext.as_str(),
-        "flac" | "wav" | "mp3" | "m4a" | "aac" | "ogg" | "opus" | "alac"
-    ) {
-        return Err(format!("《{}》音频格式暂不支持：{ext}", song.title).into());
-    }
-
-    let sanitize = |s: &str, max_len: usize| -> String {
-        s.chars()
-            .take(max_len)
-            .map(|c| {
-                if c.is_control() || r#"<>:"/\|?*"#.contains(c) {
-                    '_'
-                } else {
-                    c
-                }
-            })
-            .collect()
-    };
-    let clean_artist = sanitize(&song.artist, 40);
-    let clean_title = sanitize(&song.title, 65);
-    let stem = if clean_artist.is_empty() {
-        clean_title
-    } else {
-        format!("{clean_artist} - {clean_title}")
-    };
-    let stem = stem.trim_end_matches([' ', '.']);
-    if reserved_name(stem) || stem.starts_with("..") {
-        return Err("无效的歌曲文件名".into());
-    }
-    let dir = download_root(library, &song.provider, "单曲");
-    fs::create_dir_all(&dir)?;
-    let dest = dir.join(format!("{stem}.{ext}"));
-    let cover_bytes = if let Some(url) = song.cover_url.as_deref().filter(|u| !u.is_empty()) {
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(6),
-            omni.fetch_cover(url, 1024),
-        )
-        .await
-        {
-            Ok(Ok(cached)) => fs::read(&*cached).ok(),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    if dest.is_file() {
-        save_online_lyrics_if_missing(omni, &song.provider, &song.id, &dir, &stem).await;
-        // Backfill missing embedded cover/tags on previously downloaded singles.
-        if forma_library::cover_rgba(&dest, 64).is_none()
-            && let Some(bytes) = cover_bytes.as_deref()
-        {
-            let embedded = forma_library::embed_track_metadata(
-                &dest,
-                Some(&song.title),
-                Some(&song.artist),
-                Some(&song.album),
-                Some(bytes),
-            );
-            if embedded.is_err()
-                && let Ok(img) = image::load_from_memory(bytes)
-            {
-                let _ = img.to_rgb8().save(dir.join(format!("{stem}.jpg")));
-            }
-            return Ok(format!("《{}》已在本地曲库（已补全高清封面）", song.title));
-        }
-        return Ok(format!("《{}》已在本地曲库", song.title));
-    }
-    let temp = dir.join(format!(".tmp-{stem}.{ext}"));
-    fs::copy(&source, &temp)?;
-    if let Err(err) = forma_audio::probe(&temp) {
-        let _ = fs::remove_file(&temp);
-        return Err(format!("《{}》音频无法读取：{err:?}", song.title).into());
-    }
-    let embed_ok = forma_library::embed_track_metadata(
-        &temp,
-        Some(&song.title),
-        Some(&song.artist),
-        Some(&song.album),
-        cover_bytes.as_deref(),
-    )
-    .is_ok();
-    fs::rename(&temp, &dest)?;
-    if !embed_ok
-        && let Some(bytes) = cover_bytes.as_deref()
-        && let Ok(img) = image::load_from_memory(bytes)
-    {
-        let _ = img.to_rgb8().save(dir.join(format!("{stem}.jpg")));
-    }
-
-    save_online_lyrics_if_missing(omni, &song.provider, &song.id, &dir, &stem).await;
-
-    Ok(format!("已下载《{}》（{label}）", song.title))
 }
 
 async fn decode_cover<T: Send + 'static>(
@@ -1183,7 +846,7 @@ pub fn spawn(cache_dir: PathBuf, initial_providers: Vec<String>, plugins_dir: Pa
         let omni = match Omni::new(cache_dir, "forma-hifi".to_string()) {
             Ok(o) => Arc::new(o),
             Err(_) => {
-                let _ = etx.send(Evt::Error("在线服务初始化失败".into()));
+                let _ = etx.send(Evt::Error(crate::i18n::text("在线服务初始化失败", "Couldn’t start online services").into()));
                 return;
             }
         };
@@ -1236,6 +899,7 @@ pub fn spawn(cache_dir: PathBuf, initial_providers: Vec<String>, plugins_dir: Pa
         let mut pending_fm: Option<tokio::task::JoinHandle<()>> = None;
         let mut browse: Option<tokio::task::JoinHandle<()>> = None;
         let mut pending_alternates: Option<tokio::task::JoinHandle<()>> = None;
+        let mut pending_repair: Option<tokio::task::JoinHandle<()>> = None;
         let mut pending_local: Option<tokio::task::JoinHandle<()>> = None;
         let mut pending_candidates: Option<tokio::task::JoinHandle<()>> = None;
         for provider in initial_providers.iter().skip(1) {
@@ -1252,6 +916,14 @@ pub fn spawn(cache_dir: PathBuf, initial_providers: Vec<String>, plugins_dir: Pa
 
         while let Ok(req) = rx.recv() {
             match req {
+                Req::CheckPlaylist(batch) => {
+                    if let Some(previous) = pending_repair.take() {
+                        previous.abort();
+                    }
+                    if let Some(batch) = batch {
+                        pending_repair = Some(rt.spawn(batch.run(omni.clone(), etx.clone())));
+                    }
+                }
                 Req::Thumbnail(url) => {
                     let omni = omni.clone();
                     let tx = etx.clone();
@@ -1273,7 +945,7 @@ pub fn spawn(cache_dir: PathBuf, initial_providers: Vec<String>, plugins_dir: Pa
                 }
                 Req::Plugins(command) => {
                     if plugins.send(command).is_err() {
-                        let _ = etx.send(Evt::Error("音源插件服务不可用".into()));
+                        let _ = etx.send(Evt::Error(crate::i18n::text("音源插件服务不可用", "Source plugins unavailable").into()));
                     }
                 }
                 Req::Source {
@@ -1316,7 +988,7 @@ pub fn spawn(cache_dir: PathBuf, initial_providers: Vec<String>, plugins_dir: Pa
                     if sources.provider() != "netease" {
                         let _ = etx.send(Evt::MoreFm {
                             request,
-                            result: Err("私人漫游仅支持网易云音乐".into()),
+                            result: Err(crate::i18n::text("私人漫游仅支持网易云音乐", "Personal radio requires NetEase Music").into()),
                         });
                         continue;
                     }
@@ -1330,34 +1002,8 @@ pub fn spawn(cache_dir: PathBuf, initial_providers: Vec<String>, plugins_dir: Pa
                         let _ = tx.send(Evt::MoreFm { request, result });
                     }));
                 }
-                Req::DownloadAlbum {
-                    provider,
-                    id,
-                    library,
-                    quality,
-                } => {
-                    let omni = omni.clone();
-                    let tx = etx.clone();
-                    rt.spawn(async move {
-                        let result = download_album(&omni, &provider, &id, &library, quality, &tx)
-                            .await
-                            .map_err(|e| e.to_string());
-                        let _ = tx.send(Evt::AlbumFinished { library, result });
-                    });
-                }
-                Req::DownloadTrack {
-                    song,
-                    library,
-                    quality,
-                } => {
-                    let omni = omni.clone();
-                    let tx = etx.clone();
-                    rt.spawn(async move {
-                        let result = download_track(&omni, &song, &library, quality, &tx)
-                            .await
-                            .map_err(|e| e.to_string());
-                        let _ = tx.send(Evt::TrackDownloadFinished { library, result });
-                    });
+                Req::Download(job) => {
+                    rt.spawn(downloads::run(omni.clone(), job, etx.clone()));
                 }
                 Req::OpenCollection(key) => sources.open_collection(&rt, key),
                 Req::Like {

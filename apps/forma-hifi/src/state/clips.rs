@@ -134,7 +134,7 @@ impl Default for Clips {
 
 impl Clips {
     pub(super) fn relink_file(&mut self, old: &std::path::Path, candidates: &[&Track]) -> Result<(), String> {
-        if self.db.read_failed { return Err("无法读取片段收藏，请先检查收藏文件".into()); }
+        if self.db.read_failed { return Err(crate::i18n::text("无法读取片段收藏，请先检查收藏文件", "Can’t read saved clips. Check the collection file.").into()); }
         if !self.db.items.iter().any(|clip| maintenance::same_path(&clip.source.path, old)) {
             return Ok(());
         }
@@ -145,7 +145,7 @@ impl Clips {
                 cue_matches(track.cue_start, clip.source.cue_start)
                     && cue_matches(track.cue_end, clip.source.cue_end)
                     && clip.b <= track.duration) else {
-                return Err(format!("片段「{}」与新文件的分段或时长不符", clip.name));
+                return Err(crate::ui_format!("片段「{}」与新文件的分段或时长不符", "“{}” has different cue points or duration in the new file.", clip.name));
             };
             clip.source = Source::read(track).map_err(|e| e.to_string())?;
         }
@@ -269,7 +269,7 @@ impl AppState {
 
     fn new_clip_draft(&mut self, editing: Option<usize>, cx: &mut Context<Self>) {
         let Some(source) = self.local_source() else {
-            self.clips.status = Some("请先播放一首可定位的本地歌曲".into());
+            self.clips.status = Some(crate::i18n::text("请先播放一首可定位的本地歌曲", "Play a local track that supports seeking.").into());
             return;
         };
         self.draft_for_source(source, editing, cx);
@@ -291,10 +291,10 @@ impl AppState {
         let saved = editing.and_then(|i| self.clips.db.items.get(i));
         let name = field(
             "clip:name",
-            "给这段音乐起个名字",
+            crate::i18n::text("给这段音乐起个名字", "Name your clip"),
             saved.map_or("", |s| &s.name),
         );
-        let note = field("clip:note", "备注（可选）", saved.map_or("", |s| &s.note));
+        let note = field("clip:note", crate::i18n::text("备注（可选）", "Notes (optional)"), saved.map_or("", |s| &s.note));
         let duration = source.duration;
         let mut a = self
             .listening
@@ -376,14 +376,14 @@ impl AppState {
 
     fn play_passage(&mut self, clip: Clip, mode: Listen, cx: &mut Context<Self>) -> bool {
         let Some(i) = self.clip_for_track(&clip) else {
-            let msg = "音源缺失或版本已变，请在片段收藏里重新关联";
+            let msg = crate::i18n::text("音源缺失或版本已变，请在片段收藏里重新关联", "Source changed or missing. Relink it in Saved clips.");
             self.clips.status = Some(msg.into());
             self.show_toast(msg, self.palette().text_muted, cx);
             return false;
         };
         let looping = matches!(mode, Listen::Loop);
         if looping && matches!(self.listening.stop, Some(StopAt::Track | StopAt::Album)) {
-            self.clips.status = Some("请先取消播完停止".into());
+            self.clips.status = Some(crate::i18n::text("请先取消播完停止", "Turn off the sleep timer first.").into());
             cx.notify();
             return false;
         }
@@ -438,7 +438,7 @@ impl AppState {
         };
         let clip = d.snapshot(cx);
         if self.clip_for_track(&clip).is_none() {
-            self.clips.status = Some("音源已变化，请重新选取片段".into());
+            self.clips.status = Some(crate::i18n::text("音源已变化，请重新选取片段", "The source changed. Select the clip again.").into());
             cx.notify();
             return;
         }
@@ -448,7 +448,7 @@ impl AppState {
         }
         next.insert(0, clip);
         if self.clips.db.commit(next).is_err() {
-            self.clips.status = Some("无法写入片段收藏，已保留草稿".into());
+            self.clips.status = Some(crate::i18n::text("无法写入片段收藏，已保留草稿", "Couldn’t save the clip. Your draft is safe.").into());
         } else {
             self.clips.select(0);
             self.clips.list = Default::default();
@@ -476,7 +476,7 @@ impl AppState {
                             .select(i.min(self.clips.db.items.len().saturating_sub(1)));
                         self.clips.draft = None;
                     } else {
-                        self.clips.status = Some("移除失败，原片段仍在".into());
+                        self.clips.status = Some(crate::i18n::text("移除失败，原片段仍在", "Couldn’t remove the clip. It was kept.").into());
                     }
                 }
                 Action::Relink => {

@@ -2,6 +2,8 @@
 //! API documented in `docs/library-usage.md`. Caller owns the state; the
 //! library owns geometry, motion, optics and keyboard semantics.
 
+#![cfg_attr(all(windows, not(debug_assertions), not(test)), windows_subsystem = "windows")]
+
 mod controls;
 mod data;
 mod decks;
@@ -12,14 +14,16 @@ mod overlay;
 mod overview;
 mod status;
 mod ui;
+mod workbench;
 
-use forma_ui::{ControlMetrics, ControlPalette, FocusBank};
+use forma_ui::{ControlPalette, FocusBank};
 use gpui::{
-    AnyElement, Bounds, Context, ElementId, FocusHandle, Render, TitlebarOptions,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
-    rgba, size,
+    AnyElement, Bounds, Context, FocusHandle, Render, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
+
+const MATERIAL_PAGE: usize = 7;
 
 pub struct Page {
     pub label: &'static str,
@@ -65,8 +69,8 @@ pub const PAGES: [Page; 9] = [
     },
     Page {
         label: "材质",
-        title: "以太材质",
-        note: "MaterialSurface 采样本应用自绘场景；BackdropPipeline 走隐藏—捕获—恢复的真实背板链路",
+        title: "材质实验室",
+        note: "五种材质、陶瓷控件与浮动播放栏",
     },
     Page {
         label: "运动",
@@ -77,8 +81,8 @@ pub const PAGES: [Page; 9] = [
 
 pub struct Showcase {
     pub page: usize,
+    bench: workbench::Bench,
     pub light: bool,
-    pub transparent_desktop: bool,
     pub transparent_applied: bool,
     pub reduced: bool,
     pub bank: FocusBank,
@@ -97,10 +101,11 @@ pub struct Showcase {
 
 impl Showcase {
     fn new(cx: &mut Context<Self>) -> Self {
+        let controls = workbench::requested();
         let mut this = Self {
-            page: requested_page(),
-            light: false,
-            transparent_desktop: false,
+            page: if controls { workbench::AUDIO } else { requested_page() },
+            bench: workbench::Bench::new(controls),
+            light: controls,
             transparent_applied: false,
             reduced: cx.reduce_motion(),
             bank: FocusBank::new(),
@@ -117,6 +122,7 @@ impl Showcase {
             motion: motion::MotionPage::new(cx),
         };
         this.apply_reduced(cx);
+        if controls { this.apply_palette(cx); }
         this
     }
 
@@ -134,6 +140,7 @@ impl Showcase {
 
     pub fn goto(&mut self, page: usize, cx: &mut Context<Self>) {
         if page < PAGES.len() && self.page != page {
+            self.controls.set_select_open(false);
             self.page = page;
             self.say(format!("切换到 {} · {}", PAGES[page].label, PAGES[page].title));
             cx.notify();
@@ -146,12 +153,13 @@ impl Showcase {
         self.overview.set_palette(palette, cx);
         self.controls.set_palette(palette, cx);
         self.decks.set_palette(palette, cx);
-        self.material.set_palette(palette, cx);
         cx.notify();
     }
 
     fn apply_reduced(&mut self, cx: &mut Context<Self>) {
         let reduced = self.reduced;
+        self.overview.set_reduced(reduced, cx);
+        self.controls.set_reduced(reduced, cx);
         self.overlay.set_reduced(reduced, cx);
         self.decks.set_reduced(reduced, cx);
         self.feedback.set_reduced(reduced, cx);
@@ -162,9 +170,9 @@ impl Showcase {
         self.light = !self.light;
         self.apply_palette(cx);
         self.say(if self.light {
-            "主题 · ControlPalette::LIGHT"
+            "已切换至暖白"
         } else {
-            "主题 · ControlPalette::DARK"
+            "已切换至石墨"
         });
     }
 
@@ -172,9 +180,9 @@ impl Showcase {
         self.reduced = !self.reduced;
         self.apply_reduced(cx);
         self.say(if self.reduced {
-            "减少动效 · 开：弹簧直接落到目标"
+            "已开启减少动效"
         } else {
-            "减少动效 · 关：恢复物理解算"
+            "已恢复动效"
         });
     }
 
@@ -187,7 +195,7 @@ impl Showcase {
             4 => self.render_data(window, cx),
             5 => self.render_overlay(window, cx),
             6 => self.render_decks(window, cx),
-            7 => self.render_material(window, cx),
+            MATERIAL_PAGE => self.render_material(window, cx),
             _ => self.render_motion(window, cx),
         }
     }
@@ -195,113 +203,77 @@ impl Showcase {
 
 impl Render for Showcase {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.transparent_applied != self.transparent_desktop {
-            window.set_background_appearance(if self.transparent_desktop {
+        let desktop = self.page == MATERIAL_PAGE && self.material.desktop();
+        if self.transparent_applied != desktop {
+            window.set_background_appearance(if desktop {
                 WindowBackgroundAppearance::Transparent
             } else {
                 WindowBackgroundAppearance::Opaque
             });
-            self.transparent_applied = self.transparent_desktop;
+            self.transparent_applied = desktop;
         }
-        let palette = self.palette();
-        let metrics = ControlMetrics::DEFAULT;
 
-        let header = ui::row(12.0)
-            .h(px(56.0))
-            .flex_none()
-            .px(px(22.0))
-            .border_b_1()
-            .border_color(if self.transparent_desktop {
-                rgba(0xffffff22)
-            } else {
-                rgb(palette.border).into()
-            })
-            .child(
-                ui::row(10.0)
-                    .child(
-                        div()
-                            .text_size(px(15.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(palette.text))
-                            .child("FORMA · 光学材质实验室"),
-                    )
-                    .child(ui::meta(
-                        palette,
-                        metrics,
-                        "6 套物理光学材质同屏对比 · 鼠标滑过实时响应光学反射与薄膜干涉",
-                    )),
-            )
-            .child(div().flex_1())
-            .child(
-                forma_ui::Button::new(
-                    ElementId::Name("showcase:desktop".into()),
-                    if self.transparent_desktop {
-                        "背景：透出桌面"
-                    } else {
-                        "背景：艺术壁纸"
-                    },
-                )
-                .variant(if self.transparent_desktop {
-                    forma_ui::ButtonVariant::Primary
-                } else {
-                    forma_ui::ButtonVariant::Secondary
-                })
-                .focus(&self.bank.get("shell.desktop", cx))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.transparent_desktop = !this.transparent_desktop;
-                    cx.notify();
-                }))
-                .into_element(palette, metrics),
-            )
-            .child(
-                forma_ui::Button::new(
-                    ElementId::Name("showcase:theme".into()),
-                    if self.light { "切换深色" } else { "切换浅色" },
-                )
-                .variant(forma_ui::ButtonVariant::Ghost)
-                .focus(&self.bank.get("shell.theme", cx))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx)))
-                .into_element(palette, metrics),
-            );
-
-        let body = div()
-            .id("showcase:material-lab:body")
-            .flex_1()
-            .min_h(px(0.0))
-            .overflow_y_scroll()
-            .child(self.render_material(window, cx));
-
+        if window.focused(cx).is_none() {
+            self.nav_focus.focus(window, cx);
+        }
         let mut root = div()
+            .id("showcase:root")
+            .track_focus(&self.nav_focus)
             .relative()
             .size_full()
-            .flex()
-            .flex_col();
-        if !self.transparent_desktop {
-            root = root.bg(rgb(palette.canvas));
+            .when(!desktop, |d| d.bg(rgb(self.palette().canvas)))
+            .on_key_down(|event, window, cx| {
+                let key = &event.keystroke;
+                let mods = &key.modifiers;
+                if key.key == "tab" && !mods.alt && !mods.control && !mods.platform {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    if mods.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                }
+            });
+        if self.page == MATERIAL_PAGE {
+            root = root.child(self.render_material(window, cx));
+        } else if self.bench.enabled {
+            root = root.child(self.render_bench(window, cx));
+        } else {
+            root = root.child(
+                div()
+                    .id("showcase:body")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(self.page_body(window, cx)),
+            );
         }
-        root.child(header).child(body)
+        if self.page == 5 {
+            root = root.children(self.overlay_layer(window, cx));
+        }
+        root
     }
 }
 
-/// `--page=N` opens a specific page; defaults to Material Lab (7).
+/// `--page N` opens a specific page. The lab is the default.
 fn requested_page() -> usize {
     std::env::args()
         .skip_while(|arg| arg != "--page")
         .nth(1)
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|page| *page < PAGES.len())
-        .unwrap_or(7)
+        .unwrap_or(MATERIAL_PAGE)
 }
 
 fn main() {
     application().run(|cx| {
         let bounds = Bounds::centered(None, size(px(1320.0), px(860.0)), cx);
-        cx.open_window(
+        let lab = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(960.0), px(640.0))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Forma · 光学材质实验室".into()),
+                    title: Some(if workbench::requested() { "Forma · 控件库" } else { "Forma · 光学材质实验室" }.into()),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -309,5 +281,10 @@ fn main() {
             |_, cx| cx.new(Showcase::new),
         )
         .expect("open Forma Material Lab");
+        cx.on_window_closed(move |cx, id| {
+            if id == lab.window_id() {
+                cx.quit();
+            }
+        }).detach();
     });
 }

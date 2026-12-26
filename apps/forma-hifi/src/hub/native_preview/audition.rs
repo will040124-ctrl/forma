@@ -95,6 +95,7 @@ fn play_monet_sample() {
                 |_, cx| cx.new(|cx| AppState::new(cx, tmp.path().to_owned())),
             )
             .unwrap();
+        crate::desktop::attach_preview(handle, cx);
         let any: gpui::AnyWindowHandle = handle.into();
         let hd = std::env::var("FORMA_LIVE_HD").as_deref() == Ok("1");
         if hd {
@@ -144,6 +145,13 @@ fn play_monet_sample() {
                     forma_audio::Engine::spawn(|| Box::new(forma_audio::NullSink::new()));
                 state.select_stage_scene(theme, cx);
                 state.preview_lyrics(track, window, cx);
+                if let Some(mode)=std::env::var("FORMA_REEL_INK").ok().and_then(|s|crate::lyric_ink::Reveal::parse(&s)){
+                    state.writing.set(theme, mode);
+                }
+                if std::env::var_os("FORMA_REEL_READING").is_some(){
+                    state.show_translation=true;
+                    state.show_romanization=true;
+                }
                 assert_eq!(state.lyric_style, theme);
                 println!("preview seed={}", state.stage_song_id());
             })
@@ -151,6 +159,12 @@ fn play_monet_sample() {
         cx.spawn(async move |cx| {
             let started = Instant::now();
             let mut captures = match theme {
+                LyricStyle::Doom | LyricStyle::Nebbia => [
+                    (2.31, "clock"), (5.94, "line"), (6.64,"solo"), (9.40,"scripts"), (11.22, "birds"), (11.58, "phrase"),
+                    (15.54, "wall"), (18.20, "warning"), (24.91, "train"), (25.57,"answer"),
+                    (28.10, "surge"), (31.07, "eclipse"), (32.77, "dark"),
+                    (34.83, "return"), (37.86, "coda"), (38.84, "mixed"),
+                ].into_iter().map(|(at,name)| (at*duration/40.,name)).collect(),
                 LyricStyle::Monet => vec![
                     (1.2, "field"),
                     (3.6, "sky"),
@@ -300,6 +314,11 @@ fn play_monet_sample() {
                     let img = any
                         .update(cx, |_, win, _| win.render_to_image().unwrap())
                         .unwrap();
+                    // Hidden windows defer DirectXSurface::draw until readback.
+                    if theme == LyricStyle::Doom {
+                        assert!(handle.update(cx, |s,_,_| s.stage_backdrop.relief_ready()).unwrap(),
+                            "native wall did not present after readback");
+                    }
                     let palette = handle
                         .update(cx, |state, _, _| state.stage_backdrop.album_colors(theme))
                         .unwrap();

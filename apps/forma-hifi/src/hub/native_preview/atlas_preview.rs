@@ -9,11 +9,27 @@ fn render_sonic_atlas() {
     let queue_tmp = tempfile::tempdir().unwrap();
     let demos = PathBuf::from(std::env::var_os("FORMA_ATLAS_DEMOS").unwrap());
     std::fs::create_dir_all(&out).unwrap();
-    let count = std::fs::read_dir(&demos)
-        .unwrap()
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|s| s == "flac"))
-        .count();
+    // The portable collection also has a quieter version in a subfolder.
+    // Count the fixtures independently of the production catalog scanner.
+    fn flacs(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    flacs(&entry.path())
+                } else {
+                    usize::from(
+                        entry
+                            .path()
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("flac")),
+                    )
+                }
+            })
+            .sum()
+    }
+    let count = flacs(&demos);
     assert!(count >= 4);
     let done = Rc::new(Cell::new(false));
     let completed = done.clone();
@@ -151,7 +167,12 @@ fn render_sonic_atlas() {
                             s.theme_light = false;
                             s.radio_from_track(selected, cx);
                             assert!(s.radio_active());
-                            assert_eq!(s.manual_queue.len(), count - 2);
+                            // Count unique recordings, including alternate masters.
+                            let recordings: std::collections::HashSet<_> = (0..count)
+                                .map(|i| s.sonic.profile(i).unwrap().recording)
+                                .collect();
+                            assert!(!recordings.contains(&0));
+                            assert_eq!(s.manual_queue.len() + 1, recordings.len());
                             assert!(s.auto_scene.matched.is_some());
                         }
                         "Auto-scene" => {

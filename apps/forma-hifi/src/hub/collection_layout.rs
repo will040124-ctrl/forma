@@ -20,6 +20,8 @@ pub(super) struct CollectionLayout {
 }
 
 impl CollectionLayout {
+    const CONTROL_HEIGHT: f32 = 76.;
+
     pub fn new(w: f32, h: f32, page_height: f32, page: f32, detail: f32) -> Self {
         let roomy = smooth_progress(page_height, 300., 500.);
         let compact_pad = (w * 0.06).clamp(10., 24.);
@@ -36,7 +38,7 @@ impl CollectionLayout {
         let title_h = if page_height < 410. { 36. } else { 54. };
         let heading = lerp(44., title_h, page) * header;
         let heading_gap = gap * header;
-        let controls = 76. * reveal;
+        let controls = Self::CONTROL_HEIGHT * reveal;
         let controls_gap = gap * reveal;
         let reserved = 2. * pad_y + heading + heading_gap + controls + controls_gap;
         Self {
@@ -52,6 +54,19 @@ impl CollectionLayout {
             shelf_height: (h - reserved).max(0.),
             compact_heading,
         }
+    }
+
+    pub(super) fn with_filter_wrap(mut self, wrap: bool) -> Self {
+        if wrap {
+            // The extra row follows the existing toolbar reveal. The drawer
+            // recovers its full height as soon as the toolbar is hidden.
+            let extra = (super::FILTER_HEIGHT + super::collection_filters::ROW_GAP)
+                * (self.controls / Self::CONTROL_HEIGHT);
+            let extra = extra.min(self.shelf_height);
+            self.controls += extra;
+            self.shelf_height -= extra;
+        }
+        self
     }
 
     pub fn page_grid(&self) -> ShelfGrid {

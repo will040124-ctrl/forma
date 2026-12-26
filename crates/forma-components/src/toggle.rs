@@ -1,21 +1,52 @@
 use std::{marker::PhantomData, rc::Rc};
 
+use forma_material::{Porcelain, PorcelainShape};
 use forma_theme::{ControlMetrics, ControlPalette};
 use gpui::{
-    AnimationExt, ClickEvent, Context, Div, ElementId, FocusHandle, Role, SpringAnimation,
-    SpringConfig, Stateful, Toggled, Window, div, prelude::*, px, rgb, rgba,
+    Bounds, ClickEvent, Context, Div, ElementId, FocusHandle, Pixels, Role, Size, Stateful,
+    Toggled, Window, canvas, div, point, prelude::*, px, rgb, rgba, size,
 };
 
-use crate::support::{cap_finish, cap_shadow, spring_playback, sub_id, well_finish};
+use crate::{
+    feedback::{Response, interaction},
+    relief::{Cap, blend, well},
+};
 
-/// Two-state switch. The knob position is driven by a real spring so an
-/// interrupted toggle keeps its velocity instead of restarting.
+fn switch_track(large: bool) -> Size<Pixels> {
+    if large {
+        size(px(72.), px(32.))
+    } else {
+        size(px(52.), px(24.))
+    }
+}
+
+fn switch_geometry(
+    bounds: Bounds<Pixels>,
+    size_track: Size<Pixels>,
+    t: f32,
+    pressure: f32,
+) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    let track = Bounds::new(
+        bounds.center() - point(size_track.width / 2., size_track.height / 2.),
+        size_track,
+    );
+    // A rigid cap is lowered slightly into the well, without stretching.
+    let diameter = size_track.height - px(4.);
+    let travel = (size_track.width - size_track.height) * t.clamp(0., 1.);
+    let depth = px(0.58 * pressure.clamp(0., 1.));
+    let origin = track.origin + point(px(2.) + travel, px(2.) + depth);
+    (track, Bounds::new(origin, size(diameter, diameter)))
+}
+
+/// The track, thumb and contact shadow share one interruptible response.
+/// A change of state never alters the row height or the hit target.
 pub struct Toggle<V> {
     id: ElementId,
     checked: bool,
     enabled: bool,
     error: bool,
     label: String,
+    large: bool,
     reduced_motion: bool,
     focus: FocusHandle,
     on_toggle: Option<Rc<dyn Fn(&mut V, bool, &mut Window, &mut Context<V>)>>,
@@ -29,7 +60,8 @@ impl<V: 'static> Toggle<V> {
             checked,
             enabled: true,
             error: false,
-            label: "开关".into(),
+            label: crate::control_text("开关", "Toggle").into(),
+            large: false,
             reduced_motion: false,
             focus: focus.clone(),
             on_toggle: None,
@@ -52,6 +84,12 @@ impl<V: 'static> Toggle<V> {
         self
     }
 
+    /// Enlarge the visible track to 72 × 32 and the hit target to 74 × 38.
+    pub fn large(mut self, large: bool) -> Self {
+        self.large = large;
+        self
+    }
+
     pub fn reduced_motion(mut self, reduced: bool) -> Self {
         self.reduced_motion = reduced;
         self
@@ -68,76 +106,65 @@ impl<V: 'static> Toggle<V> {
     pub fn into_element(
         self,
         palette: ControlPalette,
-        _metrics: ControlMetrics,
+        metrics: ControlMetrics,
         cx: &mut Context<V>,
     ) -> Stateful<Div> {
         let id = self.id;
         let checked = self.checked;
         let enabled = self.enabled;
-        let knob_id = sub_id(&id, "knob");
-        let color_id = sub_id(&id, "track-color");
-        let group = format!("switch:{id:?}");
-        let on_toggle = self.on_toggle.clone();
-
-        let elevation = palette.elevation();
-        let hover_bg = if checked {
-            rgb(palette.accent_hover)
-        } else {
-            rgba(elevation.well_hover)
-        };
-
-        let target = if checked { 22.0 } else { 0.0 };
-        let playback = spring_playback(self.reduced_motion);
-        let accent = div()
-            .absolute()
-            .inset_0()
-            .rounded_full()
-            .bg(cap_finish(rgb(palette.accent), 1.0))
-            .with_spring(
-                color_id,
-                SpringAnimation::new(SpringConfig::new(420.0, 32.0, 1.0))
-                    .to(if checked { 1.0 } else { 0.0 })
-                    .playback(playback),
-                |this, value| this.opacity(value.clamp(0.0, 1.0)),
+        let on_toggle = self.on_toggle;
+        let size_track = switch_track(self.large);
+        let hit_height = size_track.height + px(6.);
+        let paint = move |b, state: Response, w: &mut Window| {
+            let t = state.selection;
+            let pressure = if state.reduced { 0. } else { state.press };
+            let (track, thumb) = switch_geometry(b, size_track, t, pressure);
+            let dark = palette.is_dark();
+            let state_glaze = Porcelain::new(
+                PorcelainShape::Switch { position: t },
+                pressure,
+                state.hover,
+                1.,
             );
-        let knob_color = if checked {
-            if forma_theme::contrast_ratio(0xffffff, palette.accent) >= 2.6 {
-                0xffffff
-            } else {
-                palette.on_accent
+            if forma_gpui::paint_porcelain(w, track, !dark, state_glaze) {
+                return;
             }
-        } else {
-            0xffffff
-        };
-        let knob = div()
-            .id("cap")
-            .absolute()
-            .top(px(3.0))
-            .w(px(18.0))
-            .h(px(18.0))
-            .rounded_full()
-            .bg(cap_finish(rgb(knob_color), 0.0))
-            .shadow(cap_shadow(palette))
-            .group_active(group.clone(), move |style| {
-                style.w(px(19.5)).ml(px(-0.75)).top(px(3.5))
-                    .bg(cap_finish(rgb(knob_color), 1.0))
-            })
-            .with_spring(
-                knob_id,
-                SpringAnimation::new(SpringConfig::new(420.0, 32.0, 1.0))
-                    .to(target)
-                    .playback(playback)
-                    .with_epsilon(0.2),
-                |this, left| this.left(px(3.0 + left)),
+            let (off, on) = if dark {
+                (rgb(0x171819), rgb(0x4d4944))
+            } else {
+                (rgb(0xe4e0db), rgb(0xbcb6ad))
+            };
+            let floor = blend(off, on, t);
+            well(
+                track,
+                f32::from(size_track.height) * 0.5,
+                dark,
+                floor,
+                0.245,
+                w,
             );
-
-        let mut track = div()
+            let base = if dark {
+                blend(rgb(0x938c81), rgb(0xe4dfd6), t)
+            } else {
+                rgb(0xf0eee9)
+            };
+            w.with_unsnapped_paint(|w| {
+                Cap {
+                    base,
+                    hover: state.hover,
+                    pressure: pressure * 0.69,
+                    opacity: 1.,
+                }
+                .thumb(thumb, w)
+            });
+        };
+        let mut root = div()
             .id(id)
-            .group(group)
             .relative()
-            .w(px(48.0))
-            .h(px(26.0))
-            .rounded_full()
+            .w(size_track.width + px(2.))
+            .h(hit_height)
+            .flex_none()
+            .rounded(px(metrics.control_radius.max(f32::from(hit_height) * 0.5)))
             .role(Role::Switch)
             .aria_label(self.label)
             .aria_toggled(if checked {
@@ -145,25 +172,27 @@ impl<V: 'static> Toggle<V> {
             } else {
                 Toggled::False
             })
-            .aria_description(if self.error { "输入有误" } else { "" })
-            .bg(well_finish(rgba(elevation.well_bg), false))
+            .aria_description(if self.error {
+                crate::control_text("输入有误", "Invalid input")
+            } else {
+                ""
+            })
             .border_1()
             .border_color(if self.error {
                 rgb(palette.error)
-            } else if checked {
-                rgba(0x00000000)
             } else {
-                rgba(elevation.cap_border)
+                rgba(0)
             });
 
         if enabled {
             let focus = self.focus.clone();
-            track = track
-                .hover(move |style| style.bg(well_finish(hover_bg, false)))
+            root = root
+                .child(interaction(checked, self.reduced_motion, paint))
+                .block_mouse_except_scroll()
                 .cursor_pointer()
                 .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
                 .tab_index(0)
-                .track_focus(&focus)
+                .track_focus(&focus.clone().tab_stop(true))
                 .on_click(cx.listener(
                     move |view: &mut V,
                           _: &ClickEvent,
@@ -175,11 +204,61 @@ impl<V: 'static> Toggle<V> {
                     },
                 ))
         } else {
-            track = track.opacity(0.45);
+            root = root.opacity(0.45).child(
+                canvas(
+                    |_, _, _| {},
+                    move |b, _, w, _| {
+                        paint(
+                            b,
+                            Response {
+                                selection: if checked { 1. } else { 0. },
+                                ..Response::default()
+                            },
+                            w,
+                        )
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            );
         }
 
-        track.child(accent).child(knob)
+        root
     }
 }
 
 pub type PillSwitch<V> = Toggle<V>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rigid_switch_thumb_keeps_both_end_stops_and_clearance() {
+        assert_eq!(switch_track(false), size(px(52.), px(24.)));
+        assert_eq!(switch_track(true), size(px(72.), px(32.)));
+        for large in [false, true] {
+            check_thumb(switch_track(large));
+        }
+    }
+
+    fn check_thumb(track_size: Size<Pixels>) {
+        let b = Bounds::new(point(px(13.), px(20.)), track_size + size(px(2.), px(6.)));
+        for down in [0., 0.45, 1.] {
+            for t in [0., 0.3, 0.5, 0.9, 1.] {
+                let (well, cap) = switch_geometry(b, track_size, t, down);
+                assert!(well.is_contained_within(&b));
+                assert!(cap.is_contained_within(&well));
+                assert!(cap.top() - well.top() >= px(2.));
+                assert!(well.bottom() - cap.bottom() >= px(1.4));
+                assert_eq!(cap.size.width, cap.size.height);
+                if t == 0. {
+                    assert_eq!(cap.left() - well.left(), px(2.));
+                }
+                if t == 1. {
+                    assert!((f32::from(well.right() - cap.right()) - 2.).abs() < 0.001);
+                }
+            }
+        }
+    }
+}

@@ -8,7 +8,6 @@ use gpui::{AnyElement, ElementId, FontWeight, px, rgb, rgba};
 fn action(id: &str, title: impl Into<String>, icon: IconKind) -> Button {
     Button::new(ElementId::Name(id.to_string().into()), title)
         .leading_icon(IconSource::builtin(icon), 13.)
-        .pill()
         .variant(ButtonVariant::Secondary)
 }
 
@@ -25,29 +24,29 @@ impl AppState {
             .gap(px(7.))
             .flex_wrap()
             .child(
-                action("library:compare", "多版本试听", IconKind::WaveScan)
+                action("library:compare", t("多版本试听", "Compare versions"), IconKind::WaveScan)
                     .variant(ButtonVariant::Tinted)
                     .on_click(cx.listener(|s, _, _, cx| {
                         cx.stop_propagation();
                         s.open_versions(cx);
                     }))
-                    .into_element(p, m),
+                    .into_animated_element(p, m, self.reduced),
             )
             .child(
-                action("library:album", "专辑资料", IconKind::Disc)
+                action("library:album", t("专辑资料", "Album info"), IconKind::Disc)
                     .on_click(cx.listener(|s, _, _, cx| {
                         cx.stop_propagation();
                         s.open_album_info(cx);
                     }))
-                    .into_element(p, m),
+                    .into_animated_element(p, m, self.reduced),
             )
             .child(
                 action(
                     "library:repair",
                     if count == 0 {
-                        "曲库修复".to_owned()
+                        t("曲库修复", "Repair library").to_owned()
                     } else {
-                        format!("曲库修复 · {count}")
+                        crate::ui_format!("曲库修复 · {count}", "Repair library · {count}")
                     },
                     IconKind::Folder,
                 )
@@ -55,7 +54,7 @@ impl AppState {
                     cx.stop_propagation();
                     s.open_maintenance(cx);
                 }))
-                .into_element(p, m),
+                .into_animated_element(p, m, self.reduced),
             )
             .into_any_element()
     }
@@ -118,16 +117,16 @@ impl AppState {
                     .gap(px(8.))
                     .w_full()
                     .child(stat(
-                        "沿用索引",
+                        t("沿用索引", "Cached"),
                         ui.report.map_or("—".into(), |r| r.0.to_string()),
                     ))
                     .child(stat(
-                        "本次读取",
+                        t("本次读取", "Scanned"),
                         ui.report.map_or("—".into(), |r| r.1.to_string()),
                     ))
-                    .child(stat("缺失文件", n.to_string())),
+                    .child(stat(t("缺失文件", "Missing"), n.to_string())),
             );
-        let mut footer = div().flex().items_center().gap(px(7.));
+        let mut footer = div().flex().flex_wrap().items_center().gap(px(7.));
         if let Some((old, new)) = &ui.pair {
             let path_box = |label: &str, path: &Path| {
                 div()
@@ -140,29 +139,28 @@ impl AppState {
             };
             let size_diff = ui.size_changed;
             body = body
-                .child(path_box("原文件", old))
-                .child(path_box("关联到", new))
+                .child(path_box(t("原文件", "Original file"), old))
+                .child(path_box(t("关联到", "Link to"), new))
                 .child(note(
-                    "将迁移收藏、歌单、历史、待播、歌词校准、演出与片段。音频文件保持原样。".into(),
+                    t("将迁移收藏、歌单、历史、待播、歌词校准、演出与片段。音频文件保持原样。", "Favorites, playlists, history, queue, lyric timing, scenes and clips will follow the new path. Audio files stay unchanged.").into(),
                 ));
             if size_diff {
                 body = body.child(
                     div()
                         .text_size(px(12.))
                         .text_color(rgb(p.accent))
-                        .child("文件大小有变化，请核对录音版本。"),
+                        .child(t("文件大小有变化，请核对录音版本。", "File size changed. Check the recording before proceeding.")),
                 );
             }
             footer = footer.child(
-                Button::new("repair:commit".into(), "确认关联")
-                    .pill()
+                Button::new("repair:commit".into(), t("确认关联", "Confirm link"))
                     .variant(ButtonVariant::Primary)
                     .disabled(scanning)
                     .on_click(cx.listener(|s, _, _, cx| {
                         cx.stop_propagation();
                         s.confirm_move(cx);
                     }))
-                    .into_element(p, m),
+                    .into_animated_element(p, m, self.reduced),
             );
         } else {
             let mut list = div()
@@ -171,7 +169,7 @@ impl AppState {
                 .flex_col()
                 .gap(px(7.))
                 .max_h(px(
-                    (self.vh + crate::immersive::DOCK_RESERVE - 332.).clamp(80., 245.)
+                    (self.vh - 332.).clamp(80., 245.)
                 ))
                 .overflow_y_scroll()
                 .w_full();
@@ -197,19 +195,19 @@ impl AppState {
                                         .text_size(px(15.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(if scanning {
-                                            "正在检查曲库…"
+                                            t("正在检查曲库…", "Checking library…")
                                         } else {
-                                            "当前没有缺失文件"
+                                            t("当前没有缺失文件", "No missing files")
                                         }),
                                 )
                                 .child(note(
-                                    "移动歌曲后，添加新目录或扫描曲库，在这里确认新位置。".into(),
+                                    t("移动歌曲后，添加新目录或扫描曲库，在这里确认新位置。", "After moving music, add its new folder or scan your library. Confirm the new location here.").into(),
                                 )),
                         ),
                 );
             } else {
                 body = body.child(note(
-                    "先连接移动硬盘或添加新目录。选择文件后，请核对路径再确认。".into(),
+                    t("先连接移动硬盘或添加新目录。选择文件后，请核对路径再确认。", "Connect the drive or add its new folder. Check the path before confirming.").into(),
                 ));
                 for (i, source) in ui
                     .missing
@@ -255,9 +253,8 @@ impl AppState {
                         row = row.child(
                             Button::new(
                                 ElementId::Name(format!("repair:suggest:{i}").into()),
-                                "核对候选",
+                                t("核对候选", "Review match"),
                             )
-                            .pill()
                             .variant(ButtonVariant::Tinted)
                             .disabled(scanning)
                             .on_click(cx.listener(move |s, _, _, cx| {
@@ -265,22 +262,21 @@ impl AppState {
                                 s.maintenance.preview_move(from.clone(), path.clone());
                                 cx.notify();
                             }))
-                            .into_element(p, m),
+                            .into_animated_element(p, m, self.reduced),
                         );
                     }
                     list = list.child(
                         row.child(
                             Button::new(
                                 ElementId::Name(format!("repair:browse:{i}").into()),
-                                "选择文件",
+                                t("选择文件", "Choose file"),
                             )
-                            .pill()
                             .disabled(scanning)
                             .on_click(cx.listener(move |s, _, w, cx| {
                                 cx.stop_propagation();
                                 s.pick_moved_file(old.clone(), w, cx);
                             }))
-                            .into_element(p, m),
+                            .into_animated_element(p, m, self.reduced),
                         ),
                     );
                 }
@@ -294,47 +290,45 @@ impl AppState {
                         .items_center()
                         .justify_center()
                         .child(
-                            Button::new("repair:previous".into(), "上一页")
-                                .pill()
+                            Button::new("repair:previous".into(), t("上一页", "Previous"))
                                 .disabled(ui.page == 0)
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     s.maintenance.page = s.maintenance.page.saturating_sub(1);
                                     s.maintenance.suggestions = None;
                                     cx.notify();
                                 }))
-                                .into_element(p, m),
+                                .into_animated_element(p, m, self.reduced),
                         )
                         .child(note(format!("{} / {}", ui.page + 1, n.div_ceil(PAGE))))
                         .child(
-                            Button::new("repair:next".into(), "下一页")
-                                .pill()
+                            Button::new("repair:next".into(), t("下一页", "Next"))
                                 .disabled((ui.page + 1) * PAGE >= n)
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     s.maintenance.page += 1;
                                     s.maintenance.suggestions = None;
                                     cx.notify();
                                 }))
-                                .into_element(p, m),
+                                .into_animated_element(p, m, self.reduced),
                         ),
                 );
             }
             footer = footer
                 .child(
-                    action("repair:add", "添加目录", IconKind::FolderPlus)
+                    action("repair:add", t("添加目录", "Add folder"), IconKind::FolderPlus)
                         .disabled(scanning)
                         .on_click(cx.listener(|s, _, w, cx| {
                             cx.stop_propagation();
                             s.pick_add_library_folder(w, cx);
                         }))
-                        .into_element(p, m),
+                        .into_animated_element(p, m, self.reduced),
                 )
                 .child(
                     action(
                         "repair:scan",
                         if scanning {
-                            "扫描中…"
+                            t("扫描中…", "Scanning…")
                         } else {
-                            "增量扫描"
+                            t("增量扫描", "Scan changes")
                         },
                         IconKind::Refresh,
                     )
@@ -344,7 +338,7 @@ impl AppState {
                         cx.stop_propagation();
                         s.rescan_library(cx);
                     }))
-                    .into_element(p, m),
+                    .into_animated_element(p, m, self.reduced),
                 );
         }
         if let Some(msg) = &ui.message {
@@ -358,20 +352,20 @@ impl AppState {
         let close = Button::new(
             "repair:close".into(),
             if ui.pair.is_some() {
-                "返回"
+                t("返回", "Back")
             } else {
-                "完成"
+                t("完成", "Done")
             },
         )
-        .pill()
         .variant(ButtonVariant::Elevated)
         .on_click(cx.listener(|s, _, _, cx| {
             cx.stop_propagation();
             s.close_maintenance(cx);
         }))
-        .into_element(p, m);
+        .into_animated_element(p, m, self.reduced);
         let focus = self.focus.get("repair:dialog", cx);
-        Dialog::<Self>::new("repair:dialog".into(), "曲库修复", &focus)
+        Dialog::<Self>::new("repair:dialog".into(), t("曲库修复", "Repair library"), &focus)
+            .reduced_motion(self.reduced)
             .width((self.vw - 32.).clamp(306., 620.))
             .content(body)
             .action(footer.child(close))

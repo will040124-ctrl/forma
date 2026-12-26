@@ -5,7 +5,9 @@ use forma_ui::{MotionPreset, MotionValue};
 pub(crate) const PRESET: MotionPreset = MotionPreset::Precision;
 
 pub(crate) fn transition(from: f32) -> MotionValue {
-    MotionValue::new(from, PRESET).with_bounded_spring()
+    // A critically damped response to bounded targets stays inside the
+    // original range while retaining momentum on mid-flight reversals.
+    MotionValue::new(from, PRESET).with_critical_damping()
 }
 
 /// Ignore the idle interval when restarting a spring. Allow sustained 30 Hz
@@ -22,6 +24,19 @@ pub(crate) fn frame_step(elapsed: f32, animated: bool, cadence: &mut f32) -> f32
 #[cfg(test)]
 mod timing {
     use super::*;
+
+    #[test]
+    fn redirect_keeps_both_position_and_velocity_on_the_first_frame() {
+        let mut mix = transition(0.);
+        mix.retarget(1.);
+        mix.step(0.055);
+        let motion = (mix.value(), mix.velocity());
+        assert!(motion.1 > 0.);
+        mix.retarget(0.);
+        assert_eq!((mix.value(), mix.velocity()), motion);
+        mix.step(0.06);
+        assert!(mix.velocity() < 0.);
+    }
 
     #[test]
     fn animation_clock_handles_idle_restarts_and_sustained_slow_frames() {
@@ -63,8 +78,9 @@ mod timing {
                 assert_eq!(last, t.value());
                 for _ in 0..(hz / 10) {
                     t.step(dt);
-                    assert!((last.min(target)..=last.max(target)).contains(&t.value()));
+                    assert!((0.0..=1.).contains(&t.value()));
                 }
+                assert!((t.value() - target).abs() < (last - target).abs());
             }
             t.set_reduced(true);
             assert_eq!(t.value(), 0.);
@@ -95,6 +111,88 @@ mod tests {
         for _ in 0..n {
             s.hub_tick(1. / 60., cx);
         }
+    }
+
+    #[gpui::test]
+    fn neighbours_recede_while_still_visible_and_restore_their_bounds(cx: &mut TestAppContext) {
+        run(cx, |s,cx| {
+            frames(s, cx, 100);
+            let origin = s.visual_card_rect(0);
+            s.open_canvas_page(1, cx);
+            frames(s, cx, 3);
+            let other = s.visual_card_rect(0);
+            assert!(s.entity_fade(0) > 0.05);
+            assert!(other[2] < origin[2] && other[2] > origin[2] * 0.92);
+            assert!(other[0] + other[2] * 0.5 > origin[0] + origin[2] * 0.5);
+            assert!(s.navigate_back(cx));
+            assert_eq!(s.visual_card_rect(0), other);
+            frames(s,cx,100);
+            assert_eq!(s.visual_card_rect(0), origin);
+        });
+    }
+
+    #[gpui::test]
+    fn switching_pages_keeps_the_departing_song_list_and_its_scroll(cx: &mut TestAppContext) {
+        run(cx, |s, cx| {
+            frames(s, cx, 90);
+            s.library_nav.songs = true;
+            s.open_canvas_page(1, cx);
+            frames(s, cx, 90);
+            let scroll = s.library_nav.scroll.0.clone();
+            s.open_canvas_page(0, cx);
+            assert!(s.show_song_surface());
+            assert!(!s.library_nav.songs);
+            frames(s, cx, 3);
+            assert!(s.show_song_surface());
+            s.library_nav.songs = true;
+            s.open_canvas_page(1, cx);
+            frames(s, cx, 90);
+            assert!(s.show_song_surface());
+            assert!(std::rc::Rc::ptr_eq(&s.library_nav.scroll.0, &scroll));
+            s.open_canvas_page(0, cx);
+            frames(s, cx, 90);
+            assert!(!s.show_song_surface());
+        });
+    }
+
+    #[gpui::test]
+    fn direct_page_change_keeps_the_previous_surface_until_the_next_one_arrives(cx: &mut TestAppContext) {
+        run(cx, |s,cx| {
+            frames(s,cx,90);
+            s.open_canvas_page(1,cx);
+            frames(s,cx,90);
+            let shown = s.visual_card_rect(1);
+            s.open_canvas_page(0,cx);
+            assert_eq!(s.visual_card_rect(1), shown);
+            assert_eq!(s.entity_fade(1), 1.);
+            assert_eq!(s.entity_fade(0), 0.);
+            frames(s,cx,4);
+            let turn = (s.visual_card_rect(1), s.entity_fade(1), s.visual_card_rect(0), s.entity_fade(0));
+            assert!(turn.1 < 1. && turn.1 > 0. && turn.3 > 0.);
+            assert!((turn.1 + turn.3 - 1.).abs() < 0.001);
+            s.open_canvas_page(1,cx);
+            assert_eq!((s.visual_card_rect(1), s.entity_fade(1), s.visual_card_rect(0), s.entity_fade(0)), turn);
+            frames(s,cx,90);
+            assert_eq!(s.visual_card_rect(1), s.page_rect());
+            assert_eq!(s.entity_fade(0), 0.);
+            s.open_canvas_page(0,cx);
+            frames(s,cx,3);
+            let at_back = s.visual_card_rect(0);
+            assert!(s.navigate_back(cx));
+            assert_eq!(s.visual_card_rect(0), at_back);
+            frames(s,cx,90);
+            assert_eq!(s.page_owner(), None);
+            for i in 0..super::super::ENTITY_COUNT {
+                assert_eq!(s.visual_card_rect(i), s.projected_card_at_camera_target(i));
+            }
+            s.reduced = true;
+            s.open_canvas_page(0,cx);
+            frames(s,cx,1);
+            s.open_canvas_page(1,cx);
+            frames(s,cx,1);
+            assert_eq!(s.entity_fade(0), 0.);
+            assert_eq!(s.visual_card_rect(1), s.page_rect());
+        });
     }
 
     #[gpui::test]
@@ -129,13 +227,52 @@ mod tests {
                 s.hub_click([x + w * 0.5, y + h * 0.5], cx);
                 assert!(s.hub_page_open);
                 assert_eq!(s.visual_card_rect(index), [x, y, w, h]);
-                frames(s, cx, 1);
+                // The card first brakes in its old direction, then turns.
+                frames(s, cx, 5);
                 assert!(s.page_progress() > before);
                 frames(s, cx, 90);
                 assert_eq!(s.visual_card_rect(index), s.page_rect());
                 s.navigate_back(cx);
                 frames(s, cx, 90);
             }
+        });
+    }
+
+    #[gpui::test]
+    fn workspace_reversal_does_not_brake_the_player_card_to_a_stop(cx: &mut TestAppContext) {
+        run(cx, |s, cx| {
+            let viewport = [1310., 760.];
+            let player = |s: &AppState| s.hub_layout(viewport).cards[2];
+            s.set_workspace_preset(WorkspacePreset::Studio, cx);
+            s.workspace_tick(0.034, cx);
+            let before = player(s);
+            s.workspace_tick(0.001, cx);
+            let at_turn = player(s);
+            s.set_workspace_preset(WorkspacePreset::Listening, cx);
+            s.workspace_tick(0., cx);
+            assert_eq!(player(s), at_turn);
+            s.workspace_tick(0.001, cx);
+            let after = player(s);
+            let mut moving = false;
+            for axis in 0..4 {
+                let forward = at_turn[axis] - before[axis];
+                if forward.abs() > 0.05 {
+                    moving = true;
+                    let ratio = (after[axis] - at_turn[axis]) / forward;
+                    assert!((0.80..1.1).contains(&ratio), "axis {axis}, velocity ratio {ratio}");
+                }
+            }
+            assert!(moving);
+            for preset in [WorkspacePreset::Focus, WorkspacePreset::Studio, WorkspacePreset::Listening] {
+                s.set_workspace_preset(preset, cx);
+                s.workspace_tick(1. / 144., cx);
+            }
+            s.reduced = true;
+            s.workspace_tick(0., cx);
+            let layout = super::super::layout::HubLayout::for_viewport_with(
+                viewport, WorkspacePreset::Listening, &s.workspace_layout,
+            );
+            assert_eq!(s.hub_layout(viewport).cards, layout.cards);
         });
     }
 
@@ -200,10 +337,15 @@ mod tests {
             frames(s, cx, 5);
             assert!(s.lyrics_view);
             let before = s.lyrics_mix.value();
+            let speed = s.lyrics_mix.velocity();
             assert!((0.0..1.0).contains(&before));
             s.toggle_player_lyrics(cx);
             assert_eq!(s.lyrics_mix.value(), before);
-            frames(s, cx, 2);
+            assert_eq!(s.lyrics_mix.velocity(), speed);
+            frames(s, cx, 1);
+            assert!(s.lyrics_mix.velocity() < speed);
+            frames(s, cx, 4);
+            assert!(s.lyrics_mix.velocity() < 0.);
             assert!(s.lyrics_mix.value() < before);
             s.toggle_player_lyrics(cx);
             frames(s, cx, 45);

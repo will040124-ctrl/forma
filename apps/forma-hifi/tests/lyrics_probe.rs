@@ -9,13 +9,17 @@ fn netease_lyrics_available() {
         .enable_all()
         .build()
         .unwrap();
-    let dir = std::env::temp_dir().join("forma-hifi-lyrics-probe");
-    std::fs::create_dir_all(&dir).unwrap();
-    let omni = Omni::new(dir, "forma-hifi".into()).unwrap();
+    // Keep this public-catalog probe separate from a user's player session.
+    let dir = tempfile::tempdir().unwrap();
+    let omni = Omni::new(dir.path().to_owned(), "forma-lyrics-ephemeral".into()).unwrap();
     let page = rt
         .block_on(omni.search("netease", "藤井風 帰ろう", 1, 0))
         .unwrap();
-    let online = page.items[0].online.as_ref().unwrap();
+    let online = page
+        .items
+        .iter()
+        .find_map(|track| track.online.as_ref())
+        .expect("no public tracks returned for the lyrics sample");
     let id = OnlineId {
         provider: online.provider.clone(),
         id: online.id.clone(),

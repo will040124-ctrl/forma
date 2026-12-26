@@ -156,6 +156,18 @@ impl AppState {
         self.versions.clear_measurement();
     }
 
+    pub(super) fn distinct_local_recordings(&self, a: usize, b: usize) -> bool {
+        let (a, b) = (&self.tracks[a], &self.tracks[b]);
+        // Different cuts of a single CUE image can share all the tags.
+        (a.path == b.path && a.cue_start != b.cue_start)
+            || self.versions.book.relation(&[Key::of(a), Key::of(b)]) == Relation::Different
+    }
+
+    pub(super) fn preferred_local_edition(&self, i: usize) -> bool {
+        let key = Key::of(&self.tracks[i]);
+        self.versions.book.suggested(&key) == Some(&key)
+    }
+
     pub(super) fn preferred_version(&self, i: usize) -> usize {
         self.tracks
             .get(i)
@@ -341,7 +353,7 @@ impl AppState {
             self.listening.stop,
             Some(listening_tools::StopAt::Track | listening_tools::StopAt::Album)
         ) {
-            self.versions.error = Some("请先取消播完停止，再循环试听");
+            self.versions.error = Some(crate::i18n::text("请先取消播完停止，再循环试听", "Turn off the sleep timer before looping."));
             cx.notify();
             return;
         }
@@ -350,7 +362,7 @@ impl AppState {
         };
         let i = ids[side];
         if !self.tracks[i].path.is_file() {
-            self.versions.error = Some("找不到文件，请先修复路径");
+            self.versions.error = Some(crate::i18n::text("找不到文件，请先修复路径", "File missing. Repair the path first."));
             cx.notify();
             return;
         }

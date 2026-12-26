@@ -1,5 +1,6 @@
 //! The catalogue cache is replaceable. Keep unresolved paths separately
 //! until a successful, explicitly confirmed repair or a returning drive.
+use crate::i18n::text as t;
 use super::*;
 use forma_library::{MissingSource, ScanReport, Track};
 use std::{
@@ -82,7 +83,7 @@ impl Maintenance {
 
     fn persist(&self) -> io::Result<()> {
         if self.unreadable {
-            return Err(io::Error::other("无法读取上次的缺失记录，已保留原文件"));
+            return Err(io::Error::other(t("无法读取上次的缺失记录，已保留原文件", "Can’t read the list of missing files. Original file kept.")));
         }
         let Some(dir) = &self.profile else {
             return Ok(());
@@ -91,7 +92,7 @@ impl Maintenance {
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
         let data = serde_json::to_vec(&self.missing)?;
         if data.len() as u64 > MAX_LIBRARY_INDEX_BYTES {
-            return Err(io::Error::other("缺失记录过大"));
+            return Err(io::Error::other(t("缺失记录过大", "The list of missing files is too large")));
         }
         temp.write_all(&data)?;
         temp.as_file().sync_all()?;
@@ -115,11 +116,11 @@ impl Maintenance {
                 .retain(|m| seen.insert(forma_library::TrackKey::new(&m.path, None).path));
             self.missing.sort_unstable_by(|a, b| a.path.cmp(&b.path));
             if let Err(e) = self.persist() {
-                self.message = Some(format!("未能保存缺失记录 · {e}"));
+                self.message = Some(crate::ui_format!("未能保存缺失记录 · {e}", "Couldn’t save missing files · {e}"));
             }
         }
         if self.unreadable {
-            self.message = Some("无法读取旧记录，已保留原文件".into());
+            self.message = Some(t("无法读取旧记录，已保留原文件", "Can’t read the previous list. Original file kept.").into());
         }
     }
 }
@@ -150,13 +151,13 @@ fn suggest(source: &MissingSource, tracks: &[Track]) -> Option<PathBuf> {
 
 fn validate_pair(source: &MissingSource, candidates: &[&Track]) -> Result<(), String> {
     let Some(first) = candidates.first() else {
-        return Err("请先把目标文件夹加入曲库，再选择文件".into());
+        return Err(t("请先把目标文件夹加入曲库，再选择文件", "Add the destination folder to your library before choosing a file").into());
     };
     if source.path.try_exists().map_err(|e| e.to_string())? {
-        return Err("原文件已恢复，请重新扫描".into());
+        return Err(t("原文件已恢复，请重新扫描", "Original file found. Scan your library again.").into());
     }
     if !first.path.is_file() || same_path(&first.path, &source.path) {
-        return Err("新文件不可用，请重新扫描".into());
+        return Err(t("新文件不可用，请重新扫描", "New file unavailable. Scan your library again.").into());
     }
     let mut cues: Vec<_> = candidates
         .iter()
@@ -164,14 +165,14 @@ fn validate_pair(source: &MissingSource, candidates: &[&Track]) -> Result<(), St
         .collect();
     cues.sort_unstable();
     if cues != source.cues_ms || (cues.is_empty() && candidates.len() != 1) {
-        return Err("CUE 分段不匹配，已保留原记录".into());
+        return Err(t("CUE 分段不匹配，已保留原记录", "CUE segments differ. Original entry kept.").into());
     }
     let duration = candidates
         .iter()
         .map(|t| t.cue_start.unwrap_or(0.) + t.duration)
         .fold(0., f64::max);
     if (duration - source.duration).abs() > 1.0 {
-        return Err("时长相差超过 1 秒，请选择同一录音，其他版本可用多版本试听".into());
+        return Err(t("时长相差超过 1 秒，请选择同一录音，其他版本可用多版本试听", "Duration differs by over a second. Choose the same recording, or use Compare versions to audition alternatives.").into());
     }
     Ok(())
 }
@@ -201,7 +202,7 @@ impl AppState {
                 self.maintenance.pair = None;
                 self.maintenance.page = 0;
                 self.maintenance.suggestions = None;
-                self.maintenance.message = Some("已关联新路径，原音频未改写".into());
+                self.maintenance.message = Some(t("已关联新路径，原音频未改写", "Path updated. Audio file unchanged.").into());
                 self.refresh_playback_successor();
                 self.shelf_cache = Default::default();
             }
@@ -211,17 +212,17 @@ impl AppState {
     }
     fn repair_file(&mut self, old: &Path, requested: &Path) -> Result<(), String> {
         if self.scan_rx.is_some() || self.session_catalog_is_partial {
-            return Err("请等待扫描完成".into());
+            return Err(t("请等待扫描完成", "Wait for the scan to finish").into());
         }
         if self.maintenance.unreadable {
-            return Err("缺失记录无法读取，已保留原文件".into());
+            return Err(t("缺失记录无法读取，已保留原文件", "Unable to read missing files. Original list kept.").into());
         }
         let source = self
             .maintenance
             .missing
             .iter()
             .find(|m| m.path == old)
-            .ok_or("缺失记录已变化，请重新选择")?;
+            .ok_or(t("缺失记录已变化，请重新选择", "Missing files changed. Choose a file again."))?;
         let targets: Vec<_> = self
             .tracks
             .iter()
@@ -247,7 +248,7 @@ impl AppState {
             .favorites
             .retain(|k| keys.insert((k.path.clone(), k.cue_start.map(f64::to_bits))));
         if let Some(dir) = profile {
-            TrackKey::copy_for_move(old, &new, dir).map_err(|e| format!("歌词未迁移 · {e}"))?;
+            TrackKey::copy_for_move(old, &new, dir).map_err(|e| crate::ui_format!("歌词未迁移 · {e}", "Lyrics couldn’t be moved · {e}"))?;
         }
         self.saved_queues.relink(old, &new)?;
         self.clips.relink_file(old, &targets)?;
@@ -276,6 +277,7 @@ impl AppState {
         }
         self.relink_listening(old, &new);
         self.relink_versions(old, &new);
+        self.studio.favorites_changed();
         self.save_queue(true);
         let index = self
             .maintenance
@@ -286,9 +288,11 @@ impl AppState {
         let item = self.maintenance.missing.remove(index);
         if let Err(err) = self.maintenance.persist() {
             self.maintenance.missing.insert(index, item);
-            return Err(format!("路径已迁移，缺失列表未保存 · {err}"));
+            return Err(crate::ui_format!("路径已迁移，缺失列表未保存 · {err}", "Path updated. Couldn’t save the missing files list · {err}"));
         }
-        Ok(())
+        self.preferred_versions
+            .relink(old, &new)
+            .map_err(|err| crate::ui_format!("路径已迁移，首选版本未更新 · {err}", "Path updated. Couldn’t update the preferred version · {err}"))
     }
 
     fn pick_moved_file(&mut self, old: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -296,7 +300,7 @@ impl AppState {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("选择曲库中移动或改名后的音频文件".into()),
+            prompt: Some(t("选择曲库中移动或改名后的音频文件", "Locate the moved or renamed audio file").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -310,7 +314,7 @@ impl AppState {
                         s.maintenance.preview_move(old, track.path.clone());
                     } else {
                         s.maintenance.message =
-                            Some("目标不在曲库，请添加它所在的音乐目录后再选择".into());
+                            Some(t("目标不在曲库，请添加它所在的音乐目录后再选择", "Add the selected file’s folder to your library first").into());
                     }
                     cx.notify();
                 });

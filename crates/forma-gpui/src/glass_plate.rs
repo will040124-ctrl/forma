@@ -146,20 +146,16 @@ fn paint_glass_region_tinted(
 
     // 1. Two-tier physical drop shadows: crisp contact shadow + soft floating ambient shadow.
     if profile.samples_backdrop {
-        let dock = tier == GlassTier::Dock;
+        let (near_y, near_blur, near_alpha, far_y, far_blur, far_alpha) = match tier {
+            GlassTier::Dock => (2., 6., 0.48, 10., 28., 0.68),
+            GlassTier::Popover => (1.5, 4., 0.58, 7., 19., 0.62),
+            _ => (3., 10., 0.54, 16., 38., 0.78),
+        };
         let base_shadow = rgba(palette.elevation().shadow);
-        let contact = BoxShadow::new(
-            px(0.0),
-            px(if dock { 2.0 } else { 3.0 }),
-            base_shadow.opacity(if dock { 0.48 } else { 0.54 }).into(),
-        )
-        .blur_radius(px(if dock { 6.0 } else { 10.0 }));
-        let ambient = BoxShadow::new(
-            px(0.0),
-            px(if dock { 10.0 } else { 16.0 }),
-            base_shadow.opacity(if dock { 0.68 } else { 0.78 }).into(),
-        )
-        .blur_radius(px(if dock { 28.0 } else { 38.0 }));
+        let contact = BoxShadow::new(px(0.), px(near_y), base_shadow.opacity(near_alpha).into())
+            .blur_radius(px(near_blur));
+        let ambient = BoxShadow::new(px(0.), px(far_y), base_shadow.opacity(far_alpha).into())
+            .blur_radius(px(far_blur));
         paint_squircle_shadow(window, bounds, radius, smoothness, &[contact, ambient]);
     }
 
@@ -191,6 +187,32 @@ fn paint_glass_region_tinted(
         };
         tint.a = crystal_alpha;
         paint_squircle_fill(window, bounds, radius, smoothness, tint);
+    } else if tier == GlassTier::Popover {
+        // Without a sampled backdrop there is no blur to suppress lettering
+        // below a popup. A diffusing inner layer leaves a narrow clear bevel.
+        let lip = 1.4_f32.min(bw.min(bh) * 0.2);
+        paint_squircle_fill(
+            window,
+            bounds,
+            radius,
+            smoothness,
+            linear_gradient(
+                150.,
+                linear_color_stop(rgb(palette.card).opacity(0.90), 0.),
+                linear_color_stop(rgb(palette.text).opacity(if is_dark { 0.10 } else { 0.16 }), 1.),
+            ),
+        );
+        paint_squircle_fill(
+            window,
+            bounds.inset(px(lip)),
+            (radius - lip).max(0.),
+            smoothness,
+            linear_gradient(
+                154.,
+                linear_color_stop(rgb(palette.surface).opacity(0.989), 0.),
+                linear_color_stop(rgb(palette.canvas).opacity(0.989), 1.),
+            ),
+        );
     } else {
         // Direct desktop-transparent Liquid Glass: let Windows live desktop /
         // Wallpaper Engine shine cleanly through sheer crystal glass instead of
@@ -204,8 +226,7 @@ fn paint_glass_region_tinted(
             (GlassTier::Card, true) => 0.44,
             (GlassTier::Sheet, false) => 0.58,
             (GlassTier::Sheet, true) => 0.62,
-            (GlassTier::Popover, false) => 0.72,
-            (GlassTier::Popover, true) => 0.76,
+            (GlassTier::Popover, _) => unreachable!("diffused popover handled above"),
         };
         let body = if is_dark {
             Rgba { r: 0.08, g: 0.10, b: 0.13, a: sheer_a }

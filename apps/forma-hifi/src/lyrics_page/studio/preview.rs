@@ -319,7 +319,7 @@ impl Render for Fixture {
             mad_element: self
                 .element
                 .resolve(self.stage.studio.music.as_ref().map(|m| m.map.as_ref())),
-            ink_ready: false,
+            ink: Default::default(),
             translation: !self.languages,
             romanization: self.dual,
             reduced: self.reduced,

@@ -1410,6 +1410,33 @@ pub struct PathTile {
     pub curves_bottom_right: Point<f32>,
 }
 
+/// One reusable tessellation for a caller-owned, immutable path geometry.
+/// Valid only for its current display scale and clip. The paint is always
+/// supplied by the current frame so fades and theme changes stay live.
+#[derive(Default)]
+pub struct CachedPath(Option<(f32, ContentMask<Pixels>, PaintedPath)>);
+
+impl CachedPath {
+    pub(crate) fn prepare(
+        &mut self,
+        scale: f32,
+        mask: ContentMask<Pixels>,
+        color: Background,
+        build: impl FnOnce() -> Option<Path>,
+    ) -> Option<PaintedPath> {
+        if let Some((cached_scale, cached_mask, path)) = self.0.as_ref()
+            && *cached_scale == scale && *cached_mask == mask
+        {
+            let mut result = path.clone();
+            result.paint.color = color;
+            return Some(result);
+        }
+        let result = PaintedPath::new(build()?, scale, mask, color);
+        self.0 = Some((scale, mask, result.clone()));
+        Some(result)
+    }
+}
+
 #[derive(Clone, Debug)]
 #[expect(missing_docs)]
 pub struct PaintedPath {

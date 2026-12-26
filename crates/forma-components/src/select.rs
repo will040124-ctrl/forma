@@ -2,21 +2,23 @@ use std::{cell::Cell, marker::PhantomData, rc::Rc};
 
 use forma_theme::{ControlMetrics, ControlPalette};
 use gpui::{
-    Context, Div, ElementId, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseUpEvent, Role, Stateful, Window, div, prelude::*, px, rgb, rgba,
+    Anchor, AnchoredPositionMode, Bounds, ClickEvent, Context, Div, ElementId, FocusHandle,
+    KeyDownEvent, LineCap, LineJoin, MouseButton, MouseDownEvent, PathBuilder, PathStyle, Pixels,
+    Role, Stateful, StrokeOptions, Window, anchored, canvas, deferred, div, point, prelude::*, px,
+    rgb, rgba, size,
 };
 
-use crate::material_state::{MaterialState, MaterialSurfaceState};
+use crate::{
+    ControlFeedback, GlassSheet, MenuItem, ReliefKind, ReliefMotion, material_state::MaterialState,
+    menu::popup::Popup, relief::Cap, support::sub_id,
+};
+use forma_material::GlassTier;
 
-/// Stable child id derived from a component id, so each instance keeps its own
-/// hover state.
-fn sub_id(id: &ElementId, suffix: &str) -> ElementId {
-    ElementId::Name(format!("{id:?}:{suffix}").into())
-}
+const HEIGHT: f32 = 34.;
 
 /// Dropdown select. Open state, options and the current selection are owned by
-/// the caller, which is expected to close the popup from `on_select`. Intended
-/// for up to seven options; the popup caps at 240 px and does not scroll.
+/// the caller, which is expected to close the popup from `on_select`.
+/// Longer lists scroll inside the fixed glass panel.
 pub struct Select<V> {
     id: ElementId,
     options: Vec<String>,
@@ -26,8 +28,12 @@ pub struct Select<V> {
     width: f32,
     placeholder: String,
     error: bool,
+    enabled: bool,
+    reduced_motion: bool,
     material_state: Option<MaterialState>,
     on_toggle: Option<Rc<dyn Fn(&mut V, &mut Window, &mut Context<V>)>>,
+    highlight: Option<usize>,
+    on_highlight: Option<Rc<dyn Fn(&mut V, usize, &mut Window, &mut Context<V>)>>,
     on_select: Option<Rc<dyn Fn(&mut V, usize, &mut Window, &mut Context<V>)>>,
     _view: PhantomData<fn(&mut V)>,
 }
@@ -47,13 +53,27 @@ impl<V: 'static> Select<V> {
             open,
             focus: focus.clone(),
             width: 200.0,
-            placeholder: "请选择".to_string(),
+            placeholder: crate::control_text("请选择", "Select").to_string(),
             error: false,
+            enabled: true,
+            reduced_motion: false,
             material_state: None,
             on_toggle: None,
+            highlight: None,
+            on_highlight: None,
             on_select: None,
             _view: PhantomData,
         }
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.enabled = !disabled;
+        self
     }
 
     pub fn width(mut self, width: f32) -> Self {
@@ -84,6 +104,20 @@ impl<V: 'static> Select<V> {
         self
     }
 
+    /// Enable preview while navigating. Keep the tentative index separately
+    /// and clear it on toggle or selection. Enter and Space commit it, while
+    /// Escape, Tab and outside clicks close the popup without committing.
+    /// Without this binding arrow keys still call `on_select` immediately.
+    pub fn on_highlight(
+        mut self,
+        index: Option<usize>,
+        handler: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) + 'static,
+    ) -> Self {
+        self.highlight = index;
+        self.on_highlight = Some(Rc::new(handler));
+        self
+    }
+
     pub fn on_select(
         mut self,
         handler: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) + 'static,
@@ -98,272 +132,311 @@ impl<V: 'static> Select<V> {
         metrics: ControlMetrics,
         cx: &mut Context<V>,
     ) -> Stateful<Div> {
-        let Self {
-            id,
-            options,
-            selected,
-            open,
-            focus,
-            width,
-            placeholder,
-            error,
-            material_state,
-            on_toggle,
-            on_select,
-            _view,
-        } = self;
-
-        let count = options.len();
-        let selected_index = selected.filter(|index| *index < count);
-        let label = match selected_index {
-            Some(index) => options[index].clone(),
-            None => placeholder,
+        let enabled = self.enabled && !self.options.is_empty();
+        let open = self.open && enabled;
+        let style = Popup {
+            palette,
+            metrics,
+            reduced: self.reduced_motion || cx.reduce_motion(),
         };
-        let label_color = if selected_index.is_some() {
+        let count = self.options.len();
+        let selected = self.selected.filter(|index| *index < count);
+        let highlight = self.highlight.filter(|index| *index < count).or(selected);
+        let label = selected
+            .map(|i| self.options[i].clone())
+            .unwrap_or(self.placeholder);
+        let ink = if selected.is_some() {
             palette.text
         } else {
             palette.text_muted
         };
-
-        let trigger_id = sub_id(&id, "trigger");
-        let popup_id = sub_id(&trigger_id, "popup");
-
-        let trigger = div()
+        let motion = ReliefMotion::default();
+        let trigger_id = sub_id(&self.id, "trigger");
+        let hit = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+        let measure = hit.clone();
+        let mut trigger = div()
             .id(trigger_id.clone())
+            .relative()
             .role(Role::ComboBox)
             .aria_label(label.clone())
-            .aria_description(if error { "输入有误" } else { "" })
+            .aria_description(if self.error {
+                crate::control_text("输入有误", "Invalid input")
+            } else if !enabled {
+                crate::control_text("已禁用", "Disabled")
+            } else {
+                ""
+            })
             .aria_expanded(open)
-            .h(px(34.0))
+            .h(px(HEIGHT))
+            .flex_none()
+            .min_w_0()
             .border_1()
-            .border_color(if error {
+            .border_color(if self.error {
                 rgb(palette.error)
             } else {
-                rgb(palette.border)
+                rgba(0)
             })
-            .px(px(10.0))
+            .pl(px(10.))
+            .pr(px(5.))
             .flex()
-            .flex_row()
             .items_center()
-            .justify_between()
-            .gap(px(8.0))
+            .gap(px(7.))
             .rounded(px(metrics.control_radius))
-            .border_1()
-            .border_color(rgb(palette.border))
-            .bg(rgb(palette.card))
-            .hover(move |style| style.bg(rgb(palette.card_hover)))
+            .line_height(px(20.))
             .text_size(px(metrics.body_size))
-            .text_color(rgb(label_color))
-            .cursor_pointer()
-            .tab_index(0)
-            .track_focus(&focus)
-            .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
-            .on_mouse_down(MouseButton::Left, {
-                let focus = focus.clone();
-                let toggle = on_toggle.clone();
-                cx.listener(
-                    move |view: &mut V,
-                          _event: &MouseDownEvent,
-                          window: &mut Window,
-                          cx: &mut Context<V>| {
-                        focus.focus(window, cx);
-                        if let Some(toggle) = toggle.as_ref() {
-                            toggle(view, window, cx);
-                        }
-                    },
-                )
-            })
-            .on_key_down({
-                let toggle = on_toggle.clone();
-                let select = on_select.clone();
-                cx.listener(
-                    move |view: &mut V,
-                          event: &KeyDownEvent,
-                          window: &mut Window,
-                          cx: &mut Context<V>| {
-                        match event.keystroke.key.as_str() {
-                            "space" | "enter" => {
-                                if let Some(toggle) = toggle.as_ref() {
-                                    toggle(view, window, cx);
-                                }
-                            }
-                            "escape" => {
-                                if open {
-                                    if let Some(toggle) = toggle.as_ref() {
-                                        toggle(view, window, cx);
-                                    }
-                                }
-                            }
-                            "up" | "down" | "home" | "end" => {
-                                if !open || count == 0 {
-                                    return;
-                                }
-                                let next = match event.keystroke.key.as_str() {
-                                    "up" => selected_index
-                                        .map(|index| index.saturating_sub(1))
-                                        .unwrap_or(0),
-                                    "down" => selected_index
-                                        .map(|index| (index + 1).min(count - 1))
-                                        .unwrap_or(0),
-                                    "home" => 0,
-                                    _ => count - 1,
-                                };
-                                if Some(next) != selected_index {
-                                    if let Some(select) = select.as_ref() {
-                                        select(view, next, window, cx);
-                                    }
-                                }
-                                cx.stop_propagation();
-                            }
-                            _ => {}
-                        }
-                    },
-                )
-            })
-            .child(div().flex_1().min_w(px(0.0)).truncate().child(label))
+            .text_color(rgb(ink))
+            .block_mouse_except_scroll()
             .child(
-                div()
-                    .flex_shrink_0()
-                    .text_color(rgb(palette.text_muted))
-                    .child("▾".to_string()),
+                GlassSheet::new(sub_id(&trigger_id, "glass"), GlassTier::Card)
+                    .radius(metrics.control_radius)
+                    .reduced_motion(style.reduced)
+                    .background(palette),
             );
-
-        let mut popup = None;
-        if open {
-            let mut body = div()
-                .id(popup_id)
-                .absolute()
-                .top(px(38.0))
-                .left(px(0.0))
-                .w_full()
-                .max_h(px(240.0))
-                .p(px(4.0))
-                .flex()
-                .flex_col()
-                .rounded(px(metrics.control_radius))
-                .border_1()
-                .border_color(if material_state.is_some() {
-                    rgba(0x00000000)
-                } else {
-                    rgb(palette.border)
-                })
-                .bg(if material_state.is_some() {
-                    rgba(0x00000000)
-                } else {
-                    rgb(palette.card)
-                });
-
-            if let Some(state) = material_state.clone() {
-                let hovered = Rc::new(Cell::new(false));
-                let state_hover = state.clone();
-                let state_down = state.clone();
-                let state_up = state.clone();
-                let state_out = state.clone();
-                let hovered_hover = hovered.clone();
-                let hovered_up = hovered.clone();
-                let focus_hover = focus.clone();
-                let focus_up = focus.clone();
-                let focus_out = focus.clone();
-                body = body
-                    .on_hover(cx.listener(move |_: &mut V, hovered_now, window, cx| {
-                        hovered_hover.set(*hovered_now);
-                        let next = if *hovered_now {
-                            MaterialSurfaceState::Hover
-                        } else if focus_hover.is_focused(window) {
-                            MaterialSurfaceState::Focus
-                        } else {
-                            MaterialSurfaceState::Idle
-                        };
-                        state_hover.animate(next, cx);
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |_: &mut V, _: &MouseDownEvent, _window, cx| {
-                            state_down.animate(MaterialSurfaceState::Press, cx);
-                        }),
-                    )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(move |_: &mut V, _: &MouseUpEvent, window, cx| {
-                            let next = if focus_up.is_focused(window) {
-                                MaterialSurfaceState::Focus
-                            } else if hovered_up.get() {
-                                MaterialSurfaceState::Hover
-                            } else {
-                                MaterialSurfaceState::Idle
-                            };
-                            state_up.animate(next, cx);
-                        }),
-                    )
-                    .on_mouse_up_out(
-                        MouseButton::Left,
-                        cx.listener(move |_: &mut V, _: &MouseUpEvent, window, cx| {
-                            let next = if focus_out.is_focused(window) {
-                                MaterialSurfaceState::Focus
-                            } else {
-                                MaterialSurfaceState::Idle
-                            };
-                            state_out.animate(next, cx);
-                        }),
-                    )
-                    .child(state.layer(metrics.control_radius));
-            }
-
-            for (index, option) in options.iter().enumerate() {
-                let is_selected = selected_index == Some(index);
-                let pick = on_select.clone();
-                let mut row = div()
-                    .id(sub_id(&trigger_id, &format!("option:{index}")))
-                    .h(px(32.0))
-                    .role(Role::ListBoxOption)
-                    .aria_label(option.clone())
-                    .aria_selected(is_selected)
-                    .flex_shrink_0()
-                    .px(px(8.0))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .rounded(px(metrics.control_radius))
-                    .text_size(px(metrics.body_size))
-                    .text_color(rgb(if is_selected {
-                        palette.text
-                    } else {
-                        palette.text_muted
-                    }))
-                    .hover(move |style| style.bg(rgb(palette.surface_hover)))
-                    .cursor_pointer()
-                    .child(option.clone());
-                if is_selected {
-                    row = row.bg(rgb(palette.surface_hover));
-                }
-                row = row.on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(
-                        move |view: &mut V,
-                              _event: &MouseDownEvent,
-                              window: &mut Window,
-                              cx: &mut Context<V>| {
-                            if let Some(pick) = pick.as_ref() {
-                                pick(view, index, window, cx);
+        if enabled {
+            let focus = self.focus.clone();
+            let click = self.on_toggle.clone();
+            let toggle = self.on_toggle.clone();
+            let preview = self.on_highlight;
+            let select = self.on_select.clone();
+            trigger = trigger
+                .cursor_pointer()
+                .tab_index(0)
+                .track_focus(&focus.clone().tab_stop(true))
+                .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
+                .relief_feedback_with_focus(
+                    palette,
+                    open,
+                    style.reduced,
+                    ReliefKind::Inscription,
+                    motion.clone(),
+                    &focus,
+                )
+                .on_mouse_down(MouseButton::Left, move |_, w, cx| focus.focus(w, cx))
+                .on_click(cx.listener(move |view, event: &ClickEvent, w, cx| {
+                    // The controlled combo handles Space and Enter on key-down.
+                    // Do not toggle twice when GPUI synthesizes a key-up click.
+                    if !matches!(event, ClickEvent::Keyboard(_))
+                        && let Some(toggle) = &click
+                    {
+                        toggle(view, w, cx);
+                    }
+                }))
+                .on_key_down(cx.listener(move |view, event: &KeyDownEvent, w, cx| {
+                    let key = event.keystroke.key.as_str();
+                    if event.keystroke.modifiers.modified() && key != "tab" {
+                        return;
+                    }
+                    let action = key_action(key, open, highlight, count);
+                    if action == Action::Ignore {
+                        return;
+                    }
+                    if key != "tab" {
+                        cx.stop_propagation();
+                    }
+                    match action {
+                        Action::Toggle if !event.is_held => {
+                            if open
+                                && preview.is_some()
+                                && matches!(key, "space" | "enter")
+                                && let Some(commit) = &select
+                            {
+                                commit(view, highlight.unwrap_or(0), w, cx);
+                            } else if let Some(toggle) = &toggle {
+                                toggle(view, w, cx);
                             }
-                        },
-                    ),
-                );
-                body = body.child(row);
-            }
-            popup = Some(body);
+                        }
+                        Action::Pick(index) if Some(index) != highlight => {
+                            if let Some(update) = preview.as_ref().or(select.as_ref()) {
+                                update(view, index, w, cx);
+                            }
+                        }
+                        _ => {}
+                    }
+                }));
+        } else {
+            trigger = trigger.opacity(0.48);
         }
-
-        let mut container = div()
-            .id(id)
+        let text = motion.lettering(label.clone(), ink, palette);
+        trigger = trigger
+            .when(open, |d| {
+                d.child(
+                    canvas(move |bounds, _, _| measure.set(bounds), |_, _, _, _| ())
+                        .absolute()
+                        .inset_0(),
+                )
+            })
+            .child(div().flex_1().min_w_0().child(motion.wrap(text)))
+            .child(chevron(motion, palette));
+        let mut root = div()
+            .id(self.id)
             .relative()
-            .w(px(width))
+            .w(px(self.width))
             .flex()
             .flex_col()
             .child(trigger);
-        if let Some(popup) = popup {
-            container = container.child(popup);
+        if open {
+            let focus = self.focus.clone();
+            let mut panel = div()
+                .id(sub_id(&trigger_id, "popup"))
+                .relative()
+                .role(Role::ListBox)
+                .aria_label(label)
+                .occlude()
+                .w(px(self.width))
+                .p(px(4.))
+                .rounded(px(metrics.control_radius))
+                .on_mouse_down(MouseButton::Left, move |_, w, cx| focus.focus(w, cx))
+                .on_mouse_down_out(cx.listener(move |view, event: &MouseDownEvent, w, cx| {
+                    // The trigger handles its own click, including drag-out cancellation.
+                    if !hit.get().contains(&event.position)
+                        && let Some(close) = &self.on_toggle
+                    {
+                        close(view, w, cx);
+                    }
+                }));
+            panel = style.surface(
+                panel,
+                sub_id(&trigger_id, "panel-glass"),
+                &self.focus,
+                self.material_state,
+                true,
+            );
+            let mut list = div()
+                .id(sub_id(&trigger_id, "choices"))
+                .max_h(px(232.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col();
+            for (index, option) in self.options.into_iter().enumerate() {
+                let select = self.on_select.clone();
+                let row = style
+                    .row(
+                        sub_id(&trigger_id, &format!("option:{index}")),
+                        Role::ListBoxOption,
+                        MenuItem::new(option),
+                        highlight == Some(index),
+                    )
+                    .on_click(cx.listener(move |view, _, w, cx| {
+                        if let Some(select) = &select {
+                            select(view, index, w, cx);
+                        }
+                    }));
+                list = list.child(row);
+            }
+            // Deferred painting clears surrounding scroll clips. The anchor
+            // can flip above the trigger without covering the trigger itself.
+            let button = Bounds::new(point(px(0.), px(0.)), size(px(self.width), px(HEIGHT)));
+            root = root.child(deferred(
+                anchored()
+                    .position_mode(AnchoredPositionMode::Local)
+                    .attach(button, Anchor::BottomLeft)
+                    .offset(point(px(0.), px(4.)))
+                    .child(panel.child(Choices { list, highlight })),
+            ));
         }
-        container
+        root
+    }
+}
+
+// Keep scrolling local to the open popup. Only move when the active index
+// changes, so hovering or repainting never cancels manual wheel scrolling.
+#[derive(gpui::IntoElement)]
+struct Choices {
+    list: Stateful<Div>,
+    highlight: Option<usize>,
+}
+
+impl gpui::RenderOnce for Choices {
+    fn render(self, window: &mut Window, _: &mut gpui::App) -> impl IntoElement {
+        let scroll = window.with_global_id("choices-viewport".into(), |id, window| {
+            window.with_element_state(
+                id,
+                |prior: Option<(gpui::ScrollHandle, Option<usize>)>, _| {
+                    let (handle, previous) = prior.unwrap_or_default();
+                    if self.highlight != previous
+                        && let Some(index) = self.highlight
+                    {
+                        handle.scroll_to_item(index);
+                    }
+                    (handle.clone(), (handle, self.highlight))
+                },
+            )
+        });
+        self.list.track_scroll(&scroll)
+    }
+}
+
+fn chevron(motion: ReliefMotion, palette: ControlPalette) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, w, _| {
+            let pose = motion.pose();
+            let mut cap = Cap::neutral(palette);
+            cap.pressure = pose.depth;
+            cap.hover = pose.hover;
+            cap.paint(bounds, 6., w);
+            let travel = if pose.reduced {
+                0.
+            } else {
+                0.3 * pose.depth + 0.4 * pose.press
+            };
+            let centre = bounds.center() + point(px(0.), px(travel));
+            let slope = px(1.95 * (1. - 2. * pose.selection));
+            let mut glyph = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+                line_width: 1.65,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..Default::default()
+            }));
+            glyph.move_to(centre + point(px(-4.), -slope));
+            glyph.line_to(centre + point(px(0.), slope));
+            glyph.line_to(centre + point(px(4.), -slope));
+            motion.paint_paths(w, &[glyph.build().ok()], palette.text, 1., palette);
+        },
+    )
+    .size(px(22.))
+    .flex_none()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    Ignore,
+    Toggle,
+    Pick(usize),
+}
+
+fn key_action(key: &str, open: bool, selected: Option<usize>, count: usize) -> Action {
+    use Action::*;
+    if count == 0 {
+        return Ignore;
+    }
+    let selected = selected.filter(|i| *i < count);
+    match key {
+        "space" | "enter" => Toggle,
+        "tab" | "escape" if open => Toggle,
+        "up" | "down" if !open => Toggle,
+        "up" if open => Pick(selected.map_or(0, |i| i.saturating_sub(1))),
+        "down" if open => Pick(selected.map_or(0, |i| (i + 1).min(count - 1))),
+        "home" if open => Pick(0),
+        "end" if open => Pick(count - 1),
+        _ => Ignore,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action::*, key_action};
+
+    #[test]
+    fn keys_open_close_and_clamp_without_selecting_on_escape() {
+        assert_eq!(key_action("down", false, Some(1), 3), Toggle);
+        assert_eq!(key_action("down", true, Some(1), 3), Pick(2));
+        assert_eq!(key_action("down", true, Some(2), 3), Pick(2));
+        assert_eq!(key_action("down", true, Some(8), 3), Pick(0));
+        assert_eq!(key_action("up", true, None, 3), Pick(0));
+        assert_eq!(key_action("end", true, None, 3), Pick(2));
+        assert_eq!(key_action("escape", true, Some(0), 3), Toggle);
+        assert_eq!(key_action("escape", false, Some(0), 3), Ignore);
+        assert_eq!(key_action("enter", false, None, 0), Ignore);
     }
 }

@@ -2,10 +2,9 @@ use std::rc::Rc;
 
 use forma_layout::{adaptive_is_wide, MorphLayout, MorphRect};
 use forma_theme::ControlPalette;
-use gpui::{AnyElement, Context, ElementId, Render, Window, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, ElementId, Render, Window, canvas, div, prelude::*, px, rgb};
 
-use crate::motion_clock::MotionClock;
-use crate::primitives::Shape;
+use crate::motion_clock::{MotionClock, morph_face};
 
 /// Two-pane layout with a continuous wide/stacked transition. The host owns
 /// the stage size; resizing retargets the shared main/side rects and the deck
@@ -19,6 +18,7 @@ pub struct AdaptiveStage {
     gap: f32,
     morph: MorphLayout,
     clock: MotionClock,
+    reduced: bool,
     palette: ControlPalette,
     main: Rc<dyn Fn() -> AnyElement>,
     side: Rc<dyn Fn() -> AnyElement>,
@@ -43,6 +43,7 @@ impl AdaptiveStage {
             gap: 16.0,
             morph: MorphLayout::new(),
             clock: MotionClock::new(),
+            reduced: false,
             palette,
             main: Rc::new(main),
             side: Rc::new(side),
@@ -70,9 +71,30 @@ impl AdaptiveStage {
     }
 
     pub fn set_width(&mut self, width: f32, cx: &mut Context<Self>) {
-        self.width = width.max(1.0);
+        let width = width.max(1.0);
+        if self.width == width {
+            return;
+        }
+        self.width = width;
         self.retarget();
+        self.clock.retargeted(&mut self.morph, self.reduced || cx.reduce_motion());
         cx.notify();
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced = reduced;
+        if reduced {
+            self.morph.finish();
+        }
+        self
+    }
+
+    pub fn set_reduced_motion(&mut self, reduced: bool, cx: &mut Context<Self>) {
+        if self.reduced != reduced {
+            self.reduced = reduced;
+            self.clock.retargeted(&mut self.morph, reduced || cx.reduce_motion());
+            cx.notify();
+        }
     }
 
     pub fn set_palette(&mut self, palette: ControlPalette, cx: &mut Context<Self>) {
@@ -118,6 +140,9 @@ impl AdaptiveStage {
         self.morph.add(1, side, 7.0);
         self.morph.retarget(0, main, 9.0, 1.0);
         self.morph.retarget(1, side, 7.0, 1.0);
+        if self.reduced {
+            self.morph.finish();
+        }
     }
 
     fn retarget(&mut self) {
@@ -126,9 +151,10 @@ impl AdaptiveStage {
         self.morph.retarget(1, side, 7.0, 1.0);
     }
 
-    fn pane(&self, rect: MorphRect, content: &Rc<dyn Fn() -> AnyElement>) -> AnyElement {
+    fn pane(&self, rect: MorphRect, exponent: f32, content: &Rc<dyn Fn() -> AnyElement>) -> AnyElement {
         let w = rect.w.max(1.0);
         let h = rect.h.max(1.0);
+        let palette = self.palette;
         div()
             .absolute()
             .left(px(rect.x))
@@ -136,35 +162,30 @@ impl AdaptiveStage {
             .w(px(w))
             .h(px(h))
             .overflow_hidden()
-            .child(
-                Shape::new(w, h, 9.0, self.palette.card)
-                    .into_element()
-                    .absolute()
-                    .top(px(0.0))
-                    .left(px(0.0)),
-            )
+            .child(canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| morph_face(palette, exponent, 0., 0., bounds, window),
+            ).absolute().inset_0())
             .child(div().relative().size_full().p(px(14.0)).child(content()))
             .into_any_element()
     }
 }
 
 impl Render for AdaptiveStage {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        self.clock
-            .tick(&mut self.morph, window, |morph, dt| morph.step(dt));
-        let main = self.morph.element(0).map(|element| element.rect());
-        let side = self.morph.element(1).map(|element| element.rect());
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let reduced = self.reduced || cx.reduce_motion();
+        self.clock.tick_morph(&mut self.morph, window, reduced);
         let mut root = div()
             .id(self.id.clone())
             .relative()
             .w(px(self.width))
             .h(px(self.height))
             .bg(rgb(self.palette.canvas));
-        if let Some(rect) = main {
-            root = root.child(self.pane(rect, &self.main));
+        if let Some(main) = self.morph.element(0) {
+            root = root.child(self.pane(main.rect(), main.exponent(), &self.main));
         }
-        if let Some(rect) = side {
-            root = root.child(self.pane(rect, &self.side));
+        if let Some(side) = self.morph.element(1) {
+            root = root.child(self.pane(side.rect(), side.exponent(), &self.side));
         }
         root
     }
@@ -202,5 +223,17 @@ mod tests {
         let stacked = stage.update(cx, |stage, _| stage.side_rect().unwrap());
         assert!(stacked.x < 1.0);
         assert!(stacked.y > 100.0);
+        stage.update(cx, |stage, cx| {
+            stage.set_width(1000., cx);
+            assert!(stage.advance(1. / 60.));
+            stage.set_reduced_motion(true, cx);
+            assert_eq!(stage.side_rect(), Some(wide));
+            assert!(!stage.advance(1. / 60.));
+            stage.set_width(600., cx);
+            assert_eq!(stage.side_rect(), Some(stage.targets().1));
+            stage.set_reduced_motion(false, cx);
+            stage.set_width(1000., cx);
+            assert!(stage.advance(1. / 60.));
+        });
     }
 }

@@ -65,18 +65,17 @@ impl Shelf {
         let mut note = if let Some(items) = playlists {
             let count = items.len();
             self.personal = Some(items);
-            format!(
-                "{} · 已同步 {count} 张歌单",
+            crate::ui_format!("{} · 已同步 {count} 张歌单", "{} · Playlists synced · {count}",
                 chrono::Local::now().format("%H:%M")
             )
         } else if let Some(previous) = &self.personal {
-            format!("歌单同步失败，保留上次的 {} 张", previous.len())
+            crate::ui_format!("歌单同步失败，保留上次的 {} 张", "Sync failed. Kept {} saved playlists.", previous.len())
         } else {
-            "歌单同步失败，请重试".to_owned()
+            crate::i18n::text("歌单同步失败，请重试", "Playlist sync failed. Try again.").to_owned()
         };
         if let Some(mut current) = feed {
             if current.partial {
-                note.push_str(" · 部分推荐未更新");
+                note.push_str(crate::i18n::text(" · 部分推荐未更新", " · Some recommendations are out of date"));
                 if current.daily_songs.is_empty() {
                     current.daily_songs = std::mem::take(&mut self.feed.daily_songs);
                 }
@@ -89,7 +88,7 @@ impl Shelf {
             }
             self.feed = current;
         } else {
-            note.push_str(" · 推荐未更新");
+            note.push_str(crate::i18n::text(" · 推荐未更新", " · Recommendations are out of date"));
         }
         note
     }
@@ -190,20 +189,20 @@ impl SourceWorker {
         }
         let omni = self.omni.clone();
         if !omni.providers().iter().any(|&(id, _)| id == provider) {
-            scope.error("此版本未安装该音源");
+            scope.error(crate::i18n::text("此版本未安装该音源", "This source isn’t installed in this build"));
             return true;
         }
         self.closing.retain(|_, gate| gate.has_changed().is_ok());
         let closing = self.closing.get(&provider).cloned();
         if action == SourceAction::Logout {
             if closing.is_some() {
-                scope.error("正在退出此音源，请稍后重试");
+                scope.error(crate::i18n::text("正在退出此音源，请稍后重试", "Signing out of this source. Try again shortly."));
                 return true;
             }
             // Delete the durable credential before any network wait. Removing
             // an account and immediately closing the app must not resurrect it.
             if omni.forget_session(&provider).is_err() {
-                scope.error("系统凭据未能清除，请稍后重试");
+                scope.error(crate::i18n::text("系统凭据未能清除，请稍后重试", "Couldn’t remove saved credentials. Try again."));
                 return true;
             }
             let (done, gate) = watch::channel(());
@@ -214,7 +213,7 @@ impl SourceWorker {
                 tokio::pin!(logout);
                 if timeout(NETWORK, &mut logout).await.is_err() {
                     scope.emit(Evt::SignedOut);
-                    scope.error("本机登录已清除，平台退出请求仍在等待响应");
+                    scope.error(crate::i18n::text("本机登录已清除，平台退出请求仍在等待响应", "Signed out on this device. Waiting for the service to confirm."));
                     // The NetEase provider releases its in-memory token after
                     // its request finishes, including on transport failures.
                     let _ = logout.await;
@@ -237,7 +236,7 @@ impl SourceWorker {
             if let Some(mut gate) = closing
                 && timeout(NETWORK, gate.changed()).await.is_err()
             {
-                scope.error("此音源仍在退出，请稍后重试");
+                scope.error(crate::i18n::text("此音源仍在退出，请稍后重试", "Still signing out. Try again shortly."));
                 return;
             }
             if let Some(polls) = polls {
@@ -253,7 +252,7 @@ impl SourceWorker {
                         return;
                     }
                     Err(_) => {
-                        scope.error("未能读取系统中保存的登录信息，请重新扫码");
+                        scope.error(crate::i18n::text("未能读取系统中保存的登录信息，请重新扫码", "Couldn’t read saved credentials. Scan the code again."));
                         return;
                     }
                 }
@@ -277,7 +276,7 @@ impl SourceWorker {
         let Some(c) = collection else {
             self.scope.emit(Evt::Songs {
                 key,
-                songs: Err("歌单已更新，请重新选择".into()),
+                songs: Err(crate::i18n::text("歌单已更新，请重新选择", "Playlist updated. Select it again.").into()),
             });
             return;
         };
@@ -291,8 +290,8 @@ impl SourceWorker {
                     .filter_map(song)
                     .filter(|track| track.provider == c.provider)
                     .collect()),
-                Ok(Err(_)) => Err("无法打开歌单，请检查登录状态".into()),
-                Err(_) => Err("读取歌单超时，请重试".into()),
+                Ok(Err(_)) => Err(crate::i18n::text("无法打开歌单，请检查登录状态", "Can’t open playlist. Check your sign-in status.").into()),
+                Err(_) => Err(crate::i18n::text("读取歌单超时，请重试", "Playlist request timed out. Try again.").into()),
             };
             scope.emit(Evt::Songs { key, songs });
         }));
@@ -300,7 +299,7 @@ impl SourceWorker {
 
     pub(super) fn like(&self, rt: &Runtime, provider: String, id: String, liked: bool) {
         if provider != self.provider || !valid_online_id(&provider, &id) {
-            self.scope.error("请先切换到歌曲所属的音源");
+            self.scope.error(crate::i18n::text("请先切换到歌曲所属的音源", "Switch to this track’s source first"));
             return;
         }
         let omni = self.omni.clone();
@@ -323,15 +322,15 @@ async fn login(omni: &Omni, provider: &str, scope: &Scope, mut polls: queue::Rec
     let mut qr = match timeout(NETWORK, omni.login_qr(provider)).await {
         Ok(Ok(qr)) if qr.width > 0 && qr.browser.is_none() && !qr.key.is_empty() => qr,
         Ok(Ok(_)) => {
-            scope.error("此平台未返回可用的扫码登录方式");
+            scope.error(crate::i18n::text("此平台未返回可用的扫码登录方式", "This service did not provide a sign-in code"));
             return false;
         }
         Ok(Err(e)) => {
-            scope.error(&format!("未取得登录码 · {}，请稍后刷新", issue(&e)));
+            scope.error(&crate::ui_format!("未取得登录码 · {}，请稍后刷新", "Couldn’t get a sign-in code · {}. Refresh to retry.", issue(&e)));
             return false;
         }
         Err(_) => {
-            scope.error("获取登录二维码超时，请刷新重试");
+            scope.error(crate::i18n::text("获取登录二维码超时，请刷新重试", "Sign-in request timed out. Refresh the QR code."));
             return false;
         }
     };
@@ -373,7 +372,7 @@ async fn login(omni: &Omni, provider: &str, scope: &Scope, mut polls: queue::Rec
                 let saved = omni.save_session(provider).is_ok();
                 scope.emit(Evt::State(LoginState::Confirmed));
                 if !saved {
-                    scope.error("已登录，但本机未能保存凭据");
+                    scope.error(crate::i18n::text("已登录，但本机未能保存凭据", "Signed in, but credentials couldn’t be saved on this device"));
                 }
                 return true;
             }
@@ -408,11 +407,11 @@ async fn sync_home(
             return;
         }
         Ok(Err(_)) => {
-            scope.error("无法读取在线账号，请检查网络或重新同步");
+            scope.error(crate::i18n::text("无法读取在线账号，请检查网络或重新同步", "Couldn’t load your account. Check your connection and sync again."));
             return;
         }
         Err(_) => {
-            scope.error("同步账号超时，请稍后重试");
+            scope.error(crate::i18n::text("同步账号超时，请稍后重试", "Account sync timed out. Try again later."));
             return;
         }
     };

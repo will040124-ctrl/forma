@@ -90,6 +90,7 @@ fn profile_library_frames() {
                     CollectionView::Albums,
                     QualityFilter::All,
                 ),
+                ("songs", Some(1), CollectionView::Albums, QualityFilter::All),
                 ("queue", Some(0), CollectionView::Albums, QualityFilter::All),
             ] {
                 handle
@@ -97,6 +98,7 @@ fn profile_library_frames() {
                         if let Some(index) = page {
                             s.open_canvas_page(index, cx);
                         }
+                        s.library_nav.songs = name == "songs";
                         s.collection_view = view;
                         s.quality_filter = filter;
                         for _ in 0..80 {
@@ -125,6 +127,22 @@ fn profile_library_frames() {
                     }
                 })
                 .unwrap();
+                if std::env::var_os("FORMA_PROFILE_GPU").is_some() {
+                    any.update(cx, |_, win, _| {
+                        println!("{name} GPUI quads={}", win.painted_quads().len());
+                        // End-to-end submission + blocking staging copy. This deliberately
+                        // includes readback. It is not the frame rate of a visible window.
+                        let mut readback = Vec::with_capacity(24);
+                        for i in 0..27 {
+                            let start = Instant::now();
+                            let image = win.render_to_image().unwrap();
+                            if i >= 3 { readback.push(start.elapsed().as_secs_f64() * 1000.); }
+                            std::hint::black_box(image);
+                        }
+                        readback.sort_by(f64::total_cmp);
+                        println!("{name} GPU+readback n=24 P50={:.3}ms P95={:.3}ms", readback[11], readback[22]);
+                    }).unwrap();
+                }
                 times.sort_by(f64::total_cmp);
                 println!(
                     "{name} CPU layout n={} P50={:.3}ms P95={:.3}ms P99={:.3}ms",

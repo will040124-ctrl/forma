@@ -14,6 +14,9 @@ pub(crate) struct Analysis {
     key: Option<(u64, u64)>,
     requested: Option<Instant>,
     pub(crate) ready: Option<Arc<MusicMap>>,
+    // A slow analysis can inform an explicitly opened preview without
+    // moving previously scheduled cuts in an ongoing live performance.
+    pub(crate) preview: Option<Arc<MusicMap>>,
 }
 
 pub(crate) fn cache_path(dir: &Path, path: &Path, start: f64, duration: f64) -> Option<PathBuf> {
@@ -101,17 +104,22 @@ impl AppState {
         // Online playback and tracks outside the analysis window still
         // have a decoder clock. Give the edit its bounds before any return.
         if cfg!(all(windows, feature = "cinema-preview"))
-            && matches!(self.lyric_style,
-                LyricStyle::Coast | LyricStyle::Roma | LyricStyle::Orbit | LyricStyle::Journal)
+            && matches!(
+                self.lyric_style,
+                LyricStyle::Coast | LyricStyle::Roma | LyricStyle::Orbit | LyricStyle::Journal
+            )
         {
             let duration = self.transport_duration();
             if let Some(stage) = &mut self.lyric {
-                stage.attach_transport(duration, self.lyric_sources.preferences.offset_ms);
+                stage.attach_transport(duration, self.lyric_sources.preferences.source().offset_ms);
             }
         }
         let key = (song, self.playback_generation);
         let enabled = (self.lyric_style.uses_rhythm()
-            || self.lyric_style == LyricStyle::Roma)
+            || self.lyric_style == LyricStyle::Roma
+            || self.scenes.editing()
+            || (self.scenes.prefs.director != crate::scene_engine::performance::Mode::Original
+                && matches!(self.lyric_style, LyricStyle::Doom | LyricStyle::Nebbia)))
             && !self.reduced
             && self.now_online.is_none()
             && self.pending_online.is_none()
@@ -131,11 +139,13 @@ impl AppState {
         if self.analysis.key == Some(key) {
             // Sidecars and manual lyric replacements may arrive after the map.
             if let (Some(stage), Some(map)) = (&mut self.lyric, &self.analysis.ready) {
-                stage.attach_music(map, self.lyric_sources.preferences.offset_ms);
+                stage.attach_music(map, self.lyric_sources.preferences.source().offset_ms);
             }
             return;
         }
-        if !self.snap.playing || !self.snapshot_matches_track(&self.snap) {
+        if (!self.snap.playing && !self.scenes.editing())
+            || !self.snapshot_matches_track(&self.snap)
+        {
             return;
         }
         if let Some(index) = self.selected {
@@ -153,16 +163,19 @@ impl AppState {
     ) {
         // A late analysis can inform later plays, never recut an ongoing scene.
         let key = (self.stage_song_id(), self.playback_generation);
-        if self.selected == Some(index)
-            && self.analysis.key == Some(key)
-            && self
-                .analysis
-                .requested
-                .take()
-                .is_some_and(|t| t.elapsed() <= Duration::from_millis(1500))
-        {
+        if self.selected != Some(index) || self.analysis.key != Some(key) {
+            return;
+        }
+        let early = self
+            .analysis
+            .requested
+            .take()
+            .is_some_and(|t| t.elapsed() <= Duration::from_millis(1500));
+        if early || !self.snap.playing {
             self.analysis.ready = Some(map);
             self.update_music_map(key.0, cx);
+        } else {
+            self.analysis.preview = Some(map);
         }
     }
 }

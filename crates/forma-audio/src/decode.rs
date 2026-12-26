@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::codecs::audio::{AudioCodecId, well_known::*};
+use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 pub use symphonia::core::io::MediaSource;
@@ -22,6 +23,24 @@ pub struct AudioSpec {
     /// Source sample precision, or zero when the source has no known PCM bit depth.
     pub bit_depth: u16,
     pub codec: String,
+}
+
+impl AudioSpec {
+    /// Source encoding only. This says nothing about output precision,
+    /// resampling or whether the active path is bit-transparent.
+    pub fn is_lossless(&self) -> bool {
+        let codec = self.codec.to_ascii_uppercase();
+        if matches!(codec.as_str(), "FLAC" | "ALAC") {
+            return true;
+        }
+        if let Some(rate) = codec.strip_prefix("DSD") {
+            return rate.trim_end_matches('K').parse::<u32>().is_ok_and(|r| r > 0);
+        }
+        let Some(pcm) = codec.strip_prefix("PCM_") else { return false };
+        let pcm = pcm.strip_suffix("_PLANAR").unwrap_or(pcm);
+        let kind = pcm.strip_suffix("LE").or_else(|| pcm.strip_suffix("BE")).unwrap_or(pcm);
+        matches!(kind, "S8" | "S16" | "S24" | "S32" | "U8" | "U16" | "U24" | "U32" | "F32" | "F64")
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -51,9 +70,26 @@ pub struct StreamInput {
     pub open_source: Option<StreamSourceFactory>,
 }
 
-fn open_reader(path: &Path) -> Result<(Box<dyn FormatReader>, AudioSpec, f64), DecodeError> {
+struct Opened {
+    reader: Box<dyn FormatReader>,
+    probe: Probe,
+    edit: Option<(u64, u64)>,
+}
+
+fn open_reader(path: &Path) -> Result<Opened, DecodeError> {
     let file = File::open(path).map_err(|e| DecodeError::Io(e.to_string()))?;
-    probe_reader(path, Box::new(file))
+    let mut opened = probe_reader(path, Box::new(file))?;
+    if opened.reader.format_info().short_name == "isomp4"
+        && let Some(track) = opened.reader.default_track(TrackType::Audio)
+        && let Some(frames) = track.num_frames
+        && let Some((offset, length)) = crate::mp4_edit::audible_span(
+            path, track.id, opened.probe.spec.sample_rate, frames,
+        )
+    {
+        opened.probe.duration = length as f64 / f64::from(opened.probe.spec.sample_rate);
+        opened.edit = Some((offset, length));
+    }
+    Ok(opened)
 }
 
 fn is_integer_pcm(codec: AudioCodecId) -> bool {
@@ -68,7 +104,17 @@ fn has_pcm_precision(codec: AudioCodecId) -> bool {
         || matches!(codec, CODEC_ID_FLAC | CODEC_ID_ALAC | CODEC_ID_WAVPACK)
 }
 
-fn probe_reader(path: &Path, source: Box<dyn MediaSource>) -> Result<(Box<dyn FormatReader>, AudioSpec, f64), DecodeError> {
+fn codecs() -> &'static CodecRegistry {
+    static REGISTRY: std::sync::OnceLock<CodecRegistry> = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        let mut registry = CodecRegistry::new();
+        symphonia::default::register_enabled_codecs(&mut registry);
+        registry.register_audio_decoder::<symphonia_adapter_libopus::OpusDecoder>();
+        registry
+    })
+}
+
+fn probe_reader(path: &Path, source: Box<dyn MediaSource>) -> Result<Opened, DecodeError> {
     let mss = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
@@ -80,35 +126,73 @@ fn probe_reader(path: &Path, source: Box<dyn MediaSource>) -> Result<(Box<dyn Fo
     let track = reader.default_track(TrackType::Audio).ok_or(DecodeError::Unsupported)?;
     let params = track.codec_params.as_ref().ok_or(DecodeError::Unsupported)?;
     let ap = params.audio().ok_or(DecodeError::Unsupported)?;
-    let sample_rate = ap.sample_rate.unwrap_or(44100);
+    let decoder = codecs().get_audio_decoder(ap.codec).ok_or(DecodeError::Unsupported)?;
+    let sample_rate = ap.sample_rate.filter(|rate| *rate > 0).ok_or(DecodeError::Unsupported)?;
+    let channels = ap.channels.as_ref().map(|c| c.count() as u16)
+        .filter(|n| *n > 0).ok_or(DecodeError::Unsupported)?;
+    if ap.codec == CODEC_ID_OPUS && channels > 2 {
+        return Err(DecodeError::Decode("opus: unsupported number of channels".into()));
+    }
     let spec = AudioSpec {
         sample_rate,
-        channels: ap.channels.as_ref().map(|c| c.count() as u16).unwrap_or(2),
-        bit_depth: if has_pcm_precision(ap.codec) {
+        channels,
+        bit_depth: if ap.codec == CODEC_ID_ALAC {
+            // MP4 sample descriptions may carry the container width or none.
+            // Read the same source precision the ALAC decoder will use.
+            ap.extra_data.as_deref()
+                .and_then(|buf| symphonia_common::apple::audio::alac::MagicCookie::read(buf).ok())
+                .map_or(0, |cookie| u16::from(cookie.bit_depth))
+        } else if (CODEC_ID_PCM_F32LE..=CODEC_ID_PCM_F32BE_PLANAR).contains(&ap.codec) {
+            32
+        } else if (CODEC_ID_PCM_F64LE..=CODEC_ID_PCM_F64BE_PLANAR).contains(&ap.codec) {
+            64
+        } else if has_pcm_precision(ap.codec) {
             ap.bits_per_sample.and_then(|bits| u16::try_from(bits).ok()).unwrap_or(0)
         } else {
             0
         },
-        codec: symphonia::default::get_codecs().get_audio_decoder(ap.codec)
-            .map(|decoder| decoder.codec.info.short_name.to_ascii_uppercase())
-            .unwrap_or_else(|| format!("Codec {}", ap.codec)),
+        codec: decoder.codec.info.short_name.to_ascii_uppercase(),
+    };
+    let delay = if reader.format_info().short_name == "ogg" && ap.codec == CODEC_ID_OPUS {
+        u64::from(track.delay.unwrap_or_default())
+    } else {
+        0
     };
     let duration = match track.num_frames {
-        Some(n) => n as f64 / sample_rate as f64,
+        Some(n) => n.saturating_sub(delay) as f64 / sample_rate as f64,
         None => match (track.time_base, track.duration) {
             (Some(tb), Some(d)) => tb.calc_duration(d).map(|t| t.as_secs_f64()).unwrap_or(0.0),
             _ => 0.0,
         },
     };
-    Ok((reader, spec, duration))
+    Ok(Opened { reader, probe: Probe { spec, duration }, edit: None })
 }
 
 pub fn probe(path: &Path) -> Result<Probe, DecodeError> {
     if crate::dsd::is_dsd_path(path) {
         return crate::dsd::probe_dsd(path);
     }
-    let (_, spec, duration) = open_reader(path)?;
-    Ok(Probe { spec, duration })
+    Ok(open_reader(path)?.probe)
+}
+
+struct FrameWindow {
+    /// Time between container zero and the first audible sample.
+    delay: u64,
+    preroll: u64,
+    discard: u64,
+    cursor: u64,
+    length: Option<u64>,
+    verify_length: bool,
+    gain: f32,
+}
+
+impl FrameWindow {
+    fn end_of_input(&self) -> Result<bool, DecodeError> {
+        if self.verify_length && self.length.is_some_and(|n| self.cursor < n) {
+            return Err(DecodeError::Decode("incomplete audio payload".into()));
+        }
+        Ok(true)
+    }
 }
 
 enum DecoderInner {
@@ -117,6 +201,7 @@ enum DecoderInner {
         decoder: Box<dyn AudioDecoder>,
         track_id: u32,
         scratch: Vec<f32>,
+        window: FrameWindow,
     },
     Dsd(crate::dsd::DsdDecoder),
 }
@@ -143,8 +228,7 @@ impl Decoder {
                 stream_read: None,
             });
         }
-        let (reader, spec, duration) = open_reader(path)?;
-        Self::from_reader(reader, spec, duration, None)
+        Self::from_reader(open_reader(path)?, None)
     }
 
     /// Open a local or progressive audio input without an output device.
@@ -157,12 +241,13 @@ impl Decoder {
             probing: AtomicBool::new(true),
             linear_seek: AtomicBool::new(false),
         });
-        let (reader, spec, duration) = probe_reader(path, open_source(stream.clone()))?;
+        let opened = probe_reader(path, open_source(stream.clone()))?;
         stream.probing.store(false, Ordering::Release);
-        Self::from_reader(reader, spec, duration, Some(stream))
+        Self::from_reader(opened, Some(stream))
     }
 
-    fn from_reader(reader: Box<dyn FormatReader>, spec: AudioSpec, duration: f64, stream_read: Option<Arc<StreamReadState>>) -> Result<Self, DecodeError> {
+    fn from_reader(opened: Opened, stream_read: Option<Arc<StreamReadState>>) -> Result<Self, DecodeError> {
+        let Opened { reader, probe: Probe { spec, duration }, edit } = opened;
         let track = reader.default_track(TrackType::Audio).ok_or(DecodeError::Unsupported)?;
         let track_id = track.id;
         let params = track.codec_params.as_ref().ok_or(DecodeError::Unsupported)?;
@@ -171,8 +256,43 @@ impl Decoder {
             && (1..=24).contains(&spec.bit_depth)
             && ap.sample_rate.is_some()
             && ap.channels.is_some();
-        let decoder = symphonia::default::get_codecs()
-            .make_audio_decoder(ap, &AudioDecoderOptions::default())
+        let mut params = ap.clone();
+        let mut window = FrameWindow {
+            delay: 0, preroll: 0, discard: 0, cursor: 0, length: None, gain: 1.,
+            verify_length: stream_read.is_none() && has_pcm_precision(ap.codec),
+        };
+        if window.verify_length {
+            window.length = track.num_frames.filter(|n| *n > 0);
+        }
+        // Prime overlap/bit-reservoir state from earlier packets on local
+        // seeks. Unindexed progressive inputs must not trigger extra requests.
+        if stream_read.is_none() && matches!(ap.codec, CODEC_ID_MP3 | CODEC_ID_AAC | CODEC_ID_VORBIS) {
+            window.preroll = u64::from(spec.sample_rate) / 5;
+        }
+        if ap.codec == CODEC_ID_OPUS && reader.format_info().short_name == "ogg" {
+            // The Ogg granule includes pre-skip. libopus' adapter only
+            // applies it on the initial open, so own it across all seeks.
+            let extra = params.extra_data.take().ok_or(DecodeError::Unsupported)?;
+            let mut header = symphonia::core::io::BufReader::new(&extra);
+            let head = symphonia_common::xiph::audio::opus::OpusHead::read(&mut header, 1)
+                .map_err(|e| DecodeError::Decode(e.to_string()))?;
+            window.delay = u64::from(head.pre_skip);
+            window.discard = window.delay;
+            window.preroll = 3_840; // 80 ms at the Ogg Opus clock of 48 kHz.
+            window.gain = 10_f32.powf(f32::from(head.gain) / (20. * 256.));
+        }
+        if reader.format_info().short_name == "isomp4" {
+            // Respect the last sample's declared duration. Also avoid
+            // exhausting the MP4 atom iterator, which must remain seekable.
+            window.length = track.num_frames.filter(|n| *n > 0);
+            if let Some((delay, length)) = edit {
+                window.delay = delay;
+                window.discard = delay;
+                window.length = Some(length);
+            }
+        }
+        let decoder = codecs()
+            .make_audio_decoder(&params, &AudioDecoderOptions::default())
             .map_err(|e| DecodeError::Decode(e.to_string()))?;
         Ok(Self {
             inner: DecoderInner::Symphonia {
@@ -180,6 +300,7 @@ impl Decoder {
                 decoder,
                 track_id,
                 scratch: Vec::new(),
+                window,
             },
             spec,
             exact_pcm,
@@ -228,14 +349,18 @@ impl Decoder {
 
     /// Appends interleaved f32; returns true at end of stream.
     pub fn next_chunk(&mut self, out: &mut Vec<f32>) -> Result<bool, DecodeError> {
+        let mut corrupt_packets = 0;
         match &mut self.inner {
             DecoderInner::Dsd(dsd) => dsd.next_chunk(out),
-            DecoderInner::Symphonia { reader, decoder, track_id, scratch } => loop {
+            DecoderInner::Symphonia { reader, decoder, track_id, scratch, window } => loop {
+                if window.length.is_some_and(|n| window.cursor >= n) {
+                    return Ok(true);
+                }
                 let packet = match reader.next_packet() {
                     Ok(Some(p)) => p,
-                    Ok(None) => return Ok(true),
+                    Ok(None) => return window.end_of_input(),
                     Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                        return Ok(true)
+                        return window.end_of_input();
                     }
                     Err(e) => return Err(DecodeError::Decode(e.to_string())),
                 };
@@ -244,14 +369,47 @@ impl Decoder {
                 }
                 let buf = match decoder.decode(&packet) {
                     Ok(b) => b,
-                    Err(SymError::DecodeError(_)) => continue,
+                    // Some lossy codecs need a packet to recover overlap or
+                    // bit-reservoir history. Never spin through a broken file
+                    // or hide a hole in a local lossless recording.
+                    Err(SymError::DecodeError(_)) if !window.verify_length && corrupt_packets < 8 => {
+                        corrupt_packets += 1;
+                        continue;
+                    }
                     Err(e) => return Err(DecodeError::Decode(e.to_string())),
                 };
                 // 0.6's copy_to_vec_interleaved *replaces* the destination, so copy
                 // into a reusable scratch buffer and append ourselves.
                 scratch.clear();
                 buf.copy_to_vec_interleaved::<f32>(scratch);
-                out.extend_from_slice(scratch);
+                // Vorbis consumes the first packet after reset to initialize
+                // its overlap window. That packet advances time but has no PCM.
+                if scratch.is_empty() && decoder.codec_params().codec == CODEC_ID_VORBIS {
+                    window.discard = window.discard.saturating_sub(packet.dur.get());
+                    continue;
+                }
+                // The demuxer lands on a packet boundary. Discard whole source
+                // frames, including across packets, before DSP or metering.
+                let channels = usize::from(self.spec.channels.max(1));
+                let skip = window.discard.min((scratch.len() / channels) as u64);
+                window.discard -= skip;
+                let remaining = &mut scratch[skip as usize * channels..];
+                if remaining.is_empty() {
+                    continue;
+                }
+                let available = (remaining.len() / channels) as u64;
+                let frames = window.length.map_or(available, |n| available.min(n - window.cursor));
+                let remaining = &mut remaining[..frames as usize * channels];
+                if window.gain != 1. {
+                    for sample in remaining.iter_mut() {
+                        *sample *= window.gain;
+                    }
+                }
+                if remaining.iter().any(|sample| !sample.is_finite()) {
+                    return Err(DecodeError::Decode("non-finite audio sample".into()));
+                }
+                out.extend_from_slice(remaining);
+                window.cursor += frames;
                 return Ok(false);
             },
         }
@@ -261,13 +419,20 @@ impl Decoder {
         self.seek_position(secs).map(|_| ())
     }
 
-    /// Seek and return the actual timestamp of the next packet. Clients
-    /// analysing a subtrack can then discard its leading partial packet.
+    /// Return the time of the next frame delivered by next_chunk. An input
+    /// that can only seek forward to a later packet reports that later time.
     pub fn seek_position(&mut self, secs: f64) -> Result<f64, DecodeError> {
+        if !secs.is_finite() {
+            return Err(DecodeError::Unsupported);
+        }
+        let secs = secs.max(0.);
         match &mut self.inner {
             DecoderInner::Dsd(dsd) => dsd.seek(secs),
-            DecoderInner::Symphonia { reader, decoder, track_id, .. } => {
-                let time = Time::try_from_secs_f64(secs.max(0.0)).ok_or(DecodeError::Unsupported)?;
+            DecoderInner::Symphonia { reader, decoder, track_id, window, .. } => {
+                let rate = f64::from(self.spec.sample_rate.max(1));
+                let target = ((secs * rate).round() as u64).saturating_add(window.delay);
+                let from = target.saturating_sub(window.preroll) as f64 / rate;
+                let time = Time::try_from_secs_f64(from).ok_or(DecodeError::Unsupported)?;
                 let mode = if let Some(stream) = &self.stream_read {
                     stream.linear_seek.store(reader.format_info().short_name == "flac", Ordering::Release);
                     SeekMode::Coarse
@@ -280,9 +445,13 @@ impl Decoder {
                 }
                 let seeked = result.map_err(|e| DecodeError::Decode(e.to_string()))?;
                 decoder.reset();
-                Ok(reader.tracks().iter().find(|track| track.id == *track_id).and_then(|track| track.time_base)
+                let reached = reader.tracks().iter().find(|track| track.id == *track_id).and_then(|track| track.time_base)
                     .and_then(|base| base.calc_time(seeked.actual_ts))
-                    .map_or(secs, |time| time.as_secs_f64()))
+                    .map_or(from, |time| time.as_secs_f64());
+                let first = (reached * rate).round() as u64;
+                window.discard = target.saturating_sub(first);
+                window.cursor = target.max(first).saturating_sub(window.delay);
+                Ok(window.cursor as f64 / rate)
             }
         }
     }
@@ -338,10 +507,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "manual analysis of the local MP3"]
+    #[ignore = "requires an MP3 in FORMA_SAMPLE_MP3"]
     fn analyze_local_mp3() {
-        let p = std::path::Path::new(r"D:\Forma_UI\target\hifi-testlib\藤井風 - 帰ろう.mp3");
-        let mut d = Decoder::open(p).unwrap();
+        let p = std::env::var_os("FORMA_SAMPLE_MP3").expect("set FORMA_SAMPLE_MP3");
+        let mut d = Decoder::open(std::path::Path::new(&p)).unwrap();
         let ch = d.spec().channels as usize;
         println!("spec={:?} duration={}", d.spec(), d.duration());
         let mut chunk = Vec::new();
@@ -371,12 +540,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "times a seek on the cached online FLAC"]
+    #[ignore = "requires a long FLAC in FORMA_SAMPLE_FLAC"]
     fn time_flac_seek() {
-        let p = std::path::Path::new(
-            r"D:\Forma_UI\target\hifi-testlib\.forma-online\audio\netease-108245-hires.flac",
-        );
-        let mut d = Decoder::open(p).unwrap();
+        let p = std::env::var_os("FORMA_SAMPLE_FLAC").expect("set FORMA_SAMPLE_FLAC");
+        let mut d = Decoder::open(std::path::Path::new(&p)).unwrap();
         for target in [30.0, 120.0, 200.0] {
             let started = std::time::Instant::now();
             let result = d.seek(target);

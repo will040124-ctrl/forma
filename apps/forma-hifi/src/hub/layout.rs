@@ -1,12 +1,18 @@
 //! Modular 12-column-inspired snap layout, semantic workspace presets, and
 //! persisted user customization for the Spatial Hub canvas.
 
+use crate::i18n::text as phrase;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 use super::{ENTITY_COUNT, RECOMMENDATIONS, SEARCH};
 
 /// Card names used in edit mode and hidden-card restore chips.
+pub fn card_labels() -> [&'static str; ENTITY_COUNT] {
+    let english = ["Queue", "Library", "Now playing", "Audio", "Featured", "Quick search"];
+    std::array::from_fn(|index| phrase(CARD_LABELS[index], english[index]))
+}
+
 pub const CARD_LABELS: [&str; ENTITY_COUNT] = [
     "播放队列",
     "本地音乐库",
@@ -29,9 +35,9 @@ impl WorkspacePreset {
 
     pub fn label_zh(self) -> &'static str {
         match self {
-            Self::Listening => "听歌桌",
-            Self::Studio => "仪表台",
-            Self::Focus => "极简",
+            Self::Listening => phrase("听歌桌", "Listen"),
+            Self::Studio => phrase("仪表台", "Studio"),
+            Self::Focus => phrase("极简", "Focus"),
         }
     }
 
@@ -71,9 +77,9 @@ impl CardSize {
 
     pub fn label_zh(self) -> &'static str {
         match self {
-            Self::Compact => "紧凑",
-            Self::Standard => "标准",
-            Self::Wide => "宽幅",
+            Self::Compact => phrase("紧凑", "Compact"),
+            Self::Standard => phrase("标准", "Standard"),
+            Self::Wide => phrase("宽幅", "Wide"),
         }
     }
 

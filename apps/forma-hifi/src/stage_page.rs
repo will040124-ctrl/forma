@@ -11,7 +11,7 @@ use crate::visual::{clock, cover_image, Spectrum};
 pub fn chain_text(snap: &Snapshot) -> String {
     if snap.bit_perfect {
         format!(
-            "bit-perfect · {} 解码 → 环形缓冲 {:.2} s → WASAPI 独占 {} kHz / {} bit",
+            "符合直通条件 · {} 解码 → 环形缓冲 {:.2} s → WASAPI 独占 {} kHz / {} bit",
             snap.spec.codec,
             snap.buffered,
             snap.output_rate / 1000,
@@ -106,19 +106,50 @@ impl AppState {
             .iter()
             .map(|t| ListItem::new(t.title.clone()).secondary(t.artist.clone()).trailing(clock(t.duration)))
             .collect();
+        let viewport = (self.vh - 200.0).max(200.0);
+        let rows = forma_ui::VirtualList::new(queue_items.len(), 40., 4.);
+        let model = window.use_keyed_state("hifi:stage.queue.scroll", cx, |_, _| {
+            forma_ui::ScrollModel::new(viewport, rows.total_extent())
+        });
+        let scroll = model.update(cx, |s, _| {
+            s.set_viewport(viewport);
+            s.set_content(rows.total_extent());
+            *s
+        });
+        let wheel = model.clone();
+        let keys = model.clone();
         let queue = ListControl::<Self>::new(
             ElementId::Name("hifi:stage.queue".into()),
             queue_items,
-            forma_ui::ScrollModel::new(300.0, self.tracks.len() as f32 * 44.0),
+            scroll,
             &queue_focus,
-            |_this, _delta, _window, _cx| {},
+            move |_, delta, _, cx| wheel.update(cx, |s, cx| {
+                let before = s.offset;
+                s.scroll_by(delta);
+                if s.offset != before { cx.notify(); }
+            }),
             |this, row, _window, cx| this.play_index(row, cx),
-            |_this, _event, _window, _cx| {},
-            |_this, _ratio, _window, _cx| {},
+            move |_, event, _, cx| keys.update(cx, |s, cx| {
+                let before = s.offset;
+                match event.keystroke.key.as_str() {
+                    "up" => s.scroll_by(-rows.offset_for(1)),
+                    "down" => s.scroll_by(rows.offset_for(1)),
+                    "home" => s.scroll_to(0.),
+                    "end" => s.scroll_to(s.max_offset()),
+                    _ => return,
+                }
+                if s.offset != before { cx.notify(); }
+            }),
+            move |_, ratio, _, cx| model.update(cx, |s, cx| {
+                let before = s.offset;
+                s.scroll_to(ratio * s.max_offset());
+                if s.offset != before { cx.notify(); }
+            }),
         )
         .selected(self.selected)
-        .size(300.0, (self.vh - 200.0).max(200.0))
-        .row_height(40.0, 4.0)
+        .reduced_motion(self.reduced)
+        .size(300.0, viewport)
+        .row_height(rows.item_extent, rows.gap)
         .into_element(palette, metrics, cx);
 
         div()
@@ -203,6 +234,7 @@ impl AppState {
                                     },
                                 )
                                 .step(1.0)
+                                .reduced_motion(self.reduced)
                                 .into_element(palette, metrics, cx),
                             )
                             .child(div().text_size(px(metrics.meta_size)).text_color(rgb(palette.text_muted)).child(clock(duration))),
@@ -224,7 +256,7 @@ impl AppState {
                                             this.play_index((cur - 1).rem_euclid(len as i64) as usize, cx);
                                         }
                                     }))
-                                    .into_element(palette, metrics),
+                                    .into_animated_element(palette, metrics, self.reduced),
                             )
                             .child(
                                 Button::new(
@@ -243,7 +275,7 @@ impl AppState {
                                     }
                                     cx.notify();
                                 }))
-                                .into_element(palette, metrics),
+                                .into_animated_element(palette, metrics, self.reduced),
                             )
                             .child(
                                 Button::new(ElementId::Name("hifi:stage.next".into()), "⏭")
@@ -256,7 +288,7 @@ impl AppState {
                                             this.play_index((cur + 1).rem_euclid(len as i64) as usize, cx);
                                         }
                                     }))
-                                    .into_element(palette, metrics),
+                                    .into_animated_element(palette, metrics, self.reduced),
                             )
                             .child(div().flex_1())
                             .child(div().text_size(px(metrics.meta_size)).text_color(rgb(palette.text_muted)).child("音量"))
@@ -275,6 +307,7 @@ impl AppState {
                                 )
                                 .width(140.0)
                                 .step(0.05)
+                                .reduced_motion(self.reduced)
                                 .into_element(palette, metrics, cx),
                             ),
                     ),
@@ -343,7 +376,7 @@ impl AppState {
                         this.lyrics_view = false;
                         cx.notify();
                     }))
-                    .into_element(palette, metrics),
+                    .into_animated_element(palette, metrics, self.reduced),
             )
             .child(
                 Button::new(ElementId::Name("hifi:stage.viewlyrics".into()), "歌词")
@@ -353,7 +386,7 @@ impl AppState {
                         this.lyrics_view = true;
                         cx.notify();
                     }))
-                    .into_element(palette, metrics),
+                    .into_animated_element(palette, metrics, self.reduced),
             )
             .child(div().flex_1())
             .child(

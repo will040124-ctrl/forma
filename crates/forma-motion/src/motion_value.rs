@@ -62,6 +62,13 @@ impl MotionValue {
         self.spring.velocity = 0.0;
     }
 
+    /// Exchange the endpoints of a unit interval without a visible stop.
+    pub fn complement(&mut self) {
+        self.spring.position = 1. - self.spring.position;
+        self.spring.target = 1. - self.spring.target;
+        self.spring.velocity = -self.spring.velocity;
+    }
+
     /// Redirects to a new value according to the chosen spring behavior.
     pub fn retarget(&mut self, target: f32) {
         if self.reduced {
@@ -77,14 +84,9 @@ impl MotionValue {
         if self.reduced {
             return false;
         }
-        if self.bounded {
-            return self.spring.step_to_rest(dt, 0.0005, 0.005);
-        }
-        if self.spring.is_settled(0.0005, 0.005) {
-            return false;
-        }
-        self.spring.step(dt);
-        true
+        // Even an unbounded spring needs an exact terminal frame. A tiny
+        // residual used to leave invisible hit targets and stale velocity.
+        self.spring.step_to_rest(dt, 0.0005, 0.005)
     }
 
     pub fn is_settled(&self) -> bool {
@@ -95,6 +97,27 @@ impl MotionValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exchanging_two_layers_keeps_screen_position_and_speed() {
+        let mut value = MotionValue::new(0., MotionPreset::Natural).with_critical_damping();
+        value.retarget(1.);
+        value.step(0.05);
+        let (x, v) = (value.value(), value.velocity());
+        assert!(v > 0.);
+        value.complement();
+        assert_eq!(
+            (value.value(), value.velocity(), value.target()),
+            (1. - x, -v, 0.)
+        );
+        value.retarget(1.);
+        assert_eq!(value.velocity(), -v);
+        for _ in 0..120 {
+            value.step(1. / 120.);
+            assert!((0.0..=1.0).contains(&value.value()));
+        }
+        assert_eq!((value.value(), value.velocity()), (1., 0.));
+    }
 
     #[test]
     fn retarget_keeps_velocity() {
@@ -147,6 +170,30 @@ mod tests {
         }
         assert!(forward > 0.0);
         assert!(value.velocity() < forward);
+    }
+
+    #[test]
+    fn critical_turns_retain_velocity_and_arrive_at_an_exact_endpoint() {
+        for hz in [60., 120., 144., 240.] {
+            let mut p = MotionValue::new(0., MotionPreset::Precision).with_critical_damping();
+            for target in [1., 0., 1., 0., 1.] {
+                let before = (p.value(), p.velocity());
+                p.retarget(target);
+                assert_eq!(before, (p.value(), p.velocity()));
+                for _ in 0..(hz * 0.08) as usize {
+                    p.step(1. / hz);
+                    assert!((0.0..=1.0).contains(&p.value()));
+                }
+            }
+            for _ in 0..hz as usize {
+                p.step(1. / hz);
+            }
+            assert_eq!((p.value(), p.velocity()), (1., 0.));
+            assert!(!p.step(1. / hz));
+            p.retarget(0.);
+            p.set_reduced(true);
+            assert_eq!((p.value(), p.velocity()), (0., 0.));
+        }
     }
 
     #[test]

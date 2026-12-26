@@ -6,12 +6,14 @@
 //! tint cleanly from `ControlPalette`, and stay visually unified without
 //! font-dependent Unicode glyphs.
 
+mod transport;
+
 use std::rc::Rc;
 
 use forma_theme::tokens;
 use gpui::{
     AnyElement, FillOptions, FillRule, Hsla, LineCap, LineJoin, PathBuilder, PathStyle, Pixels,
-    Point, StrokeOptions, Window, canvas, div, point, prelude::*, px, rgba, svg,
+    Point, StrokeOptions, Window, canvas, point, prelude::*, px, rgba, svg,
 };
 
 /// Unified studio icon family authored on a 24×24 optical grid.
@@ -33,7 +35,11 @@ pub enum IconKind {
     Lyrics,
     Queue,
     Sliders,
-    Sparkles,
+    Scene,
+    Compass,
+    Layers,
+    Appearance,
+    Language,
     Expand,
     Minimize,
     MiniPlayer,
@@ -53,6 +59,7 @@ pub enum IconKind {
     Trash,
     Filter,
     WaveScan,
+    MusicMap,
     CopyCheck,
     // Navigation & system
     ChevronLeft,
@@ -83,7 +90,11 @@ impl IconKind {
         Self::Lyrics,
         Self::Queue,
         Self::Sliders,
-        Self::Sparkles,
+        Self::Scene,
+        Self::Compass,
+        Self::Layers,
+        Self::Appearance,
+        Self::Language,
         Self::Expand,
         Self::Minimize,
         Self::MiniPlayer,
@@ -102,6 +113,7 @@ impl IconKind {
         Self::Trash,
         Self::Filter,
         Self::WaveScan,
+        Self::MusicMap,
         Self::CopyCheck,
         Self::ChevronLeft,
         Self::ChevronRight,
@@ -153,7 +165,11 @@ impl IconKind {
             IconKind::Lyrics => "歌词",
             IconKind::Queue => "待播队列",
             IconKind::Sliders => "音效调音",
-            IconKind::Sparkles => "动态舞台",
+            IconKind::Scene => "演出场景",
+            IconKind::Compass => "探索",
+            IconKind::Layers => "材质",
+            IconKind::Appearance => "界面主题",
+            IconKind::Language => "界面语言",
             IconKind::Expand => "沉浸模式",
             IconKind::Minimize => "退出沉浸",
             IconKind::MiniPlayer => "迷你播放器",
@@ -172,6 +188,7 @@ impl IconKind {
             IconKind::Trash => "移除",
             IconKind::Filter => "筛选",
             IconKind::WaveScan => "响度扫描",
+            IconKind::MusicMap => "音乐地图",
             IconKind::CopyCheck => "重复检测",
             IconKind::ChevronLeft => "向左",
             IconKind::ChevronRight => "向右",
@@ -192,10 +209,12 @@ pub enum IconSource {
     Builtin(IconKind),
     /// Continuous play (0) to pause (1) silhouette, tinted like builtin icons.
     PlayPause(f32),
+    /// Speaker level and mute transition, both normalized to 0..1.
+    Volume { level: f32, mute: f32 },
     /// Closed polygons in a unit box, same convention as [`IconKind`].
     Polygons(Rc<Vec<Vec<[f32; 2]>>>),
-    /// Raw SVG bytes. Rendered as authored — GPUI cannot retint an SVG, so use
-    /// `Builtin` or `Polygons` when the icon must follow the control's palette color.
+    /// Monochrome artwork. GPUI caches the SVG's alpha mask and applies
+    /// the current icon ink, including animated relief, at paint time.
     Svg(Rc<Vec<u8>>),
 }
 
@@ -210,18 +229,6 @@ impl IconSource {
 
     pub fn svg(bytes: impl Into<Vec<u8>>) -> Self {
         Self::Svg(Rc::new(bytes.into()))
-    }
-
-    fn owned_polygons(&self) -> Vec<Vec<[f32; 2]>> {
-        match self {
-            IconSource::Builtin(kind) => kind
-                .polygons()
-                .iter()
-                .map(|polygon| polygon.to_vec())
-                .collect(),
-            IconSource::Polygons(polygons) => polygons.as_ref().clone(),
-            IconSource::PlayPause(_) | IconSource::Svg(_) => Vec::new(),
-        }
     }
 }
 
@@ -401,11 +408,6 @@ impl VectorPen {
         pb.close();
     }
 
-    fn fill_rounded_polygon(&mut self, pts: &[(f32, f32)], corner_r: f32) {
-        self.has_fill = true;
-        Self::add_rounded_polygon_to(&mut self.fill, self.ox, self.oy, self.s, pts, corner_r);
-    }
-
     fn stroke_rounded_polygon(&mut self, pts: &[(f32, f32)], corner_r: f32) {
         self.has_stroke = true;
         Self::add_rounded_polygon_to(&mut self.stroke, self.ox, self.oy, self.s, pts, corner_r);
@@ -423,127 +425,34 @@ impl VectorPen {
         pb.close();
     }
 
-    fn finish(self, window: &mut Window, color: Hsla) {
-        if self.has_fill
-            && let Ok(path) = self.fill.build()
-        {
-            window.paint_path(path, color);
-        }
-        if self.has_stroke
-            && let Ok(path) = self.stroke.build()
-        {
-            window.paint_path(path, color);
-        }
+    fn paths(self) -> [Option<gpui::Path>; 2] {
+        [
+            self.has_fill.then(|| self.fill.build().ok()).flatten(),
+            self.has_stroke.then(|| self.stroke.build().ok()).flatten(),
+        ]
     }
-}
-
-// Split the triangle on a vertical chord. Its two halves open into bars
-// without rotating the tip or moving the control's optical centre.
-fn draw_play_pause(pen: &mut VectorPen, mix: f32) {
-    let t = mix.clamp(0.0, 1.0);
-    if t <= 0.001 {
-        return draw_icon_kind(pen, IconKind::Play);
-    }
-    if t >= 0.999 {
-        return draw_icon_kind(pen, IconKind::Pause);
-    }
-    let blend = |a: f32, b: f32| a + (b - a) * t;
-    let a = blend(7.2, 6.1);
-    let b = blend(12.7, 10.4);
-    let c = blend(12.7, 13.6);
-    let d = blend(19.8, 17.9);
-    let outer = blend(4.9, 5.2);
-    let chord = blend(8.0, 5.2);
-    let tip = blend(12.0, 5.2);
-    pen.fill_rounded_polygon(&[(a, outer), (b, chord), (b, 24.0-chord), (a, 24.0-outer)], 1.65);
-    pen.fill_rounded_polygon(&[(c, chord), (d, tip), (d, 24.0-tip), (c, 24.0-chord)], 1.65);
 }
 
 fn draw_icon_kind(pen: &mut VectorPen, kind: IconKind) {
+    draw_icon_pose(pen, kind, 0.);
+}
+
+fn draw_icon_pose(pen: &mut VectorPen, kind: IconKind, t: f32) {
     match kind {
-        IconKind::Play => {
-            pen.fill_rounded_polygon(&[(7.2, 4.9), (19.8, 12.0), (7.2, 19.1)], 2.1);
-        }
-        IconKind::Pause => {
-            pen.fill_rounded_rect(6.1, 5.2, 4.3, 13.6, 1.65);
-            pen.fill_rounded_rect(13.6, 5.2, 4.3, 13.6, 1.65);
-        }
+        IconKind::Play => transport::play(pen, 0.),
+        IconKind::Pause => transport::play(pen, 1.),
         IconKind::Stop => {
             pen.fill_rounded_rect(5.6, 5.6, 12.8, 12.8, 2.6);
         }
-        IconKind::Prev => {
-            pen.fill_rounded_rect(5.0, 5.8, 2.3, 12.4, 1.15);
-            pen.fill_rounded_polygon(&[(18.8, 5.7), (8.3, 12.0), (18.8, 18.3)], 1.9);
-        }
-        IconKind::Next => {
-            pen.fill_rounded_polygon(&[(5.2, 5.7), (15.7, 12.0), (5.2, 18.3)], 1.9);
-            pen.fill_rounded_rect(16.7, 5.8, 2.3, 12.4, 1.15);
-        }
-        IconKind::Shuffle => {
-            // Smooth S-curve crossing ribbons with clean arrow tips
-            pen.stroke_cubic((3.5, 7.2), (10.5, 7.2), (13.0, 16.8), (20.0, 16.8));
-            pen.stroke_cubic((3.5, 16.8), (10.5, 16.8), (13.0, 7.2), (20.0, 7.2));
-            pen.stroke_polyline(&[(17.2, 4.5), (20.2, 7.2), (17.2, 9.9)], false);
-            pen.stroke_polyline(&[(17.2, 14.1), (20.2, 16.8), (17.2, 19.5)], false);
-        }
-        IconKind::Repeat => {
-            // Upper loop path (left -> top -> right arrow)
-            pen.stroke_polyline(&[(4.0, 11.2), (4.0, 9.2)], false);
-            pen.stroke_quad((4.0, 9.2), (4.0, 6.2), (7.2, 6.2));
-            pen.stroke_line(7.2, 6.2, 19.8, 6.2);
-            pen.stroke_polyline(&[(16.8, 3.6), (19.8, 6.2), (16.8, 8.8)], false);
-            // Lower loop path (right -> bottom -> left arrow)
-            pen.stroke_polyline(&[(20.0, 12.8), (20.0, 14.8)], false);
-            pen.stroke_quad((20.0, 14.8), (20.0, 17.8), (16.8, 17.8));
-            pen.stroke_line(16.8, 17.8, 4.2, 17.8);
-            pen.stroke_polyline(&[(7.2, 15.2), (4.2, 17.8), (7.2, 20.4)], false);
-        }
-        IconKind::RepeatOne => {
-            draw_icon_kind(pen, IconKind::Repeat);
-            // Crisp compact "1" centered inside the loop
-            pen.stroke_polyline(&[(10.9, 10.2), (12.2, 9.2), (12.2, 14.8)], false);
-        }
-        IconKind::VolumeHigh | IconKind::VolumeMid | IconKind::VolumeMute => {
-            // Smooth speaker cone silhouette (stroke with rounded corners)
-            pen.stroke_rounded_polygon(
-                &[
-                    (3.4, 9.2),
-                    (7.8, 9.2),
-                    (13.2, 4.8),
-                    (13.2, 19.2),
-                    (7.8, 14.8),
-                    (3.4, 14.8),
-                ],
-                1.0,
-            );
-            match kind {
-                IconKind::VolumeHigh => {
-                    pen.stroke_quad((16.2, 9.0), (18.4, 12.0), (16.2, 15.0));
-                    pen.stroke_quad((18.8, 6.4), (22.0, 12.0), (18.8, 17.6));
-                }
-                IconKind::VolumeMid => {
-                    pen.stroke_quad((16.4, 8.8), (18.9, 12.0), (16.4, 15.2));
-                }
-                IconKind::VolumeMute => {
-                    pen.stroke_line(16.4, 9.4, 21.0, 14.0);
-                    pen.stroke_line(21.0, 9.4, 16.4, 14.0);
-                }
-                _ => {}
-            }
-        }
-        IconKind::Lyrics => {
-            pen.stroke_rounded_rect(3.6, 5.0, 16.8, 14.0, 3.6);
-            pen.stroke_line(7.3, 10.0, 16.7, 10.0);
-            pen.stroke_line(7.3, 14.0, 12.6, 14.0);
-            pen.fill_circle(16.5, 14.0, 0.86);
-        }
-        IconKind::Queue => {
-            pen.stroke_line(4.4, 6.4, 19.6, 6.4);
-            pen.stroke_line(4.4, 12.0, 13.6, 12.0);
-            pen.stroke_line(4.4, 17.6, 11.0, 17.6);
-            pen.stroke_polyline(&[(18.0, 17.2), (18.0, 11.1), (20.6, 12.0)], false);
-            pen.fill_circle(16.4, 17.5, 1.8);
-        }
+        IconKind::Prev => transport::next(pen, true),
+        IconKind::Next => transport::next(pen, false),
+        IconKind::Shuffle => transport::shuffle(pen, t),
+        IconKind::Repeat | IconKind::RepeatOne => transport::repeat(pen, kind == IconKind::RepeatOne, t),
+        IconKind::VolumeHigh => transport::volume(pen, 0.8, 0.),
+        IconKind::VolumeMid => transport::volume(pen, 0.35, 0.),
+        IconKind::VolumeMute => transport::volume(pen, 0., 1.),
+        IconKind::Lyrics => transport::lyrics(pen),
+        IconKind::Queue => transport::queue(pen),
         IconKind::Sliders => {
             // Three studio audio fader channels
             pen.stroke_line(6.0, 4.2, 6.0, 11.4);
@@ -558,42 +467,43 @@ fn draw_icon_kind(pen: &mut VectorPen, kind: IconKind) {
             pen.stroke_line(18.0, 18.2, 18.0, 19.8);
             pen.fill_rounded_rect(15.8, 14.3, 4.4, 3.0, 1.25);
         }
-        IconKind::Sparkles => {
-            // Primary 4-point Bézier star
+        IconKind::Scene => {
+            // A widescreen frame with a single subtitle, legible at 14 px.
+            pen.stroke_rounded_rect(2.6, 4.8, 18.8, 14.4, 3.1);
+            pen.stroke_line(7.8, 14.8, 16.2, 14.8);
+        }
+        IconKind::Compass => {
+            pen.stroke_circle(12., 12., 9.1);
             pen.has_fill = true;
-            let (ox, oy, s) = (pen.ox, pen.oy, pen.s);
-            let p = move |x: f32, y: f32| point(px(ox + x * s), px(oy + y * s));
-            pen.fill.move_to(p(11.0, 3.0));
-            pen.fill.cubic_bezier_to(p(19.0, 11.0), p(11.6, 8.6), p(13.4, 10.4));
-            pen.fill.cubic_bezier_to(p(11.0, 19.0), p(13.4, 11.6), p(11.6, 13.4));
-            pen.fill.cubic_bezier_to(p(3.0, 11.0), p(10.4, 13.4), p(8.6, 11.6));
-            pen.fill.cubic_bezier_to(p(11.0, 3.0), p(8.6, 10.4), p(10.4, 8.6));
+            VectorPen::add_rounded_polygon_to(
+                &mut pen.fill, pen.ox, pen.oy, pen.s,
+                &[(16.85, 7.15), (13.75, 13.75), (7.15, 16.85), (10.25, 10.25)], 0.62,
+            );
+        }
+        IconKind::Layers => {
+            // The second sheet is open so both edges stay distinct at small sizes.
+            pen.stroke_rounded_rect(6.8, 3.25, 13.95, 13.25, 2.85);
+            pen.stroke_line(3.25, 8.4, 3.25, 17.55);
+            pen.stroke_cubic((3.25, 17.55), (3.25, 19.55), (4.45, 20.75), (6.45, 20.75));
+            pen.stroke_line(6.45, 20.75, 15.6, 20.75);
+        }
+        IconKind::Appearance => {
+            pen.stroke_circle(12., 12., 8.9);
+            pen.has_fill = true;
+            pen.fill.move_to(pen.pt(12., 3.1));
+            pen.fill.cubic_bezier_to(pen.pt(20.9, 12.), pen.pt(16.92, 3.1), pen.pt(20.9, 7.08));
+            pen.fill.cubic_bezier_to(pen.pt(12., 20.9), pen.pt(20.9, 16.92), pen.pt(16.92, 20.9));
             pen.fill.close();
-            // Companion micro-sparkle top-right
-            pen.fill.move_to(p(18.4, 14.0));
-            pen.fill.cubic_bezier_to(p(21.4, 17.0), p(18.7, 16.1), p(19.3, 16.7));
-            pen.fill.cubic_bezier_to(p(18.4, 20.0), p(19.3, 17.3), p(18.7, 17.9));
-            pen.fill.cubic_bezier_to(p(15.4, 17.0), p(18.1, 17.9), p(17.5, 17.3));
-            pen.fill.cubic_bezier_to(p(18.4, 14.0), p(17.5, 16.7), p(18.1, 16.1));
-            pen.fill.close();
         }
-        IconKind::Expand => {
-            // 4 sleek rounded corner brackets
-            pen.stroke_polyline(&[(4.2, 9.2), (4.2, 4.4), (9.2, 4.4)], false);
-            pen.stroke_polyline(&[(14.8, 4.4), (19.8, 4.4), (19.8, 9.2)], false);
-            pen.stroke_polyline(&[(4.2, 14.8), (4.2, 19.6), (9.2, 19.6)], false);
-            pen.stroke_polyline(&[(14.8, 19.6), (19.8, 19.6), (19.8, 14.8)], false);
+        IconKind::Language => {
+            pen.stroke_circle(12., 12., 9.1);
+            pen.stroke_line(3., 12., 21., 12.);
+            pen.stroke_cubic((12., 2.9), (6.85, 7.1), (6.85, 16.9), (12., 21.1));
+            pen.stroke_cubic((12., 2.9), (17.15, 7.1), (17.15, 16.9), (12., 21.1));
         }
-        IconKind::MiniPlayer => {
-            pen.stroke_rounded_rect(2.5, 4.5, 19., 15., 3.);
-            pen.fill_rounded_rect(10.8, 11.2, 8.1, 5.8, 1.35);
-        }
-        IconKind::Minimize => {
-            pen.stroke_polyline(&[(4.2, 9.4), (9.2, 9.4), (9.2, 4.4)], false);
-            pen.stroke_polyline(&[(14.8, 4.4), (14.8, 9.4), (19.8, 9.4)], false);
-            pen.stroke_polyline(&[(4.2, 14.6), (9.2, 14.6), (9.2, 19.6)], false);
-            pen.stroke_polyline(&[(14.8, 19.6), (14.8, 14.6), (19.8, 14.6)], false);
-        }
+        IconKind::Expand => transport::corners(pen, t),
+        IconKind::Minimize => transport::corners(pen, 1. - t),
+        IconKind::MiniPlayer => transport::mini(pen),
         IconKind::Search => {
             pen.stroke_circle(10.5, 10.5, 5.65);
             pen.stroke_line(14.6, 14.6, 19.6, 19.6);
@@ -617,12 +527,17 @@ fn draw_icon_kind(pen: &mut VectorPen, kind: IconKind) {
             pen.stroke_line(9.5, 13.3, 14.5, 13.3);
         }
         IconKind::Refresh => {
-            // 270-degree smooth arc + arrow tip
-            pen.stroke_cubic((19.4, 9.4), (18.2, 5.6), (14.6, 3.8), (10.6, 4.4));
-            pen.stroke_cubic((10.6, 4.4), (6.0, 5.1), (3.4, 9.6), (4.6, 14.2));
-            pen.stroke_cubic((4.6, 14.2), (5.8, 18.6), (10.6, 20.8), (15.2, 19.2));
-            pen.stroke_cubic((15.2, 19.2), (17.2, 18.5), (18.8, 17.0), (19.6, 15.2));
-            pen.stroke_polyline(&[(15.6, 9.4), (19.6, 9.4), (19.6, 5.2)], false);
+            // A continuous return arc leaves no round caps at the joins.
+            let (x, y, s) = (pen.ox, pen.oy, pen.s);
+            let p = |u: f32, v: f32| point(px(x + u * s), px(y + v * s));
+            pen.has_stroke = true;
+            let arc = &mut pen.stroke;
+            arc.move_to(p(19.30, 15.30));
+            arc.cubic_bezier_to(p(12., 20.), p(18.04, 18.13), p(15.26, 20.));
+            arc.cubic_bezier_to(p(4., 12.), p(7.58, 20.), p(4., 16.42));
+            arc.cubic_bezier_to(p(12., 4.), p(4., 7.58), p(7.58, 4.));
+            arc.cubic_bezier_to(p(19.48, 9.15), p(15.40, 4.), p(18.32, 6.11));
+            pen.stroke_polyline(&[(15.04, 9.15), (19.48, 9.15), (19.48, 4.71)], false);
         }
         IconKind::Download => {
             pen.stroke_line(12.0, 4.2, 12.0, 15.2);
@@ -630,24 +545,45 @@ fn draw_icon_kind(pen: &mut VectorPen, kind: IconKind) {
             pen.stroke_polyline(&[(4.4, 16.4), (4.4, 19.2), (19.6, 19.2), (19.6, 16.4)], false);
         }
         IconKind::Disc => {
-            pen.stroke_circle(12.0, 12.0, 8.6);
-            pen.stroke_circle(12.0, 12.0, 2.5);
-            pen.stroke_quad((8.2, 7.6), (9.8, 6.2), (12.0, 6.2));
+            // Centre the short groove between the spindle and the outer rim.
+            pen.stroke_circle(12., 12., 9.05);
+            pen.stroke_circle(12., 12., 2.45);
+            pen.stroke_quad((6.72, 9.72), (7.88, 6.98), (10.76, 6.39));
         }
         IconKind::Artist => {
             pen.stroke_circle(12.0, 8.2, 3.8);
             pen.stroke_cubic((4.8, 19.8), (5.4, 14.8), (18.6, 14.8), (19.2, 19.8));
         }
         IconKind::Playlist => {
-            pen.stroke_line(4.0, 6.5, 15.2, 6.5);
-            pen.stroke_line(4.0, 11.5, 13.0, 11.5);
-            pen.stroke_line(4.0, 16.5, 11.0, 16.5);
-            pen.stroke_polyline(&[(17.0, 16.6), (17.0, 9.2), (20.6, 8.4)], false);
-            pen.fill_circle(15.5, 17.2, 2.2);
+            pen.stroke_line(3.65, 5.65, 14.45, 5.65);
+            pen.stroke_line(3.65, 11.05, 12.25, 11.05);
+            pen.stroke_line(3.65, 16.45, 9.85, 16.45);
+            // The stem and note head form a single cut silhouette. No
+            // separate highlight crosses the head at the base of the stem.
+            let (x, y, s) = (pen.ox, pen.oy, pen.s);
+            let p = |u: f32, v: f32| point(px(x + u * s), px(y + v * s));
+            pen.has_fill = true;
+            let note = &mut pen.fill;
+            note.move_to(p(16.42, 14.94));
+            note.line_to(p(16.42, 9.22));
+            note.curve_to(p(17.27, 8.08), p(16.42, 8.29));
+            note.line_to(p(20.42, 7.30));
+            note.cubic_bezier_to(p(20.95, 9.32), p(21.75, 6.97), p(22.27, 9.));
+            note.line_to(p(18.52, 9.92));
+            note.line_to(p(18.52, 16.72));
+            note.cubic_bezier_to(p(15.16, 19.64), p(18.52, 18.39), p(16.94, 19.64));
+            note.cubic_bezier_to(p(12.86, 17.69), p(13.84, 19.64), p(12.86, 18.92));
+            note.cubic_bezier_to(p(16.42, 14.94), p(12.86, 16.), p(14.72, 14.79));
+            note.close();
         }
         IconKind::Heart => {
             pen.has_stroke = true;
             VectorPen::add_heart_to(&mut pen.stroke, pen.ox, pen.oy, pen.s);
+            if t > 0.01 {
+                let inset = 12. * pen.s * (1. - t);
+                pen.has_fill = true;
+                VectorPen::add_heart_to(&mut pen.fill, pen.ox + inset, pen.oy + inset, pen.s * t);
+            }
         }
         IconKind::HeartFilled => {
             pen.has_fill = true;
@@ -665,13 +601,8 @@ fn draw_icon_kind(pen: &mut VectorPen, kind: IconKind) {
             pen.fill_circle(8.8, 9.2, 1.45);
             pen.stroke_polyline(&[(5.4, 17.8), (10.4, 12.8), (13.4, 15.6), (16.0, 13.2), (19.2, 16.8)], false);
         }
-        IconKind::Trash => {
-            pen.stroke_line(4.4, 6.6, 19.6, 6.6);
-            pen.stroke_polyline(&[(9.2, 6.6), (9.8, 4.2), (14.2, 4.2), (14.8, 6.6)], false);
-            pen.stroke_polyline(&[(6.2, 6.6), (7.2, 19.4), (16.8, 19.4), (17.8, 6.6)], false);
-            pen.stroke_line(10.2, 10.6, 10.2, 15.8);
-            pen.stroke_line(13.8, 10.6, 13.8, 15.8);
-        }
+        IconKind::Trash => transport::trash(pen),
+        IconKind::MusicMap => transport::map(pen),
         IconKind::Filter => {
             pen.stroke_line(4.0, 6.6, 20.0, 6.6);
             pen.stroke_line(6.8, 12.0, 17.2, 12.0);
@@ -718,13 +649,16 @@ fn draw_icon_kind(pen: &mut VectorPen, kind: IconKind) {
             pen.stroke_polyline(&[(10.6, 5.4), (5.0, 5.4), (5.0, 19.0), (18.6, 19.0), (18.6, 13.4)], false);
         }
         IconKind::Settings => {
+            // Place each tooth square to its radius. The wider roots keep
+            // open channels on both sides of the bore at 13–16 dp.
+            let tooth = [(-1.98, -7.12), (-1.37, -9.45), (1.37, -9.45), (1.98, -7.12)];
             let rim: [(f32, f32); 24] = std::array::from_fn(|step| {
-                let angle = step as f32 * std::f32::consts::TAU / 24.0;
-                let radius = [7.0, 8.7, 8.7, 7.0][step % 4];
-                (12.0 + angle.cos() * radius, 12.0 + angle.sin() * radius)
+                let (x, y) = tooth[step % 4];
+                let (sin, cos) = ((step / 4) as f32 * std::f32::consts::FRAC_PI_3).sin_cos();
+                (12. + cos * x - sin * y, 12. + sin * x + cos * y)
             });
-            pen.stroke_rounded_polygon(&rim, 0.82);
-            pen.stroke_circle(12.0, 12.0, 2.65);
+            pen.stroke_rounded_polygon(&rim, 0.94);
+            pen.stroke_circle(12., 12., 2.78);
         }
         IconKind::MoreHorizontal => {
             pen.fill_circle(6.0, 12.0, 1.55);
@@ -740,6 +674,7 @@ pub struct Icon {
     size: f32,
     color: u32,
     alpha: f32,
+    relief: Option<(crate::ReliefMotion, forma_theme::ControlPalette)>,
 }
 
 impl Icon {
@@ -749,6 +684,7 @@ impl Icon {
             size: size.max(1.0),
             color,
             alpha: 1.0,
+            relief: None,
         }
     }
 
@@ -763,73 +699,97 @@ impl Icon {
         self
     }
 
+    /// Light a glyph in the same frame as its host. Use the host's
+    /// `ReliefMotion::wrap` once around the complete legend for key travel.
+    pub fn relief(mut self, motion: crate::ReliefMotion, palette: forma_theme::ControlPalette) -> Self {
+        self.relief = Some((motion, palette));
+        self
+    }
+
+    /// Fill and stroke contours for vectors and caller-supplied polygons.
+    /// Monochrome SVGs use GPUI's mask atlas via `into_element` instead.
+    pub fn vector_paths(&self, origin: Point<Pixels>) -> [Option<gpui::Path>; 2] {
+        self.vector_paths_at(origin, 0.)
+    }
+
+    /// Same geometry as the resting icon. `amount` controls the repeat/shuffle
+    /// pulse, the fill of a heart or the transition between stage corners.
+    pub fn vector_paths_at(&self, origin: Point<Pixels>, amount: f32) -> [Option<gpui::Path>; 2] {
+        let amount = if amount.is_finite() { amount.clamp(0., 1.) } else { 0. };
+        let mut pen = VectorPen::new(origin.x.into(), origin.y.into(), self.size);
+        match self.source {
+            IconSource::Builtin(kind) => draw_icon_pose(&mut pen, kind, amount),
+            IconSource::PlayPause(t) => transport::play(&mut pen, t),
+            IconSource::Volume { level, mute } => transport::volume(&mut pen, level, mute),
+            IconSource::Polygons(ref contours) => {
+                // Preserve the polygon API's fill rule, including cut-outs.
+                let mut fill = PathBuilder::fill();
+                for contour in contours.iter() {
+                    if contour.len() < 3 || !contour.iter().flatten().all(|v| v.is_finite()) {
+                        continue;
+                    }
+                    let pt = |[x, y]: [f32; 2]| origin + point(px(x * self.size), px(y * self.size));
+                    fill.move_to(pt(contour[0]));
+                    for &vertex in &contour[1..] {
+                        fill.line_to(pt(vertex));
+                    }
+                    fill.close();
+                }
+                return [fill.build().ok(), None];
+            }
+            IconSource::Svg(_) => return [None, None],
+        }
+        pen.paths()
+    }
+
+    /// Paint a vector glyph directly inside a host canvas.
+    pub fn paint_vector(&self, origin: Point<Pixels>, window: &mut Window) {
+        let paths = self.vector_paths(origin);
+        if let Some((motion, palette)) = &self.relief {
+            motion.paint_paths(window, &paths, self.color, self.alpha, *palette);
+            return;
+        }
+        let color: Hsla = rgba((self.color << 8) | (self.alpha * 255.).round() as u32).into();
+        for path in paths.into_iter().flatten() {
+            window.paint_path(path, color);
+        }
+    }
+
     pub fn into_element(self) -> AnyElement {
         let size = self.size;
-        if let IconSource::Svg(bytes) = &self.source {
-            return svg()
-                .data(bytes.as_slice())
-                .w(px(size))
-                .h(px(size))
-                .into_any_element();
-        }
-
-        let color: Hsla = rgba((self.color << 8) | (self.alpha * 255.0).round() as u32).into();
-        if matches!(self.source, IconSource::Builtin(_) | IconSource::PlayPause(_)) {
-            return div()
-                .w(px(size))
-                .h(px(size))
-                .flex_none()
-                .child(
-                    canvas(
-                        move |bounds, _, _| bounds,
-                        move |_outer, bounds, window, _| {
-                            let ox = f32::from(bounds.origin.x);
-                            let oy = f32::from(bounds.origin.y);
-                            let scale = f32::from(bounds.size.width)
-                                .min(f32::from(bounds.size.height))
-                                .max(1.0);
-                            let mut pen = VectorPen::new(ox, oy, scale);
-                            match self.source {
-                                IconSource::Builtin(kind) => draw_icon_kind(&mut pen, kind),
-                                IconSource::PlayPause(t) => draw_play_pause(&mut pen, t),
-                                _ => unreachable!(),
-                            }
-                            pen.finish(window, color);
-                        },
-                    )
-                    .size_full(),
-                )
-                .into_any_element();
-        }
-
-        let polygons = self.source.owned_polygons();
-        div()
-            .w(px(size))
-            .h(px(size))
-            .flex_none()
-            .child(
-                canvas(
-                    move |bounds, _, _| bounds,
-                    move |_outer, bounds, window, _| {
-                        let ox = f32::from(bounds.origin.x);
-                        let oy = f32::from(bounds.origin.y);
-                        let scale = f32::from(bounds.size.width).min(f32::from(bounds.size.height));
-                        let mut path = PathBuilder::fill();
-                        for polygon in &polygons {
-                            let points: Vec<_> = polygon
-                                .iter()
-                                .map(|&[x, y]| point(px(ox + x * scale), px(oy + y * scale)))
-                                .collect();
-                            path.add_polygon(&points, true);
-                        }
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, color);
-                        }
-                    },
-                )
-                .size_full(),
+        if let IconSource::Svg(bytes) = self.source {
+            let ink = gpui::rgb(self.color).opacity(self.alpha);
+            let Some((motion, palette)) = self.relief else {
+                return svg()
+                    .data(bytes.as_slice())
+                    .text_color(ink)
+                    .size(px(size))
+                    .flex_none()
+                    .into_any_element();
+            };
+            // The key is content-based like gpui::Svg::data, never dependent
+            // on pointer identity, theme, interaction state or screen position.
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut hash = DefaultHasher::new();
+            bytes.as_slice().hash(&mut hash);
+            let key = gpui::SharedString::from(format!("forma/icon/{:x}", hash.finish()));
+            return canvas(
+                |_, _, _| (),
+                move |bounds, _, w, cx| {
+                    motion.paint_svg_mask(w, cx, bounds, (key, bytes.as_slice()), ink, palette);
+                },
             )
-            .into_any_element()
+            .size(px(size))
+            .flex_none()
+            .into_any_element();
+        }
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| self.paint_vector(bounds.origin, window),
+        )
+        .size(px(size))
+        .flex_none()
+        .into_any_element()
     }
 }
 
@@ -849,6 +809,51 @@ mod tests {
                 assert!(polygon.len() >= 3, "{kind:?} polygon is not closed");
                 for &[x, y] in *polygon {
                     assert!((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn transport_morphs_have_valid_outlines_at_small_sizes() {
+        for size in [16., 20., 24., 30.] {
+            for frame in 0..=60 {
+                let t = frame as f32 / 60.;
+                let mut pen = VectorPen::new(0., 0., size);
+                transport::play(&mut pen, t);
+                assert!(pen.has_fill && pen.fill.build().is_ok());
+                let mut speaker = VectorPen::new(0., 0., size);
+                transport::volume(&mut speaker, 1. - t, t);
+                assert!(speaker.has_stroke && speaker.stroke.build().is_ok());
+                if speaker.has_fill {
+                    assert!(speaker.fill.build().is_ok());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn animated_transport_marks_keep_their_readable_span_at_half_travel() {
+        use gpui::{Bounds, ContentMask, PaintedPath, rgb, size};
+        let origin = point(px(2.), px(2.));
+        for kind in [IconKind::Shuffle, IconKind::Repeat, IconKind::RepeatOne,
+            IconKind::Heart, IconKind::Expand, IconKind::Minimize] {
+            for edge in [14., 18., 20., 24.] {
+                let mask = ContentMask { bounds: Bounds::new(
+                    point(px(0.), px(0.)), size(px(edge + 4.), px(edge + 4.)),
+                ) };
+                let icon = Icon::builtin(kind, edge, 0);
+                for amount in [-1., 0., 0.25, 0.5, 0.75, 1., 2., f32::NAN] {
+                    let paths = icon.vector_paths_at(origin, amount);
+                    let stroke = paths[1].clone().expect("unbroken transport mark");
+                    for scale in [1., 1.25, 1.5, 2.] {
+                        let painted = PaintedPath::new(stroke.clone(), scale, mask, rgb(0).into());
+                        let b = painted.bounds();
+                        assert!(b.size.width.0 > edge * scale * 0.5, "{kind:?}: {amount}");
+                        assert!(b.size.height.0 > edge * scale * 0.5, "{kind:?}: {amount}");
+                        assert!(b.left().0 >= 0. && b.top().0 >= 0.);
+                        assert!(b.right().0 <= (edge + 4.) * scale && b.bottom().0 <= (edge + 4.) * scale);
+                    }
                 }
             }
         }
@@ -879,8 +884,10 @@ mod tests {
     #[test]
     fn custom_polygons_round_trip() {
         let source = IconSource::polygons(vec![vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]]);
-        assert_eq!(source.owned_polygons().len(), 1);
-        assert_eq!(source.owned_polygons()[0].len(), 3);
+        let glyph = Icon::new(source, 18., 0x342e28);
+        let [fill, stroke] = glyph.vector_paths(point(px(1.), px(2.)));
+        assert!(fill.is_some());
+        assert!(stroke.is_none());
     }
 
     #[test]
@@ -895,7 +902,8 @@ mod tests {
     #[test]
     fn svg_source_carries_bytes_not_polygons() {
         let source = IconSource::svg(&b"<svg/>"[..]);
-        assert!(source.owned_polygons().is_empty());
+        let icon = Icon::new(source.clone(), 18., 0x342e28);
+        assert!(icon.vector_paths(Default::default()).iter().all(Option::is_none));
         assert!(matches!(source, IconSource::Svg(_)));
     }
 }

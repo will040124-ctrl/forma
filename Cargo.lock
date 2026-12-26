@@ -1947,6 +1947,9 @@ dependencies = [
  "realfft",
  "rubato",
  "symphonia",
+ "symphonia-adapter-libopus",
+ "symphonia-common",
+ "tempfile",
  "wasapi",
 ]
 
@@ -1954,6 +1957,7 @@ dependencies = [
 name = "forma-components"
 version = "0.1.0"
 dependencies = [
+ "accesskit",
  "forma-geometry",
  "forma-gpui",
  "forma-interaction",
@@ -1981,6 +1985,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "forma-material",
+ "forma-scene",
  "image",
  "pollster 0.4.0",
  "wgpu",
@@ -2006,8 +2011,9 @@ dependencies = [
 
 [[package]]
 name = "forma-hifi"
-version = "0.7.0"
+version = "1.0.1"
 dependencies = [
+ "cc",
  "chrono",
  "embed-resource",
  "flate2",
@@ -2018,22 +2024,33 @@ dependencies = [
  "forma-audio",
  "forma-gpu",
  "forma-gpui",
+ "forma-i18n-macros",
  "forma-library",
+ "forma-scene",
  "forma-ui",
  "gpui-pre",
  "gpui-pre-platform",
  "image",
  "pinyin",
  "raw-window-handle",
+ "realfft",
+ "rubato",
+ "rustybuzz",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "smallvec",
  "tempfile",
+ "tiny-skia",
  "tokio",
  "ttf-parser",
+ "unicode-segmentation",
  "windows 0.62.2",
 ]
+
+[[package]]
+name = "forma-i18n-macros"
+version = "0.1.0"
 
 [[package]]
 name = "forma-interaction"
@@ -2073,6 +2090,15 @@ dependencies = [
 [[package]]
 name = "forma-motion"
 version = "0.1.0"
+
+[[package]]
+name = "forma-scene"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "forma-showcase"
@@ -4424,6 +4450,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
+name = "opusic-sys"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c7b752cb64088a92cecccb3de3a6f23db8c237faa3ed2191f3ba4479af91532"
+dependencies = [
+ "cmake",
+ "pkg-config",
+]
+
+[[package]]
 name = "ordered-float"
 version = "5.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6244,6 +6280,17 @@ dependencies = [
  "symphonia-format-ogg",
  "symphonia-format-riff",
  "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-adapter-libopus"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6febe6f88f9a9483db7e5b72a2dad916d8f8eb588d18905a39c861319fc7fa1"
+dependencies = [
+ "log",
+ "opusic-sys",
+ "symphonia-core",
 ]
 
 [[package]]

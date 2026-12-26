@@ -95,7 +95,7 @@ fn open_reader(path: &Path) -> VideoResult<(IMFSourceReader, (u32, u32))> {
     unsafe {
         let mut attributes = None;
         MFCreateAttributes(&mut attributes, 1)?;
-        let attributes = attributes.ok_or("无法创建视频解码配置")?;
+        let attributes = attributes.ok_or(crate::i18n::text("无法创建视频解码配置", "Can’t configure video decoder"))?;
         attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
         let reader = MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), &attributes)?;
         reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
@@ -105,7 +105,7 @@ fn open_reader(path: &Path) -> VideoResult<(IMFSourceReader, (u32, u32))> {
         let size = native.GetUINT64(&MF_MT_FRAME_SIZE)?;
         let (width, height) = ((size >> 32) as u32, size as u32);
         if width < 2 || height < 2 {
-            return Err("视频没有有效的画面尺寸".into());
+            return Err(crate::i18n::text("视频没有有效的画面尺寸", "Invalid video dimensions").into());
         }
         Ok((reader, (width, height)))
     }
@@ -143,7 +143,7 @@ fn configure_output(reader: &IMFSourceReader, (width, height): (u32, u32)) -> Vi
         let negotiated = reader.GetCurrentMediaType(VIDEO)?;
         let size = negotiated.GetUINT64(&MF_MT_FRAME_SIZE)?;
         if size != (((width as u64) << 32) | height as u64) {
-            return Err("Windows 解码器未接受背景尺寸".into());
+            return Err(crate::i18n::text("Windows 解码器未接受背景尺寸", "Windows rejected the background dimensions").into());
         }
         Ok(negotiated
             .GetUINT32(&MF_MT_DEFAULT_STRIDE)
@@ -158,9 +158,9 @@ fn copy_frame(
     height: u32,
     default_stride: i32,
 ) -> VideoResult<Arc<RenderImage>> {
-    let row_bytes = (width as usize).checked_mul(4).ok_or("视频行宽超出范围")?;
+    let row_bytes = (width as usize).checked_mul(4).ok_or(crate::i18n::text("视频行宽超出范围", "Video stride is out of range"))?;
     let rows = height as usize;
-    let frame_bytes = row_bytes.checked_mul(rows).ok_or("视频帧尺寸超出范围")?;
+    let frame_bytes = row_bytes.checked_mul(rows).ok_or(crate::i18n::text("视频帧尺寸超出范围", "Frame size is out of range"))?;
     let mut pixels = Vec::new();
     pixels.try_reserve_exact(frame_bytes)?;
     unsafe {
@@ -207,7 +207,7 @@ fn copy_frame(
             copied?;
         }
     }
-    let image = image::RgbaImage::from_raw(width, height, pixels).ok_or("视频帧尺寸无效")?;
+    let image = image::RgbaImage::from_raw(width, height, pixels).ok_or(crate::i18n::text("视频帧尺寸无效", "Invalid frame size"))?;
     Ok(Arc::new(RenderImage::new(smallvec::smallvec![
         image::Frame::new(image)
     ])))
@@ -224,15 +224,15 @@ fn copy_rows(
 ) -> VideoResult<()> {
     let first = (scanline as usize)
         .checked_sub(start as usize)
-        .ok_or("视频帧首行无效")?;
+        .ok_or(crate::i18n::text("视频帧首行无效", "Invalid first row"))?;
     let last = first
         .checked_add_signed(pitch as isize * (rows - 1) as isize)
-        .ok_or("视频帧末行无效")?;
+        .ok_or(crate::i18n::text("视频帧末行无效", "Invalid last row"))?;
     if start.is_null()
         || (pitch.unsigned_abs() as usize) < row_bytes
         || first.max(last).saturating_add(row_bytes) > length
     {
-        return Err("视频帧缓冲区不完整".into());
+        return Err(crate::i18n::text("视频帧缓冲区不完整", "Incomplete frame buffer").into());
     }
     // The first and last scan lines have been checked against the locked buffer.
     if pitch as isize == row_bytes as isize {
@@ -263,7 +263,7 @@ fn play(
     mut viewport: watch::Receiver<Option<Viewport>>,
 ) -> VideoResult<()> {
     if !path.is_file() {
-        return Err("找不到本地 MP4 文件".into());
+        return Err(crate::i18n::text("找不到本地 MP4 文件", "Local MP4 not found").into());
     }
     let Some(initial) = wait_for_viewport(&mut viewport) else {
         return Ok(());
@@ -320,7 +320,7 @@ fn play(
                 }
                 Err(error) => {
                     stride = configure_output(&reader, size)
-                        .map_err(|restore| format!("无法调整视频分辨率（{error}），恢复原尺寸失败（{restore}）"))?;
+                        .map_err(|restore| crate::ui_format!("无法调整视频分辨率（{error}），恢复原尺寸失败（{restore}）", "Can’t resize video ({error}) or restore its original size ({restore})"))?;
                 }
             }
             resize = None;
@@ -337,11 +337,11 @@ fn play(
             )?;
         }
         if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
-            return Err("Windows 解码器报告视频错误".into());
+            return Err(crate::i18n::text("Windows 解码器报告视频错误", "Windows reported a video decoding error").into());
         }
         if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
             if !frames_seen {
-                return Err("MP4 中没有可播放的视频帧".into());
+                return Err(crate::i18n::text("MP4 中没有可播放的视频帧", "No playable frames in the MP4").into());
             }
             frames_seen = false;
             clock = None;

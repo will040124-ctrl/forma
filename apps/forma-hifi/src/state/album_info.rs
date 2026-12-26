@@ -79,9 +79,9 @@ impl Library {
 
 fn fields(p: ControlPalette, values: &Data, cx: &mut Context<AppState>) -> [Entity<TextInput>; 3] {
     [
-        ("album:year", "例如 1997", &values.year),
-        ("album:genre", "例如 爵士", &values.genre),
-        ("album:label", "厂牌或发行公司", &values.label),
+        ("album:year", crate::i18n::text("例如 1997", "e.g. 1997"), &values.year),
+        ("album:genre", crate::i18n::text("例如 爵士", "e.g. Jazz"), &values.genre),
+        ("album:label", crate::i18n::text("厂牌或发行公司", "Label or publisher"), &values.label),
     ]
     .map(|(id, hint, value)| {
         cx.new(|cx| {
@@ -132,11 +132,11 @@ impl Editor {
             self.replace_picture(result.picture, cx);
         }
         self.status = if result.ambiguous {
-            "部分标签不一致，冲突项请手动填写"
+            crate::i18n::text("部分标签不一致，冲突项请手动填写", "Some tags disagree. Fill in the conflicting fields.")
         } else if text_changed || pic_changed {
-            "已读取本地资料，确认后点保存"
+            crate::i18n::text("已读取本地资料，确认后点保存", "Local details loaded. Review and save.")
         } else {
-            "未找到可补充的内容，已有资料保持不变"
+            crate::i18n::text("未找到可补充的内容，已有资料保持不变", "Nothing to add. Current details were kept.")
         }
         .into();
     }
@@ -189,7 +189,7 @@ impl AppState {
         let owner = cx.entity().downgrade();
         let p = self.palette();
         let search = cx.new(|cx| {
-            let mut field = TextInput::new("album:search".into(), "搜索专辑或艺术家", p, cx);
+            let mut field = TextInput::new("album:search".into(), crate::i18n::text("搜索专辑或艺术家", "Search albums or artists"), p, cx);
             field.set_on_change(move |query, _, cx| {
                 let _ = owner.update(cx, |s, cx| s.filter_album_info(query, cx));
             });
@@ -272,7 +272,7 @@ impl AppState {
             picture: None,
             busy: false,
             ticket: Rc::new(()),
-            status: "仅保存到 Forma，不修改音频文件".into(),
+            status: crate::i18n::text("仅保存到 Forma，不修改音频文件", "Saved in Forma only. Audio files stay unchanged.").into(),
         })));
         cx.notify();
     }
@@ -327,7 +327,7 @@ impl AppState {
         if let Some(e) = self.album_info.editor_mut() {
             e.fields = fields(p, &e.source, cx);
             e.replace_picture(None, cx);
-            e.status = "保存后恢复音频原有的资料和封面".into();
+            e.status = crate::i18n::text("保存后恢复音频原有的资料和封面", "Save to restore the original metadata and cover.").into();
             cx.notify();
         }
     }
@@ -348,7 +348,7 @@ impl AppState {
         };
         let need_cover = e.art.is_none();
         e.busy = true;
-        e.status = "正在读取本地标签和封面…".into();
+        e.status = crate::i18n::text("正在读取本地标签和封面…", "Reading tags and artwork…").into();
         let ticket = e.ticket.clone();
         let job = cx
             .background_executor()
@@ -375,13 +375,13 @@ impl AppState {
             return;
         };
         e.busy = true;
-        e.status = "正在选择封面…".into();
+        e.status = crate::i18n::text("正在选择封面…", "Choosing artwork…").into();
         let ticket = e.ticket.clone();
         let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("选择专辑封面".into()),
+            prompt: Some(crate::i18n::text("选择专辑封面", "Choose album cover").into()),
         });
         cx.spawn(async move |weak, cx| {
             let path = picker
@@ -402,10 +402,10 @@ impl AppState {
                     e.status = match pic {
                         Some(Some(pic)) => {
                             e.replace_picture(Some(pic), cx);
-                            "封面已预览，保存后会保留独立副本"
+                            crate::i18n::text("封面已预览，保存后会保留独立副本", "Artwork ready. Saving keeps a separate copy.")
                         }
-                        Some(None) => "无法读取这张图片，请选择 JPG、PNG 或 WebP",
-                        None => "已取消选择封面",
+                        Some(None) => crate::i18n::text("无法读取这张图片，请选择 JPG、PNG 或 WebP", "Choose a readable JPG, PNG or WebP image."),
+                        None => crate::i18n::text("已取消选择封面", "Cover selection cancelled"),
                     }
                     .into();
                     cx.notify();
@@ -439,7 +439,7 @@ impl AppState {
         }
         let pic = e.picture.clone();
         let id = e.key.to_string();
-        e.status = "正在保存到曲库…".into();
+        e.status = crate::i18n::text("正在保存到曲库…", "Saving to library…").into();
         let root = self.album_info.root.clone();
         let rows = self.album_info.rows.clone();
         self.album_info.saving = true;
@@ -461,11 +461,11 @@ impl AppState {
                         s.library_mgr.pending_artwork_invalidation = true;
                         s.shelf_cache = Default::default();
                         s.close_album_info(cx);
-                        s.show_toast("已更新专辑资料", s.palette().accent, cx);
+                        s.show_toast(crate::i18n::text("已更新专辑资料", "Album details updated"), s.palette().accent, cx);
                     }
                     Err(_) => {
                         if let Some(e) = s.album_info.editor_mut() {
-                            e.status = "未保存，请检查配置目录的空间和写入权限".into();
+                            e.status = crate::i18n::text("未保存，请检查配置目录的空间和写入权限", "Can’t save. Check disk space and write access.").into();
                         }
                     }
                 }

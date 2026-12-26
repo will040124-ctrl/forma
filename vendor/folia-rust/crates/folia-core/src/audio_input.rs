@@ -109,6 +109,19 @@ impl Download {
         (state.available, state.done, state.error.clone())
     }
 
+    /// Read only the contiguous, already-published prefix for an offline
+    /// checkpoint. Never wait for more input or request a speculative range.
+    /// A transport error invalidates playback, but not these earlier bytes.
+    pub fn read_prefix_at(&self, offset: u64, out: &mut [u8]) -> io::Result<usize> {
+        let mut state = self.0.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let n = state.available.saturating_sub(offset).min(out.len() as u64) as usize;
+        if n == 0 {
+            return Ok(0);
+        }
+        state.file.seek(SeekFrom::Start(offset))?;
+        state.file.read(&mut out[..n])
+    }
+
     pub fn reader(&self, cancelled: Arc<AtomicBool>) -> DownloadReader {
         self.reader_with_status(cancelled, Default::default())
     }

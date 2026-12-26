@@ -67,7 +67,7 @@ impl Report {
             add(
                 &mut providers,
                 match t {
-                    QueueTrack::Local(..) => "本地",
+                    QueueTrack::Local(..) => crate::i18n::text("本地", "Local"),
                     QueueTrack::Online(song) => short(&song.provider),
                 },
             );
@@ -82,7 +82,7 @@ impl Report {
         out.styles = leaders(styles);
         out.providers = leaders(providers);
         if let Some(first) = days.iter().min() {
-            out.earliest = Some(first.format("%m.%d").to_string());
+            out.earliest = Some(first.format(t("%m.%d", "%b %-d")).to_string());
         }
         let mut top = top.into_values().collect::<Vec<_>>();
         top.sort_by(|a, b| {
@@ -94,7 +94,7 @@ impl Report {
             .into_iter()
             .take(10)
             .map(|(n, mut p)| {
-                p.reason = format!("播放 {n} 次");
+                p.reason = if n == 1 { t("播放 1 次", "1 play").into() } else { crate::ui_format!("播放 {n} 次", "{n} plays") };
                 p
             })
             .collect();

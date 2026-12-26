@@ -44,14 +44,13 @@ impl AppState {
             name,
         )
         .variant(variant)
-        .pill()
         .disabled(!enabled)
         .on_click(cx.listener(move |s, _, _, cx| {
             cx.stop_propagation();
             action(s, cx);
             cx.notify();
         }))
-        .into_element(self.palette(), self.metrics())
+        .into_animated_element(self.palette(), self.metrics(), self.reduced)
         .h(px(29.))
         .flex_none()
         .px(px(10.))
@@ -71,7 +70,7 @@ impl AppState {
         let mut top = row()
             .child(self.version_button(
                 "auto",
-                format!("查重候选 · {count} 组"),
+                crate::ui_format!("查重候选 · {count} 组", "Potential duplicates · {count} groups"),
                 if all { Ghost } else { Tinted },
                 count > 0,
                 |s, cx| s.open_version_group(0, cx),
@@ -79,7 +78,7 @@ impl AppState {
             ))
             .child(self.version_button(
                 "manual",
-                "从曲库自选",
+                crate::i18n::text("从曲库自选", "Choose from library"),
                 if all { Tinted } else { Ghost },
                 true,
                 |s, _| {
@@ -92,7 +91,7 @@ impl AppState {
             top = top
                 .child(self.version_button(
                     "prev",
-                    "上一组",
+                    crate::i18n::text("上一组", "Previous"),
                     Ghost,
                     g > 0,
                     move |s, cx| s.open_version_group(g.saturating_sub(1), cx),
@@ -101,7 +100,7 @@ impl AppState {
                 .child(label(format!("{} / {count}", g + 1), p.text_muted))
                 .child(self.version_button(
                     "next",
-                    "下一组",
+                    crate::i18n::text("下一组", "Next"),
                     Ghost,
                     g + 1 < count,
                     move |s, cx| s.open_version_group(g + 1, cx),
@@ -113,7 +112,7 @@ impl AppState {
                 let weak = cx.entity().downgrade();
                 self.versions.search = Some(cx.new(|cx| {
                     let mut input =
-                        SearchInput::new("versions:query".into(), "搜索歌名、歌手、专辑", p, cx);
+                        SearchInput::new("versions:query".into(), crate::i18n::text("搜索歌名、歌手、专辑", "Search tracks, artists or albums"), p, cx);
                     input.set_on_change(move |text, _, cx| {
                         let _ = weak.update(cx, |s, cx| {
                             let query = text.trim().to_lowercase();
@@ -142,7 +141,9 @@ impl AppState {
             }
             if let Some(search) = &self.versions.search {
                 search.update(cx, |input, cx| {
+                    input.set_placeholder(crate::i18n::text("搜索歌名、歌手、专辑", "Search tracks, artists or albums"), cx);
                     input.set_palette(p, cx);
+                    input.set_surface(SurfaceMaterial::DewFrost, self.reduced, cx);
                     input.set_width((width - 310.).clamp(190., 340.), cx);
                 });
                 top = top.child(search.clone());
@@ -161,9 +162,9 @@ impl AppState {
             .child(top);
         if rows == 0 {
             let message = if self.tracks.is_empty() {
-                "在设置中添加本地曲库后，可以选择两个录音版本。"
+                crate::i18n::text("在设置中添加本地曲库后，可以选择两个录音版本。", "Add a music folder in Settings to compare two recordings.")
             } else {
-                "没有匹配的曲目，试试搜索歌手或专辑。"
+                crate::i18n::text("没有匹配的曲目，试试搜索歌手或专辑。", "No matches. Try an artist or album.")
             };
             return root.child(label(message, p.text_muted)).into_any_element();
         }
@@ -225,9 +226,9 @@ impl AppState {
                             line = line.child(s.version_button(
                                 format!("select:{side}:{i}"),
                                 if selected {
-                                    format!("已选 {name}")
+                                    crate::ui_format!("已选 {name}", "{name} selected")
                                 } else {
-                                    format!("选作 {name}")
+                                    crate::ui_format!("选作 {name}", "Use as {name}")
                                 },
                                 if selected { Tinted } else { Ghost },
                                 true,
@@ -285,9 +286,9 @@ impl AppState {
         let title = t.map_or_else(
             || {
                 if key.is_some() {
-                    "文件暂时不可用".into()
+                    crate::i18n::text("文件暂时不可用", "File unavailable").into()
                 } else {
-                    format!("请选择版本 {name}")
+                    crate::ui_format!("请选择版本 {name}", "Choose version {name}")
                 }
             },
             |t| t.title.clone(),
@@ -332,8 +333,8 @@ impl AppState {
         if let Some(levels) = self.versions.levels {
             card = card.child(
                 label(
-                    format!(
-                        "{:.1} LUFS  ·  数字增益 {:+.1} dB",
+                    crate::ui_format!(
+                        "{:.1} LUFS  ·  数字增益 {:+.1} dB", "{:.1} LUFS  ·  Gain {:+.1} dB",
                         levels.lufs[side], levels.db[side]
                     ),
                     p.accent,
@@ -348,9 +349,9 @@ impl AppState {
         let play = self.version_button(
             format!("play:{name}"),
             if active {
-                format!("重听 {name}")
+                crate::ui_format!("重听 {name}", "Replay {name}")
             } else {
-                format!("试听 {name}")
+                crate::ui_format!("试听 {name}", "Play {name}")
             },
             if active { Primary } else { Tinted },
             self.version_window().is_some() && self.versions.measuring.is_none(),
@@ -359,7 +360,7 @@ impl AppState {
         );
         let full = self.version_button(
             format!("full:{name}"),
-            "播放全曲",
+            crate::i18n::text("播放全曲", "Play full track"),
             Ghost,
             t.is_some(),
             move |s, cx| {
@@ -367,7 +368,7 @@ impl AppState {
                     return;
                 };
                 if !s.tracks[i].path.is_file() {
-                    s.versions.error = Some("找不到文件，请先修复路径");
+                    s.versions.error = Some(crate::i18n::text("找不到文件，请先修复路径", "Repair the missing file path first."));
                     return;
                 }
                 s.close_versions(cx);
@@ -379,9 +380,9 @@ impl AppState {
             r.child(self.version_button(
                 format!("prefer:{name}"),
                 if preferred {
-                    "默认版本 ✓"
+                    crate::i18n::text("默认版本 ✓", "Default ✓")
                 } else {
-                    "设为默认"
+                    crate::i18n::text("设为默认", "Set default")
                 },
                 if preferred { Tinted } else { Ghost },
                 t.is_some() && !self.versions.read_error,
@@ -389,6 +390,7 @@ impl AppState {
                     if let Some(key) = s.versions.chosen[side].as_ref() {
                         s.versions.book.prefer(key);
                         s.versions.save();
+                        s.studio.favorites_changed();
                     }
                 },
                 cx,
@@ -403,18 +405,18 @@ impl AppState {
         let v = &self.versions;
         let Some(keys) = v.pair() else {
             return label(
-                "从列表分别选择 A、B，可跨专辑试听。原文件与标签保持不变。",
+                crate::i18n::text("从列表分别选择 A、B，可跨专辑试听。原文件与标签保持不变。", "Select A and B from any albums. Files and tags stay unchanged."),
                 p.text_muted,
             )
             .into_any_element();
         };
         let relation = v.book.relation(&keys);
         let editable = !v.read_error && self.version_indices().is_some();
-        let mut identity = row().child(label("录音关系", p.text_muted));
+        let mut identity = row().child(label(crate::i18n::text("录音关系", "Recording"), p.text_muted));
         for (id, name, rel) in [
-            ("linked", "同一录音", Relation::Same),
-            ("live", "不同演出", Relation::Different),
-            ("none", "未确认", Relation::Unknown),
+            ("linked", crate::i18n::text("同一录音", "Same take"), Relation::Same),
+            ("live", crate::i18n::text("不同演出", "Different take"), Relation::Different),
+            ("none", crate::i18n::text("未确认", "Unconfirmed"), Relation::Unknown),
         ] {
             identity = identity.child(self.version_button(
                 id,
@@ -425,22 +427,23 @@ impl AppState {
                     if let Some(keys) = s.versions.pair() {
                         s.versions.book.classify(&keys, rel);
                         s.versions.save();
+                        s.studio.favorites_changed();
                     }
                 },
                 cx,
             ));
         }
         let note = match relation {
-            Relation::Same => "默认版用于点播，切换关系会将 B 移出此组",
-            Relation::Different => "保留演出各自的播放选择",
-            Relation::Unknown => "确认同一录音后可设默认版本",
+            Relation::Same => crate::i18n::text("默认版用于点播，切换关系会将 B 移出此组", "The default plays on request. Changing the link removes B from this group."),
+            Relation::Different => crate::i18n::text("保留演出各自的播放选择", "Keep each performance’s playback choice."),
+            Relation::Unknown => crate::i18n::text("确认同一录音后可设默认版本", "Confirm the same take to set a default."),
         };
         identity = identity.child(label(note, p.text_muted).text_size(px(11.)));
         let mut range = row()
-            .child(label("起点", p.text_muted))
+            .child(label(crate::i18n::text("起点", "Start"), p.text_muted))
             .child(self.version_button(
                 "back",
-                "−5 秒",
+                crate::i18n::text("−5 秒", "−5 s"),
                 Ghost,
                 true,
                 |s, cx| s.adjust_comparison(Adjustment::Move(-5.), cx),
@@ -448,7 +451,7 @@ impl AppState {
             ))
             .child(self.version_button(
                 "forward",
-                "+5 秒",
+                crate::i18n::text("+5 秒", "+5 s"),
                 Ghost,
                 true,
                 |s, cx| s.adjust_comparison(Adjustment::Move(5.), cx),
@@ -457,7 +460,7 @@ impl AppState {
             .child(
                 self.version_button(
                     "playhead",
-                    "用播放位置",
+                    crate::i18n::text("用播放位置", "Use playhead"),
                     Ghost,
                     self.version_indices()
                         .is_some_and(|ids| self.selected.is_some_and(|i| ids.contains(&i)))
@@ -466,11 +469,11 @@ impl AppState {
                     cx,
                 ),
             )
-            .child(label("  选段", p.text_muted));
+            .child(label(crate::i18n::text("  选段", "Range"), p.text_muted));
         for (i, len) in LENGTHS.iter().enumerate() {
             range = range.child(self.version_button(
                 format!("length:{i}"),
-                format!("{len} 秒"),
+                crate::ui_format!("{len} 秒", "{len} s"),
                 if v.length == i { Tinted } else { Ghost },
                 true,
                 move |s, cx| s.adjust_comparison(Adjustment::Length(i), cx),
@@ -498,8 +501,9 @@ impl AppState {
                         s.adjust_comparison(Adjustment::Scrub(f64::from(position)), cx)
                     },
                 )
-                .label("试听起点")
+                .label(crate::i18n::text("试听起点", "Preview start"))
                 .fill(true)
+                .volume_fader()
                 .step(0.01)
                 .reduced_motion(self.reduced)
                 .trailing_value(clock(w.begins[0]))
@@ -509,19 +513,19 @@ impl AppState {
         });
         let mut offsets = row().child(
             label(
-                format!("B 起点  {:+} ms", v.book.offset(&keys)),
+                crate::ui_format!("B 起点  {:+} ms", "B start  {:+} ms", v.book.offset(&keys)),
                 p.text_muted,
             )
             .min_w(px(106.)),
         );
         for (ms, text) in [
-            (-1000, "−1 秒"),
+            (-1000, crate::i18n::text("−1 秒", "−1 s")),
             (-100, "−100"),
             (-10, "−10"),
-            (0, "归零"),
+            (0, crate::i18n::text("归零", "Reset")),
             (10, "+10"),
             (100, "+100"),
-            (1000, "+1 秒"),
+            (1000, crate::i18n::text("+1 秒", "+1 s")),
         ] {
             offsets = offsets.child(self.version_button(
                 format!("offset:{ms}"),
@@ -536,11 +540,11 @@ impl AppState {
         let match_button = self.version_button(
             "level",
             if v.measuring.is_some() {
-                "取消测量"
+                crate::i18n::text("取消测量", "Cancel")
             } else if matching {
-                "关闭响度匹配"
+                crate::i18n::text("关闭响度匹配", "Stop matching")
             } else {
-                "匹配选段响度"
+                crate::i18n::text("匹配选段响度", "Match loudness")
             },
             if matching { Tinted } else { Ghost },
             matching || self.version_window().is_some(),
@@ -554,13 +558,13 @@ impl AppState {
             cx,
         );
         let caption = if self.version_window().is_none() {
-            "选段没有重合，请调整偏移或检查曲目时长"
+            crate::i18n::text("选段没有重合，请调整偏移或检查曲目时长", "No overlap. Adjust the offset or check track lengths.")
         } else if v.measuring.is_some() {
-            "正在读取两个选段，不写入原文件"
+            crate::i18n::text("正在读取两个选段，不写入原文件", "Reading both clips. Files stay unchanged.")
         } else if matching {
-            "仅衰减较响的选段，试听期间替代响度均衡"
+            crate::i18n::text("仅衰减较响的选段，试听期间替代响度均衡", "The louder clip is attenuated in place of playback normalization.")
         } else {
-            "切换时从同一选段开头循环，关闭后暂停"
+            crate::i18n::text("切换时从同一选段开头循环，关闭后暂停", "Switching loops from the same start. Closing pauses playback.")
         };
         div()
             .w_full()
@@ -589,7 +593,7 @@ impl AppState {
             .id("versions:scroll")
             .w_full()
             .max_h(px(
-                (self.vh + crate::immersive::DOCK_RESERVE - 132.).clamp(140., 620.)
+                (self.vh - 132.).clamp(140., 620.)
             ))
             .overflow_y_scroll()
             .flex()
@@ -618,8 +622,8 @@ impl AppState {
         {
             body = body.child(
                 label(
-                    format!(
-                        "信号链路   {}  ·  PCM  →  数字增益 {db:+.1} dB  →  WASAPI {:.1} kHz",
+                    crate::ui_format!(
+                        "信号链路   {}  ·  PCM  →  数字增益 {db:+.1} dB  →  WASAPI {:.1} kHz", "Signal   {}  ·  PCM  →  Gain {db:+.1} dB  →  WASAPI {:.1} kHz",
                         ["A", "B"][side],
                         self.snap.output_rate as f32 / 1000.
                     ),
@@ -629,9 +633,9 @@ impl AppState {
             );
         }
         let status = if self.versions.read_error {
-            Some("版本记录读取失败，已暂停写入")
+            Some(crate::i18n::text("版本记录读取失败，已暂停写入", "Can’t read version data. Saving is disabled."))
         } else if self.versions.write_error {
-            Some("版本记录写入失败，本次选择仅在当前窗口生效")
+            Some(crate::i18n::text("版本记录写入失败，本次选择仅在当前窗口生效", "Can’t save version data. Changes apply to this window only."))
         } else {
             self.versions.error
         };
@@ -639,12 +643,13 @@ impl AppState {
             body = body.child(label(msg, p.error).flex_none());
         }
         let focus = self.focus.get("hub.versions.dialog", cx);
-        let mut dialog = Dialog::<Self>::new("hub:versions".into(), "多版本试听", &focus)
+        let mut dialog = Dialog::<Self>::new("hub:versions".into(), crate::i18n::text("多版本试听", "Compare versions"), &focus)
+            .reduced_motion(self.reduced)
             .width(width)
             .content(body);
         if self.vh < 605. && self.vw > 490. {
             dialog = dialog.action(
-                label("滚动查看对齐与响度设置", p.text_muted)
+                label(crate::i18n::text("滚动查看对齐与响度设置", "Scroll for timing and loudness"), p.text_muted)
                     .text_size(px(11.))
                     .flex_1(),
             );
@@ -652,7 +657,7 @@ impl AppState {
         if self.active_side().is_some() {
             dialog = dialog.action(self.version_button(
                 "pause",
-                "结束试听",
+                crate::i18n::text("结束试听", "Stop"),
                 Tinted,
                 true,
                 |s, cx| s.pause_comparison(cx),
@@ -662,7 +667,7 @@ impl AppState {
         dialog
             .action(self.version_button(
                 "close",
-                "完成",
+                crate::i18n::text("完成", "Done"),
                 Primary,
                 true,
                 |s, cx| s.close_versions(cx),

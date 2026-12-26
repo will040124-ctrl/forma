@@ -1,4 +1,4 @@
-// WebVTT subtitles used as line-timed lyrics.
+// WebVTT and SubRip subtitles used as line-timed lyrics.
 
 use folia_core::{Line, Lyrics};
 
@@ -17,7 +17,14 @@ pub fn parse(content: &str, translation: &str, romanization: &str) -> Lyrics {
             Line { words, start: entry.start, end, text: entry.text.clone(), ..Line::default() }
         })
         .collect();
-    Lyrics { lines: align::finish(lines, &entries(translation), &entries(romanization)), ..Lyrics::default() }
+    let readings = |text: &str| {
+        if text.lines().any(|line| is_timing_line(line.trim())) {
+            entries(text)
+        } else {
+            crate::lrc::entries(text)
+        }
+    };
+    Lyrics { lines: align::finish(lines, &readings(translation), &readings(romanization)), ..Lyrics::default() }
 }
 
 /// True for a cue timing line such as `00:01.000 --> 00:04.000 align:start`.
@@ -47,15 +54,19 @@ fn entries(content: &str) -> Vec<Entry> {
 fn timing(line: &str) -> Option<(f64, f64)> {
     let (start, rest) = line.split_once("-->")?;
     let end = rest.split_whitespace().next()?;
-    Some((timestamp(start.trim())?, timestamp(end)?))
+    let (start, end) = (timestamp(start.trim())?, timestamp(end)?);
+    (end > start).then_some((start, end))
 }
 
 /// `hh:mm:ss.mmm` or `mm:ss.mmm`, with two digit fields and a three digit fraction.
 fn timestamp(s: &str) -> Option<f64> {
-    let (clock, fraction) = s.split_once('.')?;
+    let (clock, fraction) = s.split_once(['.', ','])?;
     let fields: Vec<&str> = clock.split(':').collect();
     let digits = |part: &str, len: usize| part.len() == len && part.bytes().all(|b| b.is_ascii_digit());
     if !(2..=3).contains(&fields.len()) || !fields.iter().all(|field| digits(field, 2)) || !digits(fraction, 3) {
+        return None;
+    }
+    if fields.iter().rev().take(2).any(|s| s.as_bytes()[0] >= b'6') {
         return None;
     }
     let seconds = fields.iter().try_fold(0.0, |total, field| Some(total * 60.0 + field.parse::<f64>().ok()?))?;

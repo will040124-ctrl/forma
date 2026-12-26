@@ -1,5 +1,6 @@
 //! Compiled account adapters and the user's selection. No credentials,
 //! QR payloads, or custom JS are stored in this preference file.
+use crate::i18n::text as tr;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -12,6 +13,35 @@ pub(crate) struct Adapter {
     pub mark: &'static str,
     pub color: u32,
 }
+impl Adapter {
+    pub(crate) fn display_name(self) -> &'static str {
+        tr(
+            self.name,
+            match self.id {
+                "netease" => "NetEase Cloud Music",
+                "qq" => "QQ Music",
+                "kugou" => "KuGou Music",
+                "bodian" => "Bodian Music",
+                "qishui" => "Qishui Music",
+                _ => self.name,
+            },
+        )
+    }
+    pub(crate) fn display_short(self) -> &'static str {
+        tr(
+            self.short,
+            match self.id {
+                "netease" => "NetEase",
+                "qq" => "QQ Music",
+                "kugou" => "KuGou",
+                "bodian" => "Bodian",
+                "qishui" => "Qishui",
+                _ => self.short,
+            },
+        )
+    }
+}
+
 pub(crate) const CATALOG: [Adapter; 5] = [
     Adapter {
         id: "netease",
@@ -53,8 +83,13 @@ pub(crate) const CATALOG: [Adapter; 5] = [
 pub(crate) fn find(id: &str) -> Option<Adapter> {
     CATALOG.into_iter().find(|a| a.id == id)
 }
-pub fn name(id: &str) -> &'static str {
+/// Keep historical download paths independent of the current UI language.
+pub(crate) fn storage_name(id: &str) -> &'static str {
     find(id).map_or("在线音乐", |a| a.name)
+}
+
+pub fn name(id: &str) -> &'static str {
+    find(id).map_or(tr("在线音乐", "Online music"), Adapter::display_name)
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
@@ -64,6 +99,8 @@ pub(crate) struct Selection {
     pub richer_lyrics: bool,
     pub combined_search: bool,
     pub added: Vec<String>,
+    /// When enabled, added is the user's priority order, independent of login.
+    pub ordered: bool,
     pub active: String,
 }
 impl Default for Selection {
@@ -73,6 +110,7 @@ impl Default for Selection {
             richer_lyrics: true,
             combined_search: true,
             added: vec!["netease".into()],
+            ordered: false,
             active: "netease".into(),
         }
     }
@@ -93,15 +131,58 @@ impl Selection {
         saved
     }
     pub fn providers(&self) -> Vec<String> {
+        // Login restoration expects the current account first.
         let mut list = self.added.clone();
         list.sort_by_key(|s| s != &self.active);
         list
+    }
+    pub fn ranked(&self) -> Vec<String> {
+        if self.ordered {
+            self.added.clone()
+        } else {
+            self.providers()
+        }
+    }
+    pub fn priority(&self, provider: &str) -> usize {
+        if !self.ordered && provider == self.active {
+            return 0;
+        }
+        self.added
+            .iter()
+            .position(|id| id == provider)
+            .map_or(usize::MAX, |i| i + 1)
+    }
+    pub fn raise(&mut self, provider: &str) -> bool {
+        let Some(i) = self
+            .ranked()
+            .iter()
+            .position(|id| id == provider)
+            .filter(|&i| i > 0)
+        else {
+            return false;
+        };
+        self.move_to(provider, i - 1)
+    }
+    /// Freeze the order currently shown, without switching the signed-in source.
+    pub fn move_to(&mut self, provider: &str, destination: usize) -> bool {
+        let mut order = self.ranked();
+        let Some(index) = order.iter().position(|id| id == provider) else {
+            return false;
+        };
+        if destination >= order.len() || (index == destination && self.ordered) {
+            return false;
+        }
+        let source = order.remove(index);
+        order.insert(destination, source);
+        self.added = order;
+        self.ordered = true;
+        true
     }
     pub fn search_targets(&self, single: Option<&str>) -> Vec<String> {
         if let Some(p) = single.filter(|p| self.added.iter().any(|s| s == p)) {
             return vec![p.into()];
         }
-        self.providers()
+        self.ranked()
     }
     pub fn lyric_targets(&self) -> Vec<String> {
         if self.richer_lyrics {
@@ -162,7 +243,7 @@ impl SyncStatus {
     pub fn note(&self) -> Option<&str> {
         match self {
             Self::Idle => None,
-            Self::Loading => Some("正在同步歌单…"),
+            Self::Loading => Some(tr("正在同步歌单…", "Syncing playlists…")),
             Self::Complete(note) => Some(note),
         }
     }
@@ -212,32 +293,72 @@ impl Sources {
         find(self.active())
     }
     pub fn name(&self) -> &'static str {
-        self.current().map_or("未添加音源", |a| a.name)
+        self.current()
+            .map_or(tr("未添加音源", "No sources"), Adapter::display_name)
     }
     pub fn note_account(&mut self, nickname: &str) {
         let id = self.active().to_string();
-        let label = if nickname.trim().is_empty() {
-            "已登录".into()
-        } else {
-            format!("上次登录 · {nickname}")
-        };
-        self.last_account.insert(id, label);
+        self.last_account.insert(id, nickname.to_owned());
+    }
+    pub fn account_label(&self, id: &str) -> Option<String> {
+        self.last_account.get(id).map(|nickname| {
+            if nickname.trim().is_empty() {
+                tr("已登录", "Signed in").into()
+            } else {
+                crate::ui_format!("上次登录 · {nickname}", "Last account · {nickname}")
+            }
+        })
     }
     pub fn scan_hint(&self) -> String {
         let app = if self.active() == "qishui" {
-            "抖音"
+            tr("抖音", "Douyin")
         } else {
             self.name()
         };
-        format!("请用{app} App 扫码")
+        crate::ui_format!("请用{app} App 扫码", "Scan with the {app} app")
     }
     pub fn short(&self) -> &'static str {
-        self.current().map_or("在线", |a| a.short)
+        self.current()
+            .map_or(tr("在线", "Online"), Adapter::display_short)
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pinning_or_lowering_a_source_preserves_the_active_account_and_other_ranks() {
+        let mut selection = Selection::default();
+        selection.select("qq");
+        selection.select("kugou");
+        assert!(selection.move_to("kugou", 0));
+        assert!(selection.ordered);
+        assert!(!selection.move_to("kugou", 0));
+        assert!(selection.move_to("qq", 0));
+        assert_eq!(selection.ranked(), ["qq", "kugou", "netease"]);
+        assert!(selection.move_to("kugou", 2));
+        assert_eq!(selection.ranked(), ["qq", "netease", "kugou"]);
+        assert_eq!(selection.providers(), ["kugou", "qq", "netease"]);
+        assert!(!selection.move_to("bodian", 0));
+        assert!(!selection.move_to("qq", 3));
+        assert_eq!(selection.active, "kugou");
+    }
+
+    #[test]
+    fn manual_priority_survives_login_changes_without_switching_accounts() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = Selection::default();
+        s.select("qq");
+        s.select("kugou");
+        assert!(s.raise("netease"));
+        assert_eq!(s.providers()[0], "kugou");
+        s.select("qq");
+        s.save(root.path()).unwrap();
+        let s = Selection::load(Some(root.path()));
+        assert_eq!(s.providers()[0], "qq");
+        assert_eq!(s.search_targets(None), ["netease", "kugou", "qq"]);
+        assert_eq!(s.search_targets(Some("qq")), ["qq"]);
+        assert!(s.priority("netease") < s.priority("qq"));
+    }
     #[test]
     #[ignore = "live anonymous service availability, no keyring or confirmation"]
     fn anonymous_adapter_probe() {

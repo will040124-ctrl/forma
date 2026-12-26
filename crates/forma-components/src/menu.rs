@@ -5,20 +5,19 @@
 //! Indices passed to callbacks are entry indices, separators included, so the
 //! caller can index the same `Vec<MenuEntry>` it handed in.
 
-use std::{cell::Cell, marker::PhantomData, rc::Rc};
+pub(crate) mod popup;
+
+use std::{marker::PhantomData, rc::Rc};
 
 use forma_theme::{ControlMetrics, ControlPalette};
 use gpui::{
-    AnyElement, Context, Div, ElementId, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Role, Stateful, Window, div, prelude::*, px, rgb, rgba,
+    AnyElement, Context, Div, ElementId, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent,
+    Role, Stateful, Window, div, prelude::*, px, rgb, rgba,
 };
 
-use crate::material_state::{MaterialState, MaterialSurfaceState};
+use crate::{material_state::MaterialState, support::sub_id};
+use popup::Popup;
 
-/// Height of one item row.
-const ROW_HEIGHT: f32 = 32.0;
-/// Horizontal padding inside an item row.
-const ITEM_PADDING: f32 = 12.0;
 /// Vertical margin around a separator.
 const SEPARATOR_MARGIN: f32 = 4.0;
 /// Card padding around the item stack.
@@ -129,6 +128,8 @@ pub struct Menu<V> {
     active: Option<usize>,
     focus: FocusHandle,
     min_width: f32,
+    enabled: bool,
+    reduced_motion: bool,
     material: Option<AnyElement>,
     material_state: Option<MaterialState>,
     material_opacity: f32,
@@ -151,6 +152,8 @@ impl<V: 'static> Menu<V> {
             active,
             focus: focus.clone(),
             min_width: DEFAULT_MIN_WIDTH,
+            enabled: true,
+            reduced_motion: false,
             material: None,
             material_state: None,
             material_opacity: 0.55,
@@ -159,6 +162,16 @@ impl<V: 'static> Menu<V> {
             transition: None,
             _view: PhantomData,
         }
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.enabled = !disabled;
+        self
     }
 
     pub fn min_width(mut self, min_width: f32) -> Self {
@@ -211,258 +224,142 @@ impl<V: 'static> Menu<V> {
         metrics: ControlMetrics,
         cx: &mut Context<V>,
     ) -> Stateful<Div> {
-        let container_id = self.id.clone();
-        let active = self.active;
-        let focus = self.focus.clone();
-        let material_state = self.material_state.clone();
-        let has_material = material_state.is_some() || self.material.is_some();
-        let width = self.min_width;
-        let notify = self.on_active.clone();
-        let activate = self.on_activate.clone();
-        let selectable = Rc::new(
-            self.entries
-                .iter()
-                .map(MenuEntry::is_selectable)
-                .collect::<Vec<bool>>(),
-        );
-
-        let mut container = div()
-            .id(container_id.clone())
+        let style = Popup {
+            palette,
+            metrics,
+            reduced: self.reduced_motion || cx.reduce_motion(),
+        };
+        let selectable: Vec<_> = self.entries.iter().map(MenuEntry::is_selectable).collect();
+        let active = self
+            .active
+            .filter(|&index| selectable.get(index) == Some(&true));
+        let enabled = self.enabled && selectable.contains(&true);
+        let focus = self.focus;
+        let mut panel = div()
+            .id(self.id.clone())
             .relative()
+            .occlude()
             .role(Role::Menu)
-            .aria_label("菜单")
+            .aria_label(crate::control_text("菜单", "Menu"))
             .flex()
             .flex_col()
-            .min_w(px(width))
+            .min_w(px(self.min_width))
             .p(px(CARD_PADDING))
             .rounded(px(metrics.control_radius))
-            .bg(if self.material_state.is_some() {
-                rgba(0x00000000)
-            } else {
-                rgb(palette.card)
-            })
             .border_1()
-            .border_color(if has_material {
-                rgba(0x00000000)
-            } else {
-                rgb(palette.border)
-            })
-            .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
-            .track_focus(&self.focus)
-            .tab_index(0)
-            .on_key_down({
-                let selectable = selectable.clone();
-                let notify = notify.clone();
-                let activate = activate.clone();
-                cx.listener(
-                    move |view: &mut V,
-                          event: &KeyDownEvent,
-                          window: &mut Window,
-                          cx: &mut Context<V>| {
-                        match event.keystroke.key.as_str() {
-                            "down" | "up" | "home" | "end" => {
-                                let target = match event.keystroke.key.as_str() {
-                                    "down" => step_selectable(selectable.as_slice(), active, 1),
-                                    "up" => step_selectable(selectable.as_slice(), active, -1),
-                                    "home" => edge_selectable(selectable.as_slice(), false),
-                                    _ => edge_selectable(selectable.as_slice(), true),
-                                };
-                                let target = match target {
-                                    Some(target) => target,
-                                    None => return,
-                                };
-                                if Some(target) != active {
-                                    if let Some(notify) = notify.as_ref() {
-                                        notify(view, target, window, cx);
-                                    }
-                                }
-                            }
-                            "enter" | "space" => {
-                                let index = match active {
-                                    Some(index) => index,
-                                    None => return,
-                                };
-                                if !selectable.get(index).copied().unwrap_or(false) {
-                                    return;
-                                }
-                                if let Some(activate) = activate.as_ref() {
+            .border_color(rgba(0));
+        if enabled {
+            let notify = self.on_active.clone();
+            let activate = self.on_activate.clone();
+            let down = focus.clone();
+            panel = panel
+                .focus_visible(move |style| style.border_color(rgb(palette.focus_ring)))
+                .tab_index(0)
+                .track_focus(&focus.clone().tab_stop(true))
+                .on_mouse_down(MouseButton::Left, move |_, w, cx| down.focus(w, cx))
+                .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    let key = event.keystroke.key.as_str();
+                    let target = match key {
+                        "down" => step_selectable(&selectable, active, 1),
+                        "up" => step_selectable(&selectable, active, -1),
+                        "home" => edge_selectable(&selectable, false),
+                        "end" => edge_selectable(&selectable, true),
+                        "enter" | "space" => {
+                            if let Some(index) = active {
+                                cx.stop_propagation();
+                                if !event.is_held
+                                    && let Some(activate) = &activate
+                                {
                                     activate(view, index, window, cx);
                                 }
                             }
-                            // Escape and everything else stay with the caller.
-                            _ => {}
+                            return;
                         }
-                    },
-                )
-            })
-            .on_mouse_down(MouseButton::Left, {
-                let focus = focus.clone();
-                cx.listener(
-                    move |_view: &mut V,
-                          _event: &MouseDownEvent,
-                          window: &mut Window,
-                          cx: &mut Context<V>| {
-                        focus.focus(window, cx);
-                    },
-                )
-            });
-
-        if let Some(state) = material_state {
-            let hovered = Rc::new(Cell::new(false));
-            let state_hover = state.clone();
-            let state_down = state.clone();
-            let state_up = state.clone();
-            let state_out = state.clone();
-            let hovered_hover = hovered.clone();
-            let hovered_up = hovered.clone();
-            let focus_hover = focus.clone();
-            let focus_up = focus.clone();
-            let focus_out = focus.clone();
-            container = container
-                .on_hover(cx.listener(move |_view: &mut V, hovered_now, window, cx| {
-                    hovered_hover.set(*hovered_now);
-                    let next = if *hovered_now {
-                        MaterialSurfaceState::Hover
-                    } else if focus_hover.is_focused(window) {
-                        MaterialSurfaceState::Focus
-                    } else {
-                        MaterialSurfaceState::Idle
+                        // Escape belongs to the caller that owns the overlay.
+                        _ => return,
                     };
-                    state_hover.animate(next, cx);
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |_view: &mut V, _: &MouseDownEvent, _window, cx| {
-                        state_down.animate(MaterialSurfaceState::Press, cx);
-                    }),
-                )
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(move |_view: &mut V, _: &MouseUpEvent, window, cx| {
-                        let next = if focus_up.is_focused(window) {
-                            MaterialSurfaceState::Focus
-                        } else if hovered_up.get() {
-                            MaterialSurfaceState::Hover
-                        } else {
-                            MaterialSurfaceState::Idle
-                        };
-                        state_up.animate(next, cx);
-                    }),
-                )
-                .on_mouse_up_out(
-                    MouseButton::Left,
-                    cx.listener(move |_view: &mut V, _: &MouseUpEvent, window, cx| {
-                        let next = if focus_out.is_focused(window) {
-                            MaterialSurfaceState::Focus
-                        } else {
-                            MaterialSurfaceState::Idle
-                        };
-                        state_out.animate(next, cx);
-                    }),
-                );
-            container = container.child(state.layer(metrics.control_radius));
-        } else if let Some(material) = self.material {
-            container = container.child(
+                    cx.stop_propagation();
+                    if target != active
+                        && let (Some(index), Some(notify)) = (target, &notify)
+                    {
+                        notify(view, index, window, cx);
+                    }
+                }));
+        } else {
+            panel = panel.aria_description(crate::control_text("已禁用", "Disabled"));
+        }
+
+        if self.material_state.is_none()
+            && let Some(material) = self.material
+        {
+            panel = panel.bg(rgb(palette.card)).child(
                 div()
                     .absolute()
-                    .top(px(0.0))
-                    .left(px(0.0))
-                    .size_full()
+                    .inset_0()
                     .rounded(px(metrics.control_radius))
                     .overflow_hidden()
                     .opacity(self.material_opacity)
                     .child(material),
             );
+        } else {
+            panel = style.surface(
+                panel,
+                sub_id(&self.id, "glass"),
+                &focus,
+                self.material_state,
+                enabled,
+            );
         }
 
-        for (index, entry) in self.entries.iter().enumerate() {
+        for (index, entry) in self.entries.into_iter().enumerate() {
             match entry {
                 MenuEntry::Separator => {
-                    container = container.child(
+                    panel = panel.child(
                         div()
-                            .h(px(1.0))
+                            .h(px(1.))
                             .mx(px(SEPARATOR_MARGIN))
                             .my(px(SEPARATOR_MARGIN))
-                            .bg(rgb(palette.border)),
+                            .bg(rgb(palette.border).opacity(0.65)),
                     );
                 }
-                MenuEntry::Item(item) => {
-                    let is_active = active == Some(index);
-                    let enabled = !item.disabled;
-                    let mut row = div()
-                        .id(ElementId::Name(
-                            format!("{container_id:?}:item:{index}").into(),
-                        ))
-                        .role(Role::MenuItem)
-                        .aria_label(item.label.clone())
-                        .aria_selected(is_active)
-                        .h(px(ROW_HEIGHT))
-                        .px(px(ITEM_PADDING))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(12.0))
-                        .rounded(px(metrics.control_radius))
-                        .text_size(px(metrics.body_size))
-                        .text_color(rgb(if enabled {
-                            palette.text
-                        } else {
-                            palette.text_muted
-                        }))
-                        .when(is_active, |row| row.bg(rgb(palette.surface_hover)))
-                        .child(div().flex_1().truncate().child(item.label.clone()));
-
-                    if !item.shortcut.is_empty() {
-                        row = row.child(
-                            div()
-                                .text_size(px(metrics.meta_size))
-                                .text_color(rgb(palette.text_muted))
-                                .child(item.shortcut.clone()),
-                        );
-                    }
-
-                    if enabled {
-                        if !is_active {
-                            row = row.hover(move |style| style.bg(rgb(palette.surface_hover)));
-                            if let Some(notify) = notify.clone() {
-                                row = row.on_mouse_move(cx.listener(
-                                    move |view: &mut V,
-                                          _event: &MouseMoveEvent,
-                                          window: &mut Window,
-                                          cx: &mut Context<V>| {
-                                        notify(view, index, window, cx);
-                                    },
-                                ));
-                            }
-                        }
-                        row = row.cursor_pointer().on_mouse_down(MouseButton::Left, {
-                            let focus = focus.clone();
-                            let activate = activate.clone();
-                            cx.listener(
-                                move |view: &mut V,
-                                      _event: &MouseDownEvent,
-                                      window: &mut Window,
-                                      cx: &mut Context<V>| {
-                                    focus.focus(window, cx);
-                                    if let Some(activate) = activate.as_ref() {
-                                        activate(view, index, window, cx);
+                MenuEntry::Item(mut item) => {
+                    item.disabled |= !enabled;
+                    let can_click = !item.disabled;
+                    let current = active == Some(index);
+                    let mut row = style.row(
+                        sub_id(&self.id, &format!("item:{index}")),
+                        Role::MenuItem,
+                        item,
+                        current,
+                    );
+                    if can_click {
+                        if !current && let Some(notify) = self.on_active.clone() {
+                            row = row.on_mouse_move(cx.listener(
+                                move |view, e: &MouseMoveEvent, w, cx| {
+                                    if e.pressed_button.is_none() {
+                                        notify(view, index, w, cx);
                                     }
                                 },
-                            )
-                        });
-                    } else {
-                        row = row.opacity(0.4);
+                            ));
+                        }
+                        let activate = self.on_activate.clone();
+                        row = row.on_click(cx.listener(move |view, _, window, cx| {
+                            if let Some(activate) = &activate {
+                                activate(view, index, window, cx);
+                            }
+                        }));
                     }
-
-                    container = container.child(row);
+                    panel = panel.child(row);
                 }
             }
         }
-
         if let Some(progress) = self.transition {
-            container.opacity(progress)
+            panel.opacity(progress)
         } else {
-            container
+            panel
         }
     }
 }

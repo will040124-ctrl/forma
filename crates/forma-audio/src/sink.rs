@@ -16,18 +16,53 @@ pub enum OutputMode {
 pub struct OutputPreferences {
     pub device_id: Option<String>,
     pub mode: OutputMode,
+    /// Refuse shared fallback, rate conversion and precision loss.
+    /// Strictness never changes gain, DSP or volume.
+    pub strict_exclusive: bool,
+    /// Prefer the app's sinc converter when the shared device mix is compatible.
+    pub app_resample: bool,
+}
+
+impl OutputPreferences {
+    pub fn requires_exclusive(&self) -> bool {
+        self.mode == OutputMode::Exclusive && self.strict_exclusive
+    }
 }
 
 impl Default for OutputPreferences {
     fn default() -> Self {
-        Self { device_id: None, mode: OutputMode::Shared }
+        Self {
+            device_id: None,
+            mode: OutputMode::Shared,
+            strict_exclusive: false,
+            app_resample: false,
+        }
     }
 }
 
-#[derive(Clone, Debug)]
+/// A DoP carrier must never pass through the shared mixer or a lossy conversion.
+pub const DOP_OUTPUT_ERROR: &str = "DoP requires exclusive bit-perfect 24-bit output at the carrier rate";
+pub const STRICT_OUTPUT_ERROR: &str = "Strict exclusive output requires the source rate and precision";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputDevice {
     pub id: String,
     pub name: String,
+}
+
+/// Active playback endpoints and the default for the same role used by the sink.
+/// Names may collide. A missing default does not invalidate the other devices.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OutputDeviceList {
+    pub devices: Vec<OutputDevice>,
+    pub default_id: Option<String>,
+}
+
+impl OutputDeviceList {
+    pub fn target(&self, selected: Option<&str>) -> Option<&OutputDevice> {
+        let id = selected.or(self.default_id.as_deref())?;
+        self.devices.iter().find(|device| device.id == id)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -61,9 +96,13 @@ pub trait Sink: 'static {
     /// When true (e.g. DSD over PCM), skip software gain and de-click fades so
     /// carrier marker bytes remain bit-identical.
     fn set_raw_passthrough(&mut self, _raw: bool) {}
-    /// Pull up to `frames` frames from the ring, apply `gain`, and hand them to
-    /// the device. Returns frames actually written.
+    /// Pull source samples, apply `gain` and return the number of audio frames
+    /// submitted in the output clock. `frames` is a nominal device period,
+    /// not a cap for endpoints with their own period or queue depth.
     fn pump(&mut self, ring: &SharedRing, frames: usize, gain: f32) -> usize;
+    /// Device frames submitted but still waiting to be played. None means
+    /// the endpoint does not expose its live padding.
+    fn queued_frames(&self) -> Option<u32> { None }
     /// Whether samples already submitted to the device have finished playing.
     fn is_drained(&self) -> bool { true }
     fn mode(&self) -> OutputMode;

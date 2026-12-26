@@ -10,6 +10,7 @@ mad-studies = []
 cinema-preview = ["dep:image"]
 
 [dependencies]
+forma-scene = { path = "../forma-scene" }
 forma-material = { path = "../forma-material" }
 bytemuck = { version = "1", features = ["derive"] }
 

@@ -1,5 +1,6 @@
 //! An explicit, offline listening suggestion. Recompute only when the
 //! playing song, analysis index, favourites, or listening history changes.
+use forma_ui::ControlFeedback as _;
 use super::*;
 
 struct Suggestions {
@@ -34,23 +35,22 @@ impl AppState {
         let narrow = width < 610.;
         let has_matches = !items.is_empty();
         let title = match seed {
-            Some(i) if has_matches => format!("与「{}」相似", self.tracks[i].title),
-            Some(_) if self.sonic.paused() => "声音分析已暂停".into(),
-            Some(_) if self.sonic.pending() > 0 => "正在分析本地音乐".into(),
-            Some(_) => "分析更多音乐，发现相似歌曲".into(),
-            None => "从音乐地图探索曲库".into(),
+            Some(i) if has_matches => crate::ui_format!("与「{}」相似", "Like “{}”", self.tracks[i].title),
+            Some(_) if self.sonic.paused() => crate::i18n::text("声音分析已暂停", "Analysis paused").into(),
+            Some(_) if self.sonic.pending() > 0 => crate::i18n::text("正在分析本地音乐", "Analyzing local music").into(),
+            Some(_) => crate::i18n::text("分析更多音乐，发现相似歌曲", "Analyze more tracks to find similar music").into(),
+            None => crate::i18n::text("从音乐地图探索曲库", "Explore your library on the music map").into(),
         };
         let start = seed.filter(|_| has_matches);
         let button = Button::new(
             "sound:launch".into(),
             if start.is_some() {
-                "私人电台"
+                crate::i18n::text("私人电台", "Radio")
             } else {
-                "音乐地图"
+                crate::i18n::text("音乐地图", "Music map")
             },
         )
-        .leading_icon(IconSource::builtin(IconKind::WaveScan), 14.)
-        .pill()
+        .leading_icon(IconSource::builtin(IconKind::MusicMap), 14.)
         .variant(ButtonVariant::Tinted)
         .on_click(cx.listener(move |s, _, _, cx| {
             cx.stop_propagation();
@@ -60,7 +60,7 @@ impl AppState {
                 s.open_atlas(cx);
             }
         }))
-        .into_element(p, self.metrics())
+        .into_animated_element(p, self.metrics(), self.reduced)
         .h(px(30.))
         .py_0()
         .flex_none();
@@ -102,7 +102,7 @@ impl AppState {
                     .id(ElementId::named_usize("sound:similar", i))
                     .role(gpui::Role::Button)
                     .tab_index(0)
-                    .aria_label(format!("试听 {title}，{why}"))
+                    .aria_label(crate::ui_format!("试听 {title}，{why}", "Play {title}, {why}"))
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -111,11 +111,8 @@ impl AppState {
                     .cursor_pointer()
                     .p(px(8.))
                     .rounded(px(14.))
-                    .border_1()
-                    .border_color(rgba(p.elevation().hairline))
-                    .bg(rgba(p.elevation().cap_bg))
-                    .hover(move |d| d.bg(rgba(p.elevation().cap_hover)))
-                    .focus_visible(move |d| d.border_color(rgb(p.focus_ring)))
+                    .focus_visible(move |d| d.bg(rgb(p.focus_ring).opacity(0.15)))
+                    .feedback_radius(p.accent, false, self.reduced, 14.)
                     .on_click(cx.listener(move |s, _, _, cx| {
                         cx.stop_propagation();
                         s.start_map_route(&[i], cx);

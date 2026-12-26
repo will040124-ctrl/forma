@@ -3,15 +3,16 @@
 //! The caller decides where the panel mounts and when it is visible; mounting
 //! the element is what triggers the one-shot entrance animation.
 
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Div, ElementId, IntoElement, KeyDownEvent, Role, Window, div, ease_out_quint,
-    prelude::*, px, rgb, rgba, Animation, AnimationExt, App,
+    AnyElement, App, ElementId, IntoElement, KeyDownEvent, Role, Window, div, prelude::*, px, rgb,
+    rgba,
 };
 use forma_theme::{ControlMetrics, ControlPalette};
 
-use crate::material_state::{MaterialState, MaterialSurfaceState};
+use crate::dialog::{panel_entrance, panel_material, panel_plate};
+use crate::material_state::MaterialState;
 use crate::support::sub_id;
 
 /// Card panel with an optional title/body, an optional material background
@@ -27,6 +28,7 @@ pub struct Popover {
     children: Vec<AnyElement>,
     on_dismiss: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     transition: Option<f32>,
+    reduced: bool,
 }
 
 impl Popover {
@@ -42,6 +44,7 @@ impl Popover {
             children: Vec::new(),
             on_dismiss: None,
             transition: None,
+            reduced: false,
         }
     }
 
@@ -85,6 +88,11 @@ impl Popover {
 
     pub fn transition(mut self, progress: f32) -> Self {
         self.transition = Some(progress.clamp(0.0, 1.0));
+        self
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced = reduced;
         self
     }
 
@@ -143,55 +151,14 @@ impl Popover {
                 rgb(palette.card)
             })
             .border_1()
-            .border_color(if material_state.is_some() {
-                rgba(0x00000000)
-            } else {
+            .border_color(if material_state.is_none() && self.material.is_some() {
                 rgb(palette.border)
+            } else {
+                rgba(0x00000000)
             });
 
         if let Some(state) = material_state {
-            let hovered = Rc::new(Cell::new(false));
-            let state_hover = state.clone();
-            let state_down = state.clone();
-            let state_up = state.clone();
-            let state_out = state.clone();
-            let hovered_hover = hovered.clone();
-            let hovered_up = hovered.clone();
-            panel = panel
-                .on_hover(move |hovered_now, _window, cx| {
-                    hovered_hover.set(*hovered_now);
-                    let next = if *hovered_now {
-                        MaterialSurfaceState::Hover
-                    } else {
-                        MaterialSurfaceState::Idle
-                    };
-                    state_hover.animate_app(next, cx);
-                })
-                .on_mouse_down(
-                    gpui::MouseButton::Left,
-                    move |_: &gpui::MouseDownEvent, _window, cx| {
-                        state_down.animate_app(MaterialSurfaceState::Press, cx);
-                    },
-                )
-                .on_mouse_up(
-                    gpui::MouseButton::Left,
-                    move |_: &gpui::MouseUpEvent, _window, cx| {
-                        let next = if hovered_up.get() {
-                            MaterialSurfaceState::Hover
-                        } else {
-                            MaterialSurfaceState::Idle
-                        };
-                        state_up.animate_app(next, cx);
-                    },
-                )
-                .on_mouse_up_out(
-                    gpui::MouseButton::Left,
-                    move |_: &gpui::MouseUpEvent, _window, cx| {
-                        let _ = hovered.get();
-                        state_out.animate_app(MaterialSurfaceState::Idle, cx);
-                    },
-                )
-                .child(state.layer(metrics.card_radius));
+            panel = panel_material(panel, state, metrics.card_radius, None, self.reduced);
         } else if let Some(material) = self.material {
             panel = panel.child(
                 div()
@@ -204,6 +171,8 @@ impl Popover {
                     .opacity(self.material_opacity)
                     .child(material),
             );
+        } else {
+            panel = panel.child(panel_plate(palette, metrics.card_radius));
         }
 
         if let Some(handler) = dismiss {
@@ -215,16 +184,6 @@ impl Popover {
             });
         }
 
-        let panel = panel.child(content);
-        if let Some(progress) = self.transition {
-            panel.opacity(progress).into_any_element()
-        } else {
-            panel.with_animation(
-                enter,
-                Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
-                |panel: gpui::Stateful<Div>, t| panel.opacity(t),
-            )
-            .into_any_element()
-        }
+        panel_entrance(panel.child(content), enter, self.transition, self.reduced)
     }
 }

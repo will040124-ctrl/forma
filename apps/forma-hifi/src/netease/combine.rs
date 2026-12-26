@@ -8,12 +8,12 @@ use tokio::time::{Duration, timeout};
 type SearchResult = Result<Vec<OnlineSong>, String>;
 pub(super) async fn from_provider(omni: &Omni, id: &str, query: &str, limit: u32) -> SearchResult {
     if crate::music_sources::find(id).is_none() {
-        return Err("未添加此音源".into());
+        return Err(crate::i18n::text("未添加此音源", "Add this source first").into());
     }
     let page = match timeout(Duration::from_secs(8), omni.search(id, query, limit, 0)).await {
         Ok(Ok(p)) => p,
         Ok(Err(e)) => return Err(issue(&e).into()),
-        Err(_) => return Err("请求超时".into()),
+        Err(_) => return Err(crate::i18n::text("请求超时", "Request timed out").into()),
     };
     Ok(page
         .items
@@ -64,7 +64,7 @@ pub(super) async fn search(
             generation,
             provider,
             levels: vec![],
-            results: Err("请求中断".into()),
+            results: Err(crate::i18n::text("请求中断", "Request interrupted").into()),
         });
     }
 }
@@ -97,7 +97,7 @@ pub(super) async fn candidates(
     query: &LyricQuery,
 ) -> SearchResult {
     if providers.is_empty() {
-        return Err("尚未添加音乐源".into());
+        return Err(crate::i18n::text("尚未添加音乐源", "No music sources added").into());
     }
     let text = format!("{} {}", query.title, query.artist);
     let mut tasks = JoinSet::new();
@@ -115,7 +115,7 @@ pub(super) async fn candidates(
         }
     }
     if !ok {
-        return Err("在线搜索失败，请稍后重试".into());
+        return Err(crate::i18n::text("在线搜索失败，请稍后重试", "Online search failed. Try again later.").into());
     }
     Ok(rank(query, songs))
 }
@@ -124,7 +124,7 @@ pub(super) async fn read_lyrics(
     song: &OnlineSong,
 ) -> Result<Option<LoadedLyrics>, String> {
     if !valid_online_id(&song.provider, &song.id) {
-        return Err("无效的音源或曲目编号".into());
+        return Err(crate::i18n::text("无效的音源或曲目编号", "Invalid source or track ID").into());
     }
     let id = OnlineId {
         provider: song.provider.clone(),
@@ -134,8 +134,8 @@ pub(super) async fn read_lyrics(
         Ok(Ok(lyrics)) => Ok(lyrics
             .map(lyrics_page::from_parsed)
             .filter(|l| l.lines.iter().any(|s| !s.text.trim().is_empty()))),
-        Ok(Err(_)) => Err("获取歌词失败，请重试".into()),
-        Err(_) => Err("获取歌词超时，请重试".into()),
+        Ok(Err(_)) => Err(crate::i18n::text("获取歌词失败，请重试", "Couldn’t load lyrics. Try again.").into()),
+        Err(_) => Err(crate::i18n::text("获取歌词超时，请重试", "Lyrics request timed out. Try again.").into()),
     }
 }
 

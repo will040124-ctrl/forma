@@ -53,7 +53,7 @@ impl GlassSheet {
         }
     }
 
-    /// Opt into one of Forma's 6 physical optical material families.
+    /// Opt into one of Forma's physical optical material families.
     pub fn material(mut self, material: SurfaceMaterial) -> Self {
         self.material = Some(SurfaceMaterialConfig::new(material));
         self
@@ -105,13 +105,35 @@ impl GlassSheet {
         self
     }
 
+    /// Keep refraction, the contact patch and the two bevels synchronized
+    /// with the depth measured for the whole choice (including its caption).
+    pub(crate) fn paint_sample(
+        self,
+        window: &mut Window,
+        bounds: Bounds<Pixels>,
+        palette: ControlPalette,
+        response: crate::feedback::Response,
+    ) {
+        let material = self.material.unwrap_or_default();
+        let config = material
+            .with_reduced_motion(material.reduced_motion || self.reduced_motion || response.reduced)
+            .with_sample(response.choice_depth, response.hover);
+        if let Some(stage) = self.stage {
+            paint_surface_material_region(window, bounds, stage, self.radius, config, palette, self.frame.as_ref());
+        } else {
+            paint_surface_material(window, bounds, self.radius, config, palette, self.frame.as_ref());
+        }
+    }
+
     /// Paint under an existing panel whose shell already owns layout and motion.
     pub fn background(self, palette: ControlPalette) -> impl IntoElement {
         let material = self.material;
+        let reduced = self.reduced_motion;
         canvas(
             |_, _, _| (),
-            move |bounds, (), window, _| {
+            move |bounds, (), window, cx| {
                 if let Some(config) = material {
+                    let config = config.with_reduced_motion(reduced || config.reduced_motion || cx.reduce_motion());
                     if let Some(stage) = self.stage {
                         paint_surface_material_region(
                             window,
@@ -149,6 +171,7 @@ impl GlassSheet {
         let id = self.id;
         let tier = self.tier;
         let material = self.material;
+        let reduced = self.reduced_motion;
         let radius = self.radius;
         let frame = self.frame;
         let stage = self.stage;
@@ -175,7 +198,7 @@ impl GlassSheet {
                             .child(
                                 canvas(
                                     |_, _, _| (),
-                                    move |bounds, (), window, _| {
+                                    move |bounds, (), window, cx| {
                                         let inset = (1.0 - phase) * 0.02;
                                         let dx = bounds.size.width * inset;
                                         let dy = bounds.size.height * inset;
@@ -187,6 +210,8 @@ impl GlassSheet {
                                             ),
                                         };
                                         if let Some(config) = material {
+                                            let config = config.with_reduced_motion(
+                                                reduced || config.reduced_motion || cx.reduce_motion());
                                             if let Some(stage) = stage {
                                                 paint_surface_material_region(
                                                     window,

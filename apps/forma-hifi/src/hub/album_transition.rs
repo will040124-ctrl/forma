@@ -74,7 +74,7 @@ impl AlbumTransition {
         Some(
             canvas(
                 |_, _, _| (),
-                move |_, _, window, _| {
+                move |_, _, window, cx| {
                     let (Some(start), Some(end)) = (from.get(), to.get()) else {
                         return;
                     };
@@ -100,7 +100,7 @@ impl AlbumTransition {
                     );
                     let Some(art) = art else {
                         if let Some(glass) = print {
-                            super::sleeve::paint_sleeve(window, bounds, glass);
+                            super::sleeve::paint_sleeve(window, bounds, glass, cx);
                         }
                         return;
                     };

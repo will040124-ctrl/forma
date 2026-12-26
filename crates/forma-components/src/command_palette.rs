@@ -1,13 +1,14 @@
-use std::{cell::Cell, marker::PhantomData, rc::Rc};
+use std::{marker::PhantomData, rc::Rc};
 
 use forma_interaction::ScrollModel;
 use forma_theme::{ControlMetrics, ControlPalette};
 use gpui::{
-    Context, Div, ElementId, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseUpEvent, Role, Stateful, Window, div, prelude::*, px, rgb, rgba,
+    Context, Div, ElementId, Entity, FocusHandle, KeyDownEvent, Role, Stateful, Window, div,
+    prelude::*, px, rgb, rgba,
 };
 
-use crate::material_state::{MaterialState, MaterialSurfaceState};
+use crate::dialog::{panel_material, panel_plate};
+use crate::material_state::MaterialState;
 
 use crate::list::{ListControl, ListItem};
 use crate::search_input::SearchInput;
@@ -25,6 +26,7 @@ pub struct CommandPalette<V> {
     list_focus: FocusHandle,
     width: f32,
     height: f32,
+    reduced: bool,
     material_state: Option<MaterialState>,
     on_scroll: Option<Rc<dyn Fn(&mut V, f32, &mut Window, &mut Context<V>)>>,
     on_seek: Option<Rc<dyn Fn(&mut V, f32, &mut Window, &mut Context<V>)>>,
@@ -52,6 +54,7 @@ impl<V: 'static> CommandPalette<V> {
             list_focus: list_focus.clone(),
             width: 520.0,
             height: 420.0,
+            reduced: false,
             material_state: None,
             on_scroll: None,
             on_seek: None,
@@ -74,6 +77,11 @@ impl<V: 'static> CommandPalette<V> {
 
     pub fn material_state(mut self, state: MaterialState) -> Self {
         self.material_state = Some(state);
+        self
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced = reduced;
         self
     }
 
@@ -151,14 +159,17 @@ impl<V: 'static> CommandPalette<V> {
             },
         )
         .selected(self.selected)
+        .actions(self.on_select.is_some(), self.on_seek.is_some())
+        .reduced_motion(self.reduced)
         .size((width - 24.0).max(100.0), list_height)
         .row_height(38.0, 2.0)
         .into_element(palette, metrics, cx);
 
         let mut card = div()
             .id(self.id)
+            .relative()
             .role(Role::Dialog)
-            .aria_label("命令面板")
+            .aria_label(crate::control_text("命令面板", "Command palette"))
             .flex()
             .flex_col()
             .gap(px(10.0))
@@ -171,55 +182,15 @@ impl<V: 'static> CommandPalette<V> {
                 rgb(palette.card)
             })
             .border_1()
-            .border_color(if self.material_state.is_some() {
-                rgba(0x00000000)
-            } else {
-                rgb(palette.border)
-            });
+            .border_color(rgba(0));
 
         if let Some(state) = material_state {
-            let hovered = Rc::new(Cell::new(false));
-            let state_hover = state.clone();
-            let state_down = state.clone();
-            let state_up = state.clone();
-            let hovered_hover = hovered.clone();
-            let hovered_up = hovered.clone();
-            let focus_hover = focus_for_state.clone();
-            let focus_up = focus_for_state.clone();
-            card = card
-                .on_hover(cx.listener(move |_: &mut V, hovered_now, window, cx| {
-                    hovered_hover.set(*hovered_now);
-                    let next = if *hovered_now {
-                        MaterialSurfaceState::Hover
-                    } else if focus_hover.is_focused(window) {
-                        MaterialSurfaceState::Focus
-                    } else {
-                        MaterialSurfaceState::Idle
-                    };
-                    state_hover.animate(next, cx);
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |_: &mut V, _: &MouseDownEvent, _window, cx| {
-                        state_down.animate(MaterialSurfaceState::Press, cx);
-                    }),
-                )
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(move |_: &mut V, _: &MouseUpEvent, window, cx| {
-                        let next = if focus_up.is_focused(window) {
-                            MaterialSurfaceState::Focus
-                        } else if hovered_up.get() {
-                            MaterialSurfaceState::Hover
-                        } else {
-                            MaterialSurfaceState::Idle
-                        };
-                        state_up.animate(next, cx);
-                    }),
-                )
-                .child(state.layer(metrics.card_radius));
+            card = panel_material(
+                card, state, metrics.card_radius, Some(&focus_for_state), self.reduced,
+            );
+        } else {
+            card = card.child(panel_plate(palette, metrics.card_radius));
         }
-
         if let Some(title) = self.title {
             card = card.child(
                 div()

@@ -57,7 +57,7 @@ fn timed_lines(content: &str, words_of: impl Fn(u64, u64, &str) -> Vec<Word>) ->
     text_lines(content)
         .filter_map(|raw| {
             let (start_ms, duration_ms, rest) = header(raw)?;
-            let end_ms = start_ms + duration_ms;
+            let end_ms = start_ms.checked_add(duration_ms)?;
             let words = words_of(start_ms, end_ms, rest);
             if words.is_empty() {
                 return None;
@@ -79,7 +79,8 @@ fn word_tags(s: &str, open: char, close: char) -> Vec<WordTag> {
     let mut from = 0;
     while let Some(offset) = s[from..].find(open) {
         let start = from + offset;
-        let parsed = s[start + 1..].find(close).and_then(|len| {
+        let parsed = s.as_bytes()[start + 1..].iter().take(64)
+            .position(|&b| b == close as u8).and_then(|len| {
             let mut numbers = s[start + 1..start + 1 + len].split(',').map(str::parse::<u64>);
             let start_ms = numbers.next()?.ok()?;
             let duration_ms = numbers.next()?.ok()?;
@@ -102,10 +103,11 @@ fn words_after_tags(rest: &str, open: char, close: char, base_ms: u64) -> Vec<Wo
     let tags = word_tags(rest, open, close);
     tags.iter()
         .enumerate()
-        .map(|(i, tag)| {
+        .filter_map(|(i, tag)| {
             let text_end = tags.get(i + 1).map_or(rest.len(), |next| next.start);
-            let start_ms = base_ms + tag.start_ms;
-            Word { text: rest[tag.end..text_end].to_owned(), start: ms(start_ms), end: ms(start_ms + tag.duration_ms) }
+            let start_ms = base_ms.checked_add(tag.start_ms)?;
+            let end_ms = start_ms.checked_add(tag.duration_ms)?;
+            Some(Word { text: rest[tag.end..text_end].to_owned(), start: ms(start_ms), end: ms(end_ms) })
         })
         .collect()
 }
@@ -143,10 +145,11 @@ fn qrc_words(rest: &str) -> Vec<Word> {
             } else {
                 leading
             };
+            let end_ms = tag.start_ms.checked_add(tag.duration_ms)?;
             (!text.is_empty()).then(|| Word {
                 text: text.to_owned(),
                 start: ms(tag.start_ms),
-                end: ms(tag.start_ms + tag.duration_ms),
+                end: ms(end_ms),
             })
         })
         .collect()

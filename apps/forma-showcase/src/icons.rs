@@ -1,14 +1,19 @@
-//! Icons page: the preset transport set, custom geometry, raw SVG, and how both
+//! Icons page: the preset transport set, custom geometry, an SVG mask, and how
 //! inside-control and standalone rendering behave.
 
 use forma_ui::{
-    Button, ButtonVariant, ControlMetrics, Icon, IconButton, IconKind, IconSource, tokens,
+    Button, ButtonVariant, ControlMetrics, Icon, IconButton, IconKind, IconSource, ReliefMotion, tokens,
 };
 use gpui::{AnyElement, Context, ElementId, Window, div, prelude::*, px, rgb};
 
 use crate::{Showcase, ui};
 
-const KINDS: [IconKind; 4] = [IconKind::Prev, IconKind::Play, IconKind::Pause, IconKind::Next];
+const KINDS: [IconKind; 4] = [
+    IconKind::Prev,
+    IconKind::Play,
+    IconKind::Pause,
+    IconKind::Next,
+];
 const SIZES: [(&str, f32); 3] = [
     ("14", tokens::icon_size::SMALL),
     ("16", tokens::icon_size::MEDIUM),
@@ -21,9 +26,12 @@ fn custom_polygons() -> Vec<Vec<[f32; 2]>> {
     vec![vec![[0.5, 0.12], [0.88, 0.86], [0.12, 0.86]]]
 }
 
-fn svg_bytes() -> Vec<u8> {
-    b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"><circle cx=\"8\" cy=\"8\" r=\"6\"/></svg>".to_vec()
-}
+// Open ear cups keep the headband legible in a 14 dp square.
+const HEADPHONES: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+    <path d="M3.35 16v-4.2a8.65 8.65 0 0 1 17.3 0V16" fill="none" stroke="black" stroke-width="2.15"/>
+    <path d="M2.28 15.75Q2.28 12 6 12h.6q1.85 0 1.85 1.85v5.1q0 1.85-1.85 1.85H6q-3.72 0-3.72-3.75Z
+             M21.72 15.75Q21.72 12 18 12h-.6q-1.85 0-1.85 1.85v5.1q0 1.85 1.85 1.85h.6q3.72 0 3.72-3.75Z"/>
+</svg>"#;
 
 pub struct IconsState {
     pub last: String,
@@ -32,7 +40,7 @@ pub struct IconsState {
 impl IconsState {
     pub fn new(_cx: &mut Context<Showcase>) -> Self {
         Self {
-            last: "点击任意图标按钮，这里回报它携带的语义标签".to_string(),
+            last: "点按图标查看名称".to_string(),
         }
     }
 }
@@ -61,7 +69,9 @@ impl Showcase {
                         .flex_col()
                         .items_center()
                         .gap(px(4.0))
-                        .child(Icon::builtin(kind, size, palette.text).into_element())
+                        .child(Icon::builtin(kind, size, palette.text)
+                            .relief(ReliefMotion::default(), palette)
+                            .into_element())
                         .child(
                             div()
                                 .text_size(px(metrics.meta_size))
@@ -76,82 +86,89 @@ impl Showcase {
         let presets = ui::section(
             palette,
             metrics,
-            "预置图标集 · IconKind",
-            "播放 / 暂停 / 上一首 / 下一首，归一化多边形按 14 / 16 / 18 三档绘制",
+            "播放图标",
+            "对比同一组图标在三种尺寸下的细节。",
         )
         .child(grid);
 
         let mut source_buttons = ui::row(10.0).children(
-            [IconKind::Prev, IconKind::Play, IconKind::Pause, IconKind::Next]
-                .into_iter()
-                .enumerate()
-                .map(|(index, kind)| {
-                    IconButton::transport(
-                        ElementId::Name(format!("showcase:ico:transport:{index}").into()),
-                        kind,
-                    )
-                    .focus(&self.bank.get(format!("ico.transport.{index}"), cx))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.icons.last = format!("IconKind::{:?} · {}", kind, kind.label_zh());
-                        this.say(this.icons.last.clone());
-                        cx.notify();
-                    }))
-                    .into_element(palette, metrics)
-                    .into_any_element()
-                }),
+            [
+                IconKind::Prev,
+                IconKind::Play,
+                IconKind::Pause,
+                IconKind::Next,
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, kind)| {
+                IconButton::transport(
+                    ElementId::Name(format!("showcase:ico:transport:{index}").into()),
+                    kind,
+                )
+                .focus(&self.bank.get(format!("ico.transport.{index}"), cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.icons.last = format!("已点按{}", kind.label_zh());
+                    this.say(this.icons.last.clone());
+                    cx.notify();
+                }))
+                .into_animated_element(palette, metrics, self.reduced)
+                .into_any_element()
+            }),
         );
 
         source_buttons = source_buttons
             .child(
                 IconButton::with_icon(
                     ElementId::Name("showcase:ico:polygon".into()),
-                    "自定义多边形",
+                    "三角形",
                     IconSource::polygons(custom_polygons()),
                 )
                 .focus(&self.bank.get("ico.polygon", cx))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.icons.last = "IconSource::Polygons · 自定义归一化路径".to_string();
+                    this.icons.last = "已点按三角形".to_string();
                     this.say(this.icons.last.clone());
                     cx.notify();
                 }))
-                .into_element(palette, metrics)
+                .into_animated_element(palette, metrics, self.reduced)
                 .into_any_element(),
             )
             .child(
                 IconButton::with_icon(
                     ElementId::Name("showcase:ico:svg".into()),
-                    "SVG 字节",
-                    IconSource::svg(svg_bytes()),
+                    "耳机",
+                    IconSource::svg(HEADPHONES),
                 )
                 .focus(&self.bank.get("ico.svg", cx))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.icons.last =
-                        "IconSource::Svg · 按原样渲染，GPUI 无法重新着色".to_string();
+                    this.icons.last = "已点按耳机".to_string();
                     this.say(this.icons.last.clone());
                     cx.notify();
                 }))
-                .into_element(palette, metrics)
+                .into_animated_element(palette, metrics, self.reduced)
                 .into_any_element(),
             )
             .child(
-                Button::new(ElementId::Name("showcase:ico:inbutton".into()), "带图标的按钮")
+                Button::new(ElementId::Name("showcase:ico:inbutton".into()), "播放")
                     .variant(ButtonVariant::Primary)
-                    .with_icon(IconSource::Builtin(IconKind::Play), tokens::icon_size::MEDIUM)
+                    .leading_icon(
+                        IconSource::Builtin(IconKind::Play),
+                        tokens::icon_size::MEDIUM,
+                    )
                     .focus(&self.bank.get("ico.inbutton", cx))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.icons.last = "Button::with_icon · 图标跟随变体文字色".to_string();
+                        this.icons.last = "已点按带文字的播放按钮".to_string();
                         this.say(this.icons.last.clone());
                         cx.notify();
                     }))
-                    .into_element(palette, metrics)
+                    .into_animated_element(palette, metrics, self.reduced)
                     .into_any_element(),
             );
 
         let sources = ui::section(
             palette,
             metrics,
-            "三种图标来源",
-            "Builtin / Polygons 走 PathBuilder 可着色；Svg 走 gpui::svg().data()",
+            "图标按钮",
+            "按住耳机或播放图标，观察边缘的光影变化。",
         )
         .child(source_buttons)
         .child(ui::readout(palette, metrics, last));
@@ -164,13 +181,14 @@ impl Showcase {
                     .child(
                         Icon::builtin(IconKind::Next, tokens::icon_size::LARGE, palette.text)
                             .alpha(alpha)
+                            .relief(ReliefMotion::default(), palette)
                             .into_element(),
                     )
                     .child(
                         div()
                             .text_size(px(metrics.meta_size))
                             .text_color(rgb(palette.text_muted))
-                            .child(format!("{:.2}", alpha)),
+                            .child(format!("{:.0}%", alpha * 100.)),
                     ),
             );
         }
@@ -178,25 +196,25 @@ impl Showcase {
         let alpha_section = ui::section(
             palette,
             metrics,
-            "颜色与 alpha",
-            "颜色是 0xRRGGBB 令牌，alpha 单独给，不让一个 u32 承载两种含义",
+            "不透明度",
+            "从左到右依次降低，图标逐渐淡出。",
         )
         .child(alpha_row);
 
         let notes = ui::section(
             palette,
             metrics,
-            "边界",
-            "规范禁止用表情符号当图标",
+            "跟随主题",
+            "切换浅色和深色主题，观察图标的颜色变化。",
         )
         .child(ui::body(
             palette,
             metrics,
-            "Svg 源不跟着控件颜色走；需要随变体着色时用 Builtin 或 Polygons。",
+            "耳机采用单色 SVG，和播放图标、三角形一样会随主题换色。",
         ));
 
         ui::column(16.0)
-            .w(px(760.0))
+            .w_full().max_w(px(900.))
             .child(presets)
             .child(sources)
             .child(alpha_section)

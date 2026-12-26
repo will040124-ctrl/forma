@@ -1,7 +1,11 @@
 //! Floating desktop caption window backed by the player's active lyric stage,
 //! styled and controlled like a native NetEase Cloud Music desktop lyrics bar.
 
-use forma_ui::{ButtonVariant, ControlMetrics, IconButton, IconKind, IconSource};
+use forma_ui::ControlFeedback as _;
+use forma_ui::{
+    ButtonVariant, ControlMetrics, ControlPalette, GlassSheet, GlassTier, Icon, IconButton,
+    IconKind, IconSource, ReliefKind, ReliefMotion, SurfaceMaterial, SurfaceMaterialConfig, TimedTransition,
+};
 use gpui::{
     App, Bounds, Context, FocusHandle, FontWeight, MouseButton, Pixels, Render, Subscription,
     TextAlign, TitlebarOptions, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds,
@@ -13,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::state::{AppState, base_palette};
+use crate::state::AppState;
 
 const CORNER_RADIUS: f32 = 12.0;
 const DEFAULT_WIDTH: f32 = 780.0;
@@ -67,11 +71,11 @@ impl DesktopLyricsTheme {
 
     pub fn name_zh(self) -> &'static str {
         match self {
-            Self::ClassicWhite => "纯白",
-            Self::NetEaseRed => "云红",
-            Self::SkyBlue => "晴蓝",
-            Self::WarmGold => "暖金",
-            Self::MintGreen => "薄荷",
+            Self::ClassicWhite => crate::i18n::text("纯白", "White"),
+            Self::NetEaseRed => crate::i18n::text("云红", "Rose"),
+            Self::SkyBlue => crate::i18n::text("晴蓝", "Sky"),
+            Self::WarmGold => crate::i18n::text("暖金", "Gold"),
+            Self::MintGreen => crate::i18n::text("薄荷", "Mint"),
         }
     }
 
@@ -144,37 +148,135 @@ fn floating_label_with_strength(
     )
 }
 
+#[derive(Clone, Copy)]
+struct ToolStyle {
+    accent: u32,
+    compact: bool,
+    reduced: bool,
+}
+
+/// The floating window can stay visible while the main player is minimized.
+/// Start a stroke only when both states were visible in this toolbar.
+#[derive(Default)]
+struct PlayGlyph {
+    mix: TimedTransition,
+    frame: Option<Instant>,
+    visible: bool,
+}
+
+impl PlayGlyph {
+    fn advance(&mut self, now: Instant, playing: bool, visible: bool, reduced: bool) -> bool {
+        let dt = self.frame.map_or(1. / 120., |previous| {
+            now.saturating_duration_since(previous).as_secs_f32().min(0.05)
+        });
+        let instant = reduced || !visible || !self.visible;
+        self.visible = visible;
+        let moving = self.mix.step(playing, 0.18, dt, instant);
+        self.frame = moving.then_some(now);
+        moving
+    }
+}
+
+fn caption_glass(id: &'static str, radius: f32, opacity: f32, reduced: bool) -> impl IntoElement {
+    // The desktop underneath is unknown. Keep the caption glass dark in
+    // either app theme, with separate coverage for the controls and text.
+    let finish = SurfaceMaterialConfig::new(SurfaceMaterial::AtmosphericSmoke)
+        .with_body_opacity(opacity)
+        .with_readability(1.)
+        .with_reduced_motion(reduced)
+        .without_shadow();
+    GlassSheet::new(id.into(), GlassTier::Card)
+        .radius(radius)
+        .material_config(finish)
+        .background(ControlPalette::DARK)
+}
+
+fn tool_rail(height: f32, reduced: bool) -> gpui::Div {
+    div()
+        .relative()
+        .flex()
+        .items_center()
+        .h(px(height))
+        .px(px(6.))
+        .child(caption_glass("dl:toolbar", height * 0.5, 0.93, reduced))
+}
+
 fn tool_chip(
     id: &'static str,
-    label: impl Into<gpui::SharedString>,
+    label: &'static str,
     active: bool,
-    accent: u32,
-    dot: Option<u32>,
+    style: ToolStyle,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
+    use crate::i18n::text as t;
+    let name = match id {
+        "dl:earlier" => t("歌词提前半秒", "Show lyrics half a second earlier"),
+        "dl:later" => t("歌词延后半秒", "Show lyrics half a second later"),
+        "dl:a-minus" => t("缩小歌词", "Decrease lyric size"),
+        "dl:a-plus" => t("放大歌词", "Increase lyric size"),
+        "dl:theme" => t("切换歌词颜色", "Change lyric color"),
+        "dl:trans" => t("显示译文", "Show translation"),
+        "dl:backing" => t("显示歌词底板", "Show lyric panel"),
+        "dl:lock" => t("启用鼠标穿透", "Enable click-through"),
+        "dl:unlock" => t("解除鼠标穿透", "Disable click-through"),
+        _ => label,
+    };
+    let icon = match (style.compact, id) {
+        (true, "dl:theme") => Some(IconKind::Appearance),
+        (true, "dl:trans") => Some(IconKind::Language),
+        (true, "dl:backing") => Some(IconKind::Layers),
+        _ => None,
+    };
+    let ink = if active || id == "dl:theme" { style.accent } else { 0xe6ebf0 };
+    let toggle = matches!(id, "dl:lines" | "dl:trans" | "dl:top" | "dl:backing");
+    let motion = ReliefMotion::default();
+    let kind = ReliefKind::Inscription;
+    let content = if let Some(icon) = icon {
+        Icon::builtin(icon, 14., ink)
+            .relief(motion.clone(), ControlPalette::DARK)
+            .into_element()
+    } else if toggle {
+        ReliefMotion::stable_label(label).into_any_element()
+    } else {
+        div().min_w_0().truncate().child(label).into_any_element()
+    };
     div()
         .id(id)
+        .relative()
+        .role(gpui::Role::Button)
+        .aria_label(name)
+        .when(id == "dl:theme", |d| d.aria_description(label))
+        .when(toggle, |d| {
+            d.aria_toggled(if active { gpui::Toggled::True } else { gpui::Toggled::False })
+        })
+        .tab_index(0)
         .h(px(24.0))
         .min_w(px(24.0))
-        .px(px(9.0))
+        .px(px(if icon.is_some() { 3. } else if crate::i18n::wide() { 4.5 } else { 8. }))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(12.0))
+        .rounded(px(8.0))
         .text_size(px(12.0))
         .cursor_pointer()
-        .text_color(if active { rgb(accent) } else { rgba(0xe6ebf0d9) })
-        .when(active, |d| d.bg(rgba(0xffffff1f)))
-        .hover(|s| s.bg(rgba(0xffffff2e)))
+        .text_color(rgb(ink))
+        .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
+        .border_1()
+        .border_color(rgba(0))
+        .focus_visible(|s| s.border_color(rgb(ControlPalette::DARK.focus_ring)))
+        .relief_feedback(
+            ControlPalette::DARK,
+            active && toggle,
+            style.reduced,
+            kind,
+            motion.clone(),
+        )
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
             on_click(window, cx);
         })
-        .when_some(dot, |d, color| {
-            d.child(div().size(px(8.0)).rounded_full().bg(rgb(color)).mr(px(5.0)))
-        })
-        .child(label.into())
+        .child(motion.wrap(content))
 }
 
 fn tool_sep() -> gpui::Div {
@@ -217,8 +319,10 @@ fn parse_saved_geometry(text: &str) -> Option<SavedGeometry> {
 
 pub(crate) struct DesktopLyrics {
     player: Option<WeakEntity<AppState>>,
+    focus: FocusHandle,
     prev_focus: FocusHandle,
     play_focus: FocusHandle,
+    play_glyph: PlayGlyph,
     next_focus: FocusHandle,
     close_focus: FocusHandle,
     close_icon: IconSource,
@@ -288,7 +392,8 @@ fn build_lyric_slots(
         let has_secondary = secondary.iter().any(Option::is_some);
         let secondary_height = secondary.iter().flatten().count() as f32 * 20.0;
 
-        if two_line && !has_secondary && stage.lyrics.lines.len() > 1 {
+        let voices = stage.responses();
+        if two_line && !has_secondary && (stage.lyrics.lines.len() > 1 || !voices.lines.is_empty()) {
             let max_font = ((body_h - 8.0) / 2.4).clamp(13.0, 34.0);
             let font = (f32::from(size.width) / 26.0 * font_scale)
                 .clamp(14.0, 34.0)
@@ -301,12 +406,12 @@ fn build_lyric_slots(
             };
             let (active_el, next_change) =
                 stage.desktop_line(index, time, font, word_reveal, theme_colors, active_align);
-            let upcoming = stage
-                .lyrics
-                .lines
-                .get(index + 1)
-                .map(|next| next.text.clone())
-                .unwrap_or_default();
+            let parts = voices.visible(time, 0.);
+            let upcoming = if parts.is_empty() {
+                stage.lyrics.lines.get(index + 1).map(|next| next.text.clone()).unwrap_or_default()
+            } else {
+                parts.iter().map(|&i| voices.lines[i].text.as_str()).collect::<Vec<_>>().join("   ·   ")
+            };
             let upcoming_el = if upcoming.is_empty() {
                 div().h(px(font * 1.13)).into_any_element()
             } else {
@@ -333,7 +438,7 @@ fn build_lyric_slots(
                 top_slot = Some(upcoming_el);
                 bottom_slot = Some(active_el);
             }
-            next_change
+            next_change.into_iter().chain(voices.next_boundary(time)).min_by(f64::total_cmp)
         } else {
             let max_font = ((body_h - secondary_height) / 1.95).clamp(13.0, 36.0);
             let font = (f32::from(size.width) / 24.0 * font_scale)
@@ -352,7 +457,7 @@ fn build_lyric_slots(
         }
     } else {
         stage.lyrics.lines.first().map(|first| {
-            placeholder = Some("前奏…");
+            placeholder = Some(crate::i18n::text("前奏…", "Intro…"));
             first.start
         })
     };
@@ -368,6 +473,80 @@ fn build_lyric_slots(
 }
 
 impl DesktopLyrics {
+    fn new(
+        player: Option<&gpui::Entity<AppState>>,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        // This is GPUI's local focus. The popup still opens without taking
+        // desktop activation from the application the listener is using.
+        focus.focus(window, cx);
+        cx.on_focus_lost(window, |this, w, cx| this.focus.focus(w, cx)).detach();
+        Self {
+            player: player.map(|p| p.downgrade()),
+            focus,
+            prev_focus: cx.focus_handle(),
+            play_focus: cx.focus_handle(),
+            play_glyph: PlayGlyph::default(),
+            next_focus: cx.focus_handle(),
+            close_focus: cx.focus_handle(),
+            close_icon: IconSource::builtin(IconKind::Close),
+            wake: None,
+            last_bounds: Some(bounds),
+            persist_task: None,
+            snapshot: None,
+            _player_updates: player.map(|p| cx.observe(p, |_, _, cx| cx.notify())),
+            locked_hover: false,
+            lock_poll: None,
+            #[cfg(target_os = "windows")]
+            frame: None,
+            #[cfg(debug_assertions)]
+            preview: None,
+        }
+    }
+
+    fn close(player: Option<&WeakEntity<AppState>>, window: &mut Window, cx: &mut App) {
+        if let Some(player) = player {
+            let _ = player.update(cx, |state, cx| {
+                state.desktop_lyrics_locked = false;
+                state.desktop_lyrics = None;
+                cx.notify();
+            });
+        }
+        remember_position(window, cx);
+        window.remove_window();
+    }
+
+    fn handle_key(&mut self, event: &gpui::KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let mods = key.modifiers;
+        if w.default_prevented() || mods.alt || mods.platform {
+            return;
+        }
+        match key.key.as_str() {
+            "tab" if !mods.control => {
+                if mods.shift { w.focus_prev(cx); } else { w.focus_next(cx); }
+            }
+            "escape" if !mods.control && !mods.shift => {
+                if !event.is_held {
+                    Self::close(self.player.as_ref(), w, cx);
+                }
+            }
+            "l" | "L" if mods.control && mods.shift => {
+                if !event.is_held && let Some(player) = &self.player {
+                    let _ = player.update(cx, |s, cx| {
+                        s.set_desktop_lyrics_locked(!s.desktop_lyrics_locked, cx);
+                    });
+                }
+            }
+            _ => return,
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+    }
+
     fn schedule_redraw(&mut self, delay: Option<f64>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(delay) = delay else {
             self.wake = None;
@@ -442,11 +621,7 @@ impl DesktopLyrics {
 }
 
 fn position_file() -> Option<PathBuf> {
-    Some(
-        PathBuf::from(std::env::var_os("APPDATA")?)
-            .join("forma-hifi")
-            .join("desktop-lyrics-position.txt"),
-    )
+    Some(crate::state::app_profile_dir()?.join("desktop-lyrics-position.txt"))
 }
 
 fn saved_position() -> Option<SavedGeometry> {
@@ -495,9 +670,9 @@ impl AppState {
         self.desktop_lyrics_locked = locked;
         let accent = self.palette().accent;
         if locked {
-            self.show_toast("桌面歌词已开启鼠标穿透（悬停顶中 / Ctrl+Shift+L 可解锁）", accent, cx);
+            self.show_toast(crate::i18n::text("桌面歌词已开启鼠标穿透（悬停顶中 / Ctrl+Shift+L 可解锁）", "Desktop lyrics ignore clicks. Hover at the top or press Ctrl+Shift+L to unlock."), accent, cx);
         } else {
-            self.show_toast("桌面歌词已取消鼠标穿透", accent, cx);
+            self.show_toast(crate::i18n::text("桌面歌词已取消鼠标穿透", "Desktop lyrics are unlocked"), accent, cx);
         }
         cx.notify();
     }
@@ -553,7 +728,7 @@ impl AppState {
         };
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some("forma 桌面歌词".into()),
+                title: Some(crate::i18n::text("forma 桌面歌词", "Forma Desktop Lyrics").into()),
                 appears_transparent: true,
                 ..Default::default()
             }),
@@ -583,25 +758,7 @@ impl AppState {
                     remember_position(window, cx);
                     true
                 });
-                cx.new(|cx| DesktopLyrics {
-                    player: Some(player),
-                    prev_focus: cx.focus_handle(),
-                    play_focus: cx.focus_handle(),
-                    next_focus: cx.focus_handle(),
-                    close_focus: cx.focus_handle(),
-                    wake: None,
-                    last_bounds: Some(bounds),
-                    persist_task: None,
-                    snapshot: None,
-                    _player_updates: Some(cx.observe(&entity, |_, _, cx| cx.notify())),
-                    locked_hover: false,
-                    lock_poll: None,
-                    #[cfg(target_os = "windows")]
-                    frame: None,
-                    #[cfg(debug_assertions)]
-                    preview: None,
-                    close_icon: IconSource::builtin(forma_ui::IconKind::Close),
-                })
+                cx.new(|cx| DesktopLyrics::new(Some(&entity), bounds, window, cx))
             });
             entity.update(cx, |state, cx| {
                 match opened {
@@ -702,6 +859,10 @@ impl Render for DesktopLyrics {
         #[cfg(not(debug_assertions))]
         let show_locked_pill = locked && self.locked_hover;
         let click_through = locked && !show_locked_pill;
+        // The keyboard can reveal controls without changing mouse pass-through.
+        let keyboard = !preview_active && window.is_window_active() && window.last_input_was_keyboard();
+        let show_controls = show_controls || (keyboard && !locked);
+        let show_locked_pill = show_locked_pill || (keyboard && locked);
         #[cfg(target_os = "windows")]
         {
             let frame = (
@@ -725,13 +886,8 @@ impl Render for DesktopLyrics {
         }
 
         let theme_colors = theme.colors();
-        let mut palette = player
-            .as_ref()
-            .map_or_else(|| base_palette(true), |player| player.read(cx).palette());
-        palette.text = theme_colors.0;
-        palette.text_muted = theme_colors.1;
 
-        let mut placeholder = "播放一首歌后显示歌词";
+        let mut placeholder = crate::i18n::text("播放一首歌后显示歌词", "Play a song to see lyrics");
         let mut primary_line: Option<gpui::AnyElement> = None;
         let mut top_slot: Option<gpui::AnyElement> = None;
         let mut bottom_slot: Option<gpui::AnyElement> = None;
@@ -769,11 +925,11 @@ impl Render for DesktopLyrics {
                 || state.current_track().is_some()
             {
                 placeholder = if state.pending_online.is_some() {
-                    "正在加载歌曲…"
+                    crate::i18n::text("正在加载歌曲…", "Loading track…")
                 } else if state.lyrics_pending {
-                    "正在获取歌词…"
+                    crate::i18n::text("正在获取歌词…", "Loading lyrics…")
                 } else {
-                    "暂无歌词"
+                    crate::i18n::text("暂无歌词", "No lyrics available")
                 };
             }
             if let Some(stage) = state
@@ -790,7 +946,7 @@ impl Render for DesktopLyrics {
                 let time = state.lyric_time_at(snapshot);
                 let matches_track = state.snapshot_matches_track(snapshot);
                 let next_change = if !matches_track {
-                    placeholder = "等待播放…";
+                    placeholder = crate::i18n::text("等待播放…", "Waiting for playback…");
                     None
                 } else {
                     let slots = build_lyric_slots(
@@ -800,7 +956,7 @@ impl Render for DesktopLyrics {
                         body_h,
                         font_scale,
                         two_line,
-                        state.word_reveal,
+                        state.word_reveal && !state.reduced,
                         state.show_translation,
                         state.show_romanization,
                         theme_colors,
@@ -836,11 +992,11 @@ impl Render for DesktopLyrics {
                 || state.current_track().is_some()
             {
                 placeholder = if state.pending_online.is_some() {
-                    "正在加载歌曲…"
+                    crate::i18n::text("正在加载歌曲…", "Loading track…")
                 } else if state.lyrics_pending {
-                    "正在获取歌词…"
+                    crate::i18n::text("正在获取歌词…", "Loading lyrics…")
                 } else {
-                    "暂无歌词"
+                    crate::i18n::text("暂无歌词", "No lyrics available")
                 };
             }
             if let Some(stage) = state
@@ -857,7 +1013,7 @@ impl Render for DesktopLyrics {
                 let time = state.lyric_time_at(snapshot);
                 let matches_track = state.snapshot_matches_track(snapshot);
                 let next_change = if !matches_track {
-                    placeholder = "等待播放…";
+                    placeholder = crate::i18n::text("等待播放…", "Waiting for playback…");
                     None
                 } else {
                     let slots = build_lyric_slots(
@@ -867,7 +1023,7 @@ impl Render for DesktopLyrics {
                         body_h,
                         font_scale,
                         two_line,
-                        state.word_reveal,
+                        state.word_reveal && !state.reduced,
                         state.show_translation,
                         state.show_romanization,
                         theme_colors,
@@ -905,89 +1061,103 @@ impl Render for DesktopLyrics {
             control_radius: 6.0,
             ..ControlMetrics::DEFAULT
         };
-        let mut tool_palette = palette;
+        let mut tool_palette = ControlPalette::DARK;
         tool_palette.text = 0xe6ebf0;
         tool_palette.text_muted = 0xaab4bd;
         tool_palette.card_hover = 0x2b323b;
         tool_palette.surface_pressed = 0x363e48;
-        let accent = theme_colors.0;
+        let w = f32::from(size.width);
+        let reduced = cx.reduce_motion() || player.as_ref().is_some_and(|p| p.read(cx).reduced);
+        let pending = player.as_ref().is_some_and(|p| p.read(cx).pending_online.is_some());
+        if self.play_glyph.advance(
+            Instant::now(),
+            playing,
+            show_controls && !pending && window.is_visible(),
+            reduced,
+        ) {
+            window.request_animation_frame();
+        }
+        let tools = ToolStyle {
+            accent: theme_colors.0,
+            compact: w < if crate::i18n::wide() { 700. } else { 420. },
+            reduced,
+        };
         let make_close = || {
             let p_close = self.player.clone();
             IconButton::with_icon(
                 "desktop-lyrics:close".into(),
-                "关闭桌面歌词",
+                crate::i18n::text("关闭桌面歌词", "Close desktop lyrics"),
                 self.close_icon.clone(),
             )
             .variant(ButtonVariant::Ghost)
             .focus(&self.close_focus)
             .size(24.0)
             .icon_size(14.0)
-            .on_click(move |_, window, cx| {
-                if let Some(p) = &p_close {
-                    let _ = p.update(cx, |state, cx| {
-                        state.desktop_lyrics_locked = false;
-                        state.desktop_lyrics = None;
-                        cx.notify();
-                    });
-                }
-                remember_position(window, cx);
-                window.remove_window();
-            })
-            .into_element(tool_palette, pill_metrics)
+            .on_click(move |_, window, cx| Self::close(p_close.as_ref(), window, cx))
+            .into_animated_element(tool_palette, pill_metrics, reduced)
         };
         let titlebar = if show_controls {
-            let icon_btn = |id: &'static str, label: &'static str, icon: IconKind, focus: &FocusHandle| {
-                IconButton::with_icon(id.into(), label, IconSource::Builtin(icon))
+            let icon_btn = |id: &'static str, label: &'static str, icon: IconSource, focus: &FocusHandle| {
+                IconButton::with_icon(id.into(), label, icon)
                     .variant(ButtonVariant::Ghost)
                     .focus(focus)
                     .size(24.0)
-                    .icon_size(13.0)
+                    .icon_size(if id == "dl:play" { 16. } else { 14. })
             };
 
             let p_prev = self.player.clone();
-            let prev = icon_btn("dl:prev", "上一曲", IconKind::Prev, &self.prev_focus)
+            let prev = icon_btn("dl:prev", crate::i18n::text("上一曲", "Previous"), IconSource::builtin(IconKind::Prev), &self.prev_focus)
                 .on_click(move |_, _, cx| {
                     if let Some(p) = &p_prev {
                         let _ = p.update(cx, |state, cx| state.step_playback(-1, cx));
                     }
                 })
-                .into_element(tool_palette, pill_metrics);
+                .into_animated_element(tool_palette, pill_metrics, reduced);
 
             let p_play = self.player.clone();
-            let play_icon = if playing { IconKind::Pause } else { IconKind::Play };
-            let play = icon_btn("dl:play", if playing { "暂停" } else { "播放" }, play_icon, &self.play_focus)
+            let (label, icon) = if pending {
+                (crate::i18n::text("取消加载", "Cancel loading"), IconSource::builtin(IconKind::Stop))
+            } else {
+                let label = if playing {
+                    crate::i18n::text("暂停", "Pause")
+                } else {
+                    crate::i18n::text("播放", "Play")
+                };
+                (label, IconSource::PlayPause(self.play_glyph.mix.value()))
+            };
+            let play = icon_btn("dl:play", label, icon, &self.play_focus)
                 .on_click(move |_, _, cx| {
                     if let Some(p) = &p_play {
                         let _ = p.update(cx, |state, cx| state.toggle_play_in(false, cx));
                     }
                 })
-                .into_element(tool_palette, pill_metrics);
+                .into_animated_element(tool_palette, pill_metrics, reduced);
 
             let p_next = self.player.clone();
-            let next = icon_btn("dl:next", "下一曲", IconKind::Next, &self.next_focus)
+            let next = icon_btn("dl:next", crate::i18n::text("下一曲", "Next"), IconSource::builtin(IconKind::Next), &self.next_focus)
                 .on_click(move |_, _, cx| {
                     if let Some(p) = &p_next {
                         let _ = p.update(cx, |state, cx| state.step_playback(1, cx));
                     }
                 })
-                .into_element(tool_palette, pill_metrics);
+                .into_animated_element(tool_palette, pill_metrics, reduced);
 
             let p_earlier = self.player.clone();
-            let earlier = tool_chip("dl:earlier", "-0.5s", false, accent, None, move |_, cx| {
+            let earlier = tool_chip("dl:earlier", "-0.5s", false, tools, move |_, cx| {
                 if let Some(p) = &p_earlier {
                     let _ = p.update(cx, |state, cx| state.change_lyric_offset(Some(-500), cx));
                 }
             });
 
             let p_later = self.player.clone();
-            let later = tool_chip("dl:later", "+0.5s", false, accent, None, move |_, cx| {
+            let later = tool_chip("dl:later", "+0.5s", false, tools, move |_, cx| {
                 if let Some(p) = &p_later {
                     let _ = p.update(cx, |state, cx| state.change_lyric_offset(Some(500), cx));
                 }
             });
 
             let p_smaller = self.player.clone();
-            let smaller = tool_chip("dl:a-minus", "A-", false, accent, None, move |_, cx| {
+            let smaller = tool_chip("dl:a-minus", "A-", false, tools, move |_, cx| {
                 if let Some(p) = &p_smaller {
                     let _ = p.update(cx, |state, cx| {
                         state.desktop_lyrics_font_scale = (state.desktop_lyrics_font_scale - 0.1).clamp(0.7, 1.5);
@@ -998,7 +1168,7 @@ impl Render for DesktopLyrics {
             });
 
             let p_larger = self.player.clone();
-            let larger = tool_chip("dl:a-plus", "A+", false, accent, None, move |_, cx| {
+            let larger = tool_chip("dl:a-plus", "A+", false, tools, move |_, cx| {
                 if let Some(p) = &p_larger {
                     let _ = p.update(cx, |state, cx| {
                         state.desktop_lyrics_font_scale = (state.desktop_lyrics_font_scale + 0.1).clamp(0.7, 1.5);
@@ -1009,7 +1179,7 @@ impl Render for DesktopLyrics {
             });
 
             let p_theme = self.player.clone();
-            let theme_btn = tool_chip("dl:theme", theme.name_zh(), false, accent, Some(accent), move |_, cx| {
+            let theme_btn = tool_chip("dl:theme", theme.name_zh(), false, tools, move |_, cx| {
                 if let Some(p) = &p_theme {
                     let _ = p.update(cx, |state, cx| {
                         state.desktop_lyrics_theme = state.desktop_lyrics_theme.next();
@@ -1020,7 +1190,7 @@ impl Render for DesktopLyrics {
             });
 
             let p_lines = self.player.clone();
-            let lines_btn = tool_chip("dl:lines", "双行", two_line, accent, None, move |_, cx| {
+            let lines_btn = tool_chip("dl:lines", crate::i18n::text("双行", "2 lines"), two_line, tools, move |_, cx| {
                 if let Some(p) = &p_lines {
                     let _ = p.update(cx, |state, cx| {
                         state.desktop_lyrics_two_line = !state.desktop_lyrics_two_line;
@@ -1031,7 +1201,7 @@ impl Render for DesktopLyrics {
             });
 
             let p_trans = self.player.clone();
-            let trans_btn = tool_chip("dl:trans", "译", show_translation, accent, None, move |_, cx| {
+            let trans_btn = tool_chip("dl:trans", crate::i18n::text("译", "Trans."), show_translation, tools, move |_, cx| {
                 if let Some(p) = &p_trans {
                     let _ = p.update(cx, |state, cx| {
                         state.show_translation = !state.show_translation;
@@ -1042,7 +1212,7 @@ impl Render for DesktopLyrics {
             });
 
             let p_top = self.player.clone();
-            let top_btn = tool_chip("dl:top", "置顶", topmost, accent, None, move |_, cx| {
+            let top_btn = tool_chip("dl:top", crate::i18n::text("置顶", "Pin"), topmost, tools, move |_, cx| {
                 if let Some(p) = &p_top {
                     let _ = p.update(cx, |state, cx| {
                         state.desktop_lyrics_topmost = !state.desktop_lyrics_topmost;
@@ -1053,7 +1223,7 @@ impl Render for DesktopLyrics {
             });
 
             let p_back = self.player.clone();
-            let backing_btn = tool_chip("dl:backing", "底板", backing, accent, None, move |_, cx| {
+            let backing_btn = tool_chip("dl:backing", crate::i18n::text("底板", "Panel"), backing, tools, move |_, cx| {
                 if let Some(p) = &p_back {
                     let _ = p.update(cx, |state, cx| {
                         state.desktop_lyrics_backing = !state.desktop_lyrics_backing;
@@ -1064,7 +1234,7 @@ impl Render for DesktopLyrics {
             });
 
             let p_lock = self.player.clone();
-            let lock_btn = tool_chip("dl:lock", "穿透", false, accent, None, move |_, cx| {
+            let lock_btn = tool_chip("dl:lock", crate::i18n::text("穿透", "Lock"), false, tools, move |_, cx| {
                 if let Some(p) = &p_lock {
                     let _ = p.update(cx, |state, cx| {
                         state.set_desktop_lyrics_locked(true, cx);
@@ -1074,20 +1244,13 @@ impl Render for DesktopLyrics {
 
             let close = make_close();
 
-            let w = f32::from(size.width);
-            let capsule = div()
-                .flex()
-                .items_center()
-                .gap(px(2.0))
-                .h(px(30.0))
-                .px(px(6.0))
-                .rounded(px(15.0))
-                .bg(rgba(0x0c1016e6))
+            let capsule = tool_rail(30., reduced)
+                .gap(px(2.))
                 .child(prev)
                 .child(play)
                 .child(next)
-                .when(w >= 600.0, |bar| bar.child(tool_sep()).child(earlier).child(later))
-                .when(w >= 500.0, |bar| bar.child(tool_sep()).child(smaller).child(larger))
+                .when(w >= if crate::i18n::wide() { 650. } else { 600. }, |bar| bar.child(tool_sep()).child(earlier).child(later))
+                .when(w >= if crate::i18n::wide() { 545. } else { 500. }, |bar| bar.child(tool_sep()).child(smaller).child(larger))
                 .child(tool_sep())
                 .child(theme_btn)
                 .child(lines_btn)
@@ -1104,21 +1267,15 @@ impl Render for DesktopLyrics {
                 .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
         } else if show_locked_pill {
             let p_unlock = self.player.clone();
-            let unlock_btn = tool_chip("dl:unlock", "解除穿透", true, accent, None, move |_, cx| {
+            let unlock_btn = tool_chip("dl:unlock", crate::i18n::text("解除穿透", "Unlock"), true, tools, move |_, cx| {
                 if let Some(p) = &p_unlock {
                     let _ = p.update(cx, |state, cx| {
                         state.set_desktop_lyrics_locked(false, cx);
                     });
                 }
             });
-            let capsule = div()
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .h(px(28.0))
-                .px(px(6.0))
-                .rounded(px(14.0))
-                .bg(rgba(0x0c1016e6))
+            let capsule = tool_rail(28., reduced)
+                .gap(px(4.))
                 .child(unlock_btn)
                 .child(tool_sep())
                 .child(make_close());
@@ -1166,9 +1323,13 @@ impl Render for DesktopLyrics {
 
         div()
             .size_full()
+            .relative()
             .overflow_hidden()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::handle_key))
             .when(backing, |root| {
-                root.rounded(px(CORNER_RADIUS)).bg(rgba(0x0b0f14b3))
+                root.rounded(px(CORNER_RADIUS))
+                    .child(caption_glass("dl:panel", CORNER_RADIUS, 0.70, reduced))
             })
             .when(!backing && !locked && show_controls, |root| {
                 root.rounded(px(CORNER_RADIUS)).bg(rgba(0x0b0f1428))
@@ -1427,24 +1588,11 @@ pub(crate) fn run_capture_mode(dir: PathBuf, cx: &mut App) {
     let mut remaining = all_scenarios;
 
     let handle = cx
-        .open_window(options, |_, cx| {
-            cx.new(|cx| DesktopLyrics {
-                player: None,
-                prev_focus: cx.focus_handle(),
-                play_focus: cx.focus_handle(),
-                next_focus: cx.focus_handle(),
-                close_focus: cx.focus_handle(),
-                wake: None,
-                last_bounds: Some(bounds),
-                persist_task: None,
-                snapshot: None,
-                _player_updates: None,
-                locked_hover: false,
-                lock_poll: None,
-                #[cfg(target_os = "windows")]
-                frame: None,
-                preview: Some(initial.1),
-                close_icon: IconSource::builtin(forma_ui::IconKind::Close),
+        .open_window(options, |window, cx| {
+            cx.new(|cx| {
+                let mut view = DesktopLyrics::new(None, bounds, window, cx);
+                view.preview = Some(initial.1);
+                view
             })
         })
         .expect("open desktop lyrics capture window");
@@ -1486,6 +1634,149 @@ pub(crate) fn run_capture_mode(dir: PathBuf, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{DesktopLyricsTheme, SavedGeometry, parse_saved_geometry};
+
+    #[test]
+    fn desktop_play_glyph_reverses_and_stops_when_hidden_or_reduced() {
+        use std::time::{Duration, Instant};
+
+        let mut glyph = super::PlayGlyph::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(!glyph.advance(at(0), true, true, false));
+        assert_eq!(glyph.mix.value(), 1.);
+        assert!(glyph.advance(at(25), false, true, false));
+        assert!(glyph.advance(at(70), false, true, false));
+        let partial = glyph.mix.value();
+        assert!(partial > 0. && partial < 1.);
+        assert!(glyph.advance(at(70), true, true, false));
+        assert_eq!(glyph.mix.value(), partial);
+        for ms in (90..=390).step_by(20) {
+            glyph.advance(at(ms), true, true, false);
+        }
+        assert_eq!(glyph.mix.value(), 1.);
+        assert!(glyph.frame.is_none());
+        assert!(glyph.advance(at(410), false, true, false));
+        assert!(!glyph.advance(at(420), false, false, false));
+        assert_eq!(glyph.mix.value(), 0.);
+        assert!(!glyph.advance(at(450), true, true, false));
+        assert!(!glyph.advance(at(460), false, true, true));
+        assert_eq!(glyph.mix.value(), 0.);
+        assert!(glyph.frame.is_none());
+    }
+
+    #[gpui::test]
+    fn lyric_toolbar_keeps_hits_fixed_and_dragging_to_a_neighbour_cancels(cx: &mut gpui::TestAppContext) {
+        use super::{ToolStyle, tool_chip};
+        use gpui::{Bounds, Context, MouseButton, Pixels, Window, div, prelude::*, px};
+        use std::{cell::Cell, rc::Rc};
+
+        struct Tools {
+            hits: Rc<Cell<[usize; 2]>>,
+            bounds: Rc<Cell<[Bounds<Pixels>; 2]>>,
+            compact: bool,
+        }
+        impl Render for Tools {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let style = ToolStyle { accent: 0xe9bc83, compact: self.compact, reduced: true };
+                let bounds = self.bounds.clone();
+                let mut row = div().flex().items_start().gap(px(2.));
+                for (i, (id, label)) in [("dl:lines", "2 lines"), ("dl:trans", "Translation")].into_iter().enumerate() {
+                    let hits = self.hits.clone();
+                    let active = hits.get()[i] % 2 == 1;
+                    row = row.child(tool_chip(id, label, active, style, move |w, _| {
+                        let mut counts = hits.get();
+                        counts[i] += 1;
+                        hits.set(counts);
+                        w.refresh();
+                    }));
+                }
+                row.on_children_prepainted(move |b, _, _| bounds.set([b[0], b[1]]))
+            }
+        }
+
+        for compact in [false, true] {
+            let hits = Rc::new(Cell::new([0; 2]));
+            let bounds = Rc::new(Cell::new([Bounds::default(); 2]));
+            let (_, window) = cx.add_window_view(|_, _| Tools {
+                hits: hits.clone(),
+                bounds: bounds.clone(),
+                compact,
+            });
+            let original = bounds.get();
+            assert!(original.iter().all(|b| b.size.height == px(24.) && b.size.width >= px(24.)));
+            let [first, second] = original.map(|b| b.center());
+            let left = MouseButton::Left;
+            window.simulate_mouse_down(first, left, Default::default());
+            window.simulate_mouse_move(second, left, Default::default());
+            window.simulate_mouse_up(second, left, Default::default());
+            assert_eq!(hits.get(), [0, 0]);
+            for (point, expected) in [(first, [1, 0]), (second, [1, 1]), (first, [2, 1])] {
+                window.simulate_click(point, Default::default());
+                assert_eq!(hits.get(), expected);
+                assert_eq!(bounds.get(), original);
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn desktop_keyboard_lyrics(cx: &mut gpui::TestAppContext) {
+        check_toolbar(cx, super::DEFAULT_WIDTH, super::DEFAULT_HEIGHT);
+    }
+
+    #[gpui::test]
+    fn desktop_keyboard_lyrics_compact(cx: &mut gpui::TestAppContext) {
+        check_toolbar(cx, super::MIN_WIDTH, super::MIN_HEIGHT);
+    }
+
+    fn check_toolbar(cx: &mut gpui::TestAppContext, width: f32, height: f32) {
+        use super::{AppState, DesktopLyrics};
+        use gpui::{AppContext, InputEvent, KeyUpEvent, Keystroke, px, size};
+        let dir = tempfile::tempdir().unwrap();
+        assert!(super::position_file().is_none());
+        let player = cx.new(|cx| AppState::new(cx, dir.path().to_owned()));
+        player.update(cx, |s, _| {
+            s.scan_rx = None;
+            s.output_list_loading = true;
+            s.reduced = true;
+        });
+        let win = cx.open_window(size(px(width), px(height)), |w, cx| {
+            DesktopLyrics::new(Some(&player), w.bounds(), w, cx)
+        });
+        let any: gpui::AnyWindowHandle = win.into();
+        player.update(cx, |s, _| s.desktop_lyrics = Some(win));
+        any.update(cx, |_, w, _| w.activate_window()).unwrap();
+        cx.run_until_parked();
+        let press = |cx: &mut gpui::TestAppContext, key: &'static str| {
+            cx.simulate_keystrokes(any, key);
+            any.update(cx, |_, w, cx| {
+                let up = KeyUpEvent { keystroke: Keystroke::parse(key).unwrap() };
+                w.dispatch_event(up.to_platform_input(), cx);
+            }).unwrap();
+            cx.run_until_parked();
+        };
+        press(cx, "tab");
+        win.update(cx, |view, w, _| assert!(view.prev_focus.is_focused(w))).unwrap();
+        press(cx, "tab");
+        win.update(cx, |view, w, _| assert!(view.play_focus.is_focused(w))).unwrap();
+        press(cx, "tab");
+        win.update(cx, |view, w, _| assert!(view.next_focus.is_focused(w))).unwrap();
+        press(cx, "shift-tab");
+        press(cx, "shift-tab");
+        win.update(cx, |view, w, _| assert!(view.prev_focus.is_focused(w))).unwrap();
+        press(cx, "shift-tab");
+        win.update(cx, |view, w, _| assert!(view.close_focus.is_focused(w))).unwrap();
+        let backing = player.update(cx, |s, _| s.desktop_lyrics_backing);
+        for key in ["shift-tab", "shift-tab", "space"] {
+            press(cx, key);
+        }
+        player.update(cx, |s, _| {
+            assert_ne!(s.desktop_lyrics_backing, backing);
+            assert!(!s.snap.playing && !s.desktop_lyrics_locked);
+        });
+        cx.simulate_keystrokes(win.into(), "escape");
+        cx.run_until_parked();
+        player.update(cx, |s, _| assert!(s.desktop_lyrics.is_none()));
+    }
 
     #[test]
     fn theme_cycles_and_round_trips_ids() {

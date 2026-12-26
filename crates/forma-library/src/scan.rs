@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 
 const THUMBNAIL_EDGE: u32 = 384;
 
-const EXTS: [&str; 10] = ["flac", "wav", "mp3", "m4a", "aac", "ogg", "opus", "alac", "dsf", "dff"];
+const EXTS: &[&str] = &[
+    "flac", "wav", "aif", "aiff", "aifc", "mp3", "m4a", "aac", "ogg", "opus", "alac", "dsf", "dff",
+];
 
 fn read_dr_tag(t: &lofty::tag::Tag) -> Option<u8> {
     use lofty::id3::v2::Id3v2Tag;
@@ -169,10 +171,7 @@ pub(crate) fn read_track_metadata(path: &Path, catalog: bool) -> Result<Track, S
             _ => title = stem.into(),
         }
     }
-    let lossless = !matches!(
-        pr.spec.codec.to_ascii_lowercase().as_str(),
-        "mp1" | "mp2" | "mp3" | "aac" | "vorbis" | "opus"
-    );
+    let lossless = pr.spec.is_lossless();
     Ok(Track {
         path: path.into(),
         title,
@@ -422,6 +421,19 @@ pub(crate) fn scan_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_and_playback_agree_on_aiff_and_opus() {
+        let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../forma-audio/tests/fixtures");
+        for (name, lossless) in [("pulse.aiff", true), ("opus.opus", false)] {
+            let path = samples.join(name);
+            let track = read_catalog_track(&path).expect("decoder-supported track in catalog");
+            let mut decoder = forma_audio::Decoder::open(&path).unwrap();
+            assert_eq!(track.spec, *decoder.spec());
+            assert_eq!(track.lossless, lossless);
+            assert!(!decoder.next_chunk(&mut Vec::new()).unwrap());
+        }
+    }
 
     #[test]
     fn filename_fallback_and_scan() {

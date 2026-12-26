@@ -57,48 +57,57 @@ pub(in crate::desktop) fn capture(cx: &mut App, out: PathBuf) {
             toggle_mini(w, cx)
         })
         .unwrap();
-        for (handle, name) in [
-            (parent, "mini"),
-            (settings, "keys"),
-            (parent, "mini-material"),
-        ] {
-            if name == "mini-material" {
-                let view =
-                    cx.update(|cx| cx.global::<Desktop>().mini.as_ref().unwrap().view.clone());
-                view.update(cx, |m, cx| {
-                    m.editing = true;
-                    cx.notify();
-                });
-            }
-            handle
-                .update(cx, |_, w, cx| {
-                    for _ in 0..3 {
-                        w.refresh();
-                        w.draw(cx).clear(cx);
-                    }
-                    let image = w.render_to_image().unwrap();
-                    let image = if name == "keys" {
-                        image
-                    } else {
-                        let r = win_shell::visible_region(w).expect("missing compact region");
-                        image::imageops::crop_imm(
-                            &image,
-                            r.left as u32,
-                            r.top as u32,
-                            (r.right - r.left) as u32,
-                            (r.bottom - r.top) as u32,
-                        )
-                        .to_image()
-                    };
-                    println!("{name}: {}x{}", image.width(), image.height());
-                    image.save(out.join(format!("{name}.png"))).unwrap();
-                    if name != "keys" {
-                        assert_eq!(image.width(), (W * w.scale_factor()).round() as u32);
-                        assert_eq!(image.height(), (H * w.scale_factor()).round() as u32);
-                    }
-                })
-                .unwrap();
+        let original = crate::i18n::current();
+        let mut languages = vec![original];
+        if std::env::var("FORMA_UI_EXTENDED").as_deref() == Ok("1") {
+            languages.extend(crate::i18n::Language::ALL.into_iter().filter(|l| *l != original));
         }
+        for language in languages {
+            language.apply();
+            let prefix = if language == original { String::new() } else { format!("{}-", language.code()) };
+            for (handle, name) in [
+                (parent, "mini"),
+                (settings, "keys"),
+                (parent, "mini-material"),
+            ] {
+                if name != "keys" {
+                    let view = cx.update(|cx| cx.global::<Desktop>().mini.as_ref().unwrap().view.clone());
+                    view.update(cx, |m, cx| {
+                        m.editing = name == "mini-material";
+                        cx.notify();
+                    });
+                }
+                handle
+                    .update(cx, |_, w, cx| {
+                        for _ in 0..3 {
+                            w.refresh();
+                            w.draw(cx).clear(cx);
+                        }
+                        let image = w.render_to_image().unwrap();
+                        let image = if name == "keys" {
+                            image
+                        } else {
+                            let r = win_shell::visible_region(w).expect("missing compact region");
+                            image::imageops::crop_imm(
+                                &image,
+                                r.left as u32,
+                                r.top as u32,
+                                (r.right - r.left) as u32,
+                                (r.bottom - r.top) as u32,
+                            )
+                            .to_image()
+                        };
+                        println!("{name}: {}x{}", image.width(), image.height());
+                        image.save(out.join(format!("{prefix}{name}.png"))).unwrap();
+                        if name != "keys" {
+                            assert_eq!(image.width(), (W * w.scale_factor()).round() as u32);
+                            assert_eq!(image.height(), (H * w.scale_factor()).round() as u32);
+                        }
+                    })
+                    .unwrap();
+            }
+        }
+        original.apply();
         main.update(cx, |_, w, cx| toggle_mini(w, cx)).unwrap();
         parent
             .update(cx, |_, w, cx| {
@@ -126,9 +135,11 @@ pub(in crate::desktop) fn capture(cx: &mut App, out: PathBuf) {
         }
         // Step the production transition independently of the native timing
         // probe. Capture the full transparent surface, not just the card.
-        main.update(cx, |s, w, cx| {
+        let original_focus = main.update(cx, |s, w, cx| {
             s.reduced = false;
+            s.hub_focus.focus(w, cx);
             toggle_mini(w, cx);
+            s.hub_focus.clone()
         })
         .unwrap();
         parent
@@ -145,6 +156,9 @@ pub(in crate::desktop) fn capture(cx: &mut App, out: PathBuf) {
                     }
                     w.refresh();
                     w.draw(cx).clear(cx);
+                    let m = cx.global::<Desktop>().mini.as_ref().unwrap();
+                    assert_eq!(m.view.read(cx).focus.is_focused(w), m.phase >= 1.,
+                        "only the settled mini player may own keyboard focus");
                     let frame = w.render_to_image().unwrap();
                     let (width, height) = frame.dimensions();
                     let alpha = frame.get_pixel(width - dx, height - dy)[3];
@@ -181,6 +195,10 @@ pub(in crate::desktop) fn capture(cx: &mut App, out: PathBuf) {
                     m.last = Some(Instant::now());
                     w.refresh();
                     w.draw(cx).clear(cx);
+                    if let Some(m) = &cx.global::<Desktop>().mini {
+                        assert!(!m.view.read(cx).focus.contains_focused(w, cx),
+                            "outgoing mini controls must not accept a key-up");
+                    }
                     let frame = w.render_to_image().unwrap();
                     frame.save(out.join(format!("restore-{i:02}.png"))).unwrap();
                     if i == 0 {
@@ -190,6 +208,7 @@ pub(in crate::desktop) fn capture(cx: &mut App, out: PathBuf) {
                     let alpha = frame.get_pixel(width - dx, height - dy)[3];
                     center_alpha.push(alpha);
                 }
+                assert!(original_focus.is_focused(w), "restore the launching workspace");
                 println!("transition alpha {center_alpha:?}");
                 let floor = center_alpha[0].min(center_alpha[17]).saturating_sub(8);
                 assert!(

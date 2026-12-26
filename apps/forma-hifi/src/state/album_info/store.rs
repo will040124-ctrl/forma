@@ -34,18 +34,18 @@ impl Data {
                 && self.year.bytes().all(|c| c.is_ascii_digit())
                 && !self.year.starts_with('0'))
         {
-            return Err("发行年份请填写四位数字，或留空");
+            return Err(crate::i18n::text("发行年份请填写四位数字，或留空", "Enter a four-digit year or leave blank."));
         }
         if [&self.genre, &self.label]
             .iter()
             .any(|s| s.chars().count() > 100 || s.chars().any(char::is_control))
         {
-            return Err("流派和唱片公司各限 100 个字符，请移除换行");
+            return Err(crate::i18n::text("流派和唱片公司各限 100 个字符，请移除换行", "Genre and label must each fit on one line of up to 100 characters."));
         }
         if let Some(art) = &self.art
             && (art.len() != 64 || !art.bytes().all(|c| c.is_ascii_hexdigit()))
         {
-            return Err("封面标识损坏");
+            return Err(crate::i18n::text("封面标识损坏", "Invalid cover ID"));
         }
         Ok(())
     }

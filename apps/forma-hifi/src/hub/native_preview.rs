@@ -1,11 +1,18 @@
 //! Opt-in integration capture. Run filtered to this test on Windows with
 //! FORMA_UI_FRAMES set to an output directory. Never opens user music.
 use super::*;
+use forma_ui::SurfaceMaterial;
 mod audition;
+pub(crate) mod writing;
 mod performance;
+mod spatial;
 mod atlas_preview;
 mod rooms;
 mod edition;
+mod recordings;
+mod downloads;
+mod controls;
+mod coverage;
 use crate::lyrics_page::{LoadedLine, LoadedLyrics, LyricStage, LyricStyle};
 use gpui::{Bounds, WindowBounds, WindowOptions, point, size};
 
@@ -117,7 +124,7 @@ fn render_player_shell() {
                             s.stage_backdrop.poll_worker(std::time::Instant::now(), w);
                             s.stage_backdrop.step_transition(1. / 60., false, w);
                             s.stage_backdrop
-                                .ink_ready(&s.lyric.as_ref().unwrap().lyrics, s.lyric_time())
+                                .ink_coverage(s.lyric.as_ref().unwrap(), s.lyric_time(), true).lead
                                 && s.stage_backdrop.frame().is_some()
                         })
                         .unwrap();
@@ -155,7 +162,7 @@ fn render_player_shell() {
         };
         window
             .update(cx, |s, _, _| {
-                crate::nebbia_ink::warm_strokes();
+                crate::lyric_ink::strokes::warm_strokes();
                 s.scan_rx = None;
                 s.preview_queue_store(tmp.path());
                 s.tracks = vec![demo_track()];
@@ -229,6 +236,16 @@ fn render_player_shell() {
             })
             .unwrap();
         draw(cx, "card");
+        window.update(cx, |s, _, cx| s.select_stage_scene(LyricStyle::Doom, cx)).unwrap();
+        draw(cx, "doom-card-start");
+        window.update(cx, |s, _, cx| {
+            assert!(s.stage_backdrop.relief_ready());
+            cx.notify();
+        }).unwrap();
+        draw(cx, "doom-card");
+        window.update(cx, |s, _, cx| s.select_stage_scene(LyricStyle::Monet, cx)).unwrap();
+        draw(cx, "card-restored");
+        window.update(cx, |s, _, _| assert!(!s.stage_backdrop.relief_ready())).unwrap();
         window.update(cx, |s, win, cx| {
             s.show_player_face(false, cx);
             s.set_immersive(true, win, cx);
@@ -318,7 +335,7 @@ fn render_player_shell() {
                 s.select_stage_scene(LyricStyle::Nebbia, cx);
                 assert!(
                     !s.stage_backdrop
-                        .ink_ready(&s.lyric.as_ref().unwrap().lyrics, s.lyric_time())
+                        .ink_coverage(s.lyric.as_ref().unwrap(), s.lyric_time(), true).lead
                 );
             })
             .unwrap();

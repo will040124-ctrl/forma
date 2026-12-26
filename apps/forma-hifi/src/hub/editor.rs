@@ -57,16 +57,32 @@ impl AppState {
         cx.notify();
     }
 
+    pub(crate) fn open_download_center(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.search_open {
+            self.close_search(cx);
+        }
+        self.open_sound_preferences(w, cx);
+        self.pick_preference(6, cx);
+        self.downloads.view = crate::downloads::View::Tasks;
+        self.downloads.limit = 50;
+        cx.notify();
+    }
+
     pub(crate) fn open_sound_preferences(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.close_control_center(cx);
         if self.immersive.enabled {
             self.set_immersive(false, w, cx);
         }
-        self.settings_section = 0;
-        self.hub_settings_scroll.set_offset(Default::default());
+        self.pick_preference(0, cx);
         self.open_canvas_page(3, cx);
         self.hub_focus.focus(w, cx);
         cx.notify();
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn preview_controls(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_sound_preferences(w, cx);
+        self.pick_preference(1, cx);
     }
 
     pub(crate) fn editor_shortcut(
@@ -78,18 +94,18 @@ impl AppState {
         cx: &Context<Self>,
     ) -> AnyElement {
         let (title, icon) = if studio {
-            ("歌词工作室", IconKind::Lyrics)
+            (
+                crate::i18n::text("歌词工作室", "Lyric Studio"),
+                IconKind::Lyrics,
+            )
         } else {
-            ("片段收藏", IconKind::WaveScan)
+            (
+                crate::i18n::text("片段收藏", "Saved clips"),
+                IconKind::WaveScan,
+            )
         };
         let source = IconSource::builtin(icon);
-        let b = Button::new(id.into(), title)
-            .pill()
-            .variant(if id.starts_with("dock:") {
-                ButtonVariant::Ghost
-            } else {
-                ButtonVariant::Recessed
-            });
+        let b = Button::new(id.into(), title).variant(ButtonVariant::Recessed);
         let b = if small {
             b.with_icon(source, 16.).square(true)
         } else {
@@ -99,23 +115,116 @@ impl AppState {
             cx.stop_propagation();
             s.open_editor(studio, w, cx);
         }))
-        .into_element(p, self.metrics())
+        .into_animated_element(p, self.metrics(), self.reduced)
         .aria_label(title)
         .when(!small, |d| d.px(px(11.)).text_size(px(12.5)))
         .into_any_element()
     }
 
+    /// One quiet tool row, with text underneath the icons. This leaves the
+    /// full width of each cell for words such as "Liedtextstudio".
     pub(crate) fn editor_shortcuts(&self, cx: &Context<Self>) -> AnyElement {
+        use crate::i18n::text as tr;
+        use forma_ui::{ControlFeedback, Icon, ReliefKind, ReliefMotion};
         let p = self.palette();
-        div()
+        let actions = [
+            (
+                "center:clips",
+                IconKind::WaveScan,
+                tr("片段", "Clips"),
+                tr("片段收藏", "Saved clips"),
+            ),
+            (
+                "center:studio",
+                IconKind::Lyrics,
+                tr("歌词工作室", "Lyric Studio"),
+                tr("歌词工作室", "Lyric Studio"),
+            ),
+            (
+                "center:scene-studio",
+                IconKind::Sliders,
+                tr("主题工作台", "Theme Studio"),
+                tr("主题工作台", "Theme Studio"),
+            ),
+        ];
+        let mut row = div()
             .w_full()
+            .min_w_0()
+            .flex_none()
             .flex()
             .items_center()
-            .gap(px(7.))
-            .flex_wrap()
-            .child(self.editor_shortcut(false, "center:clips", false, p, cx))
-            .child(self.editor_shortcut(true, "center:studio", false, p, cx))
-            .into_any_element()
+            .p(px(3.));
+        for (i, (id, kind, label, title)) in actions.into_iter().enumerate() {
+            if i > 0 {
+                row = row.child(
+                    div()
+                        .flex_none()
+                        .w(px(1.))
+                        .h(px(23.))
+                        .bg(rgb(p.text).opacity(0.095)),
+                );
+            }
+            let caption = if i == 0 && crate::i18n::current() == crate::i18n::Language::Chinese {
+                title
+            } else {
+                label
+            };
+            let motion = ReliefMotion::default();
+            let content = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(4.))
+                .child(Icon::builtin(kind, 17., p.text).relief(motion.clone(), p).into_element())
+                .child(
+                    div()
+                        .w_full()
+                        .truncate()
+                        .text_center()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(p.text).opacity(0.9))
+                        .child(caption),
+                );
+            row = row.child(
+                div()
+                    .id(id)
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .py(px(8.))
+                    .px(px(2.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(gpui::rgba(0))
+                    .role(gpui::Role::Button)
+                    .aria_label(title)
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .focus_visible(move |s| s.border_color(rgb(p.focus_ring)))
+                    .relief_feedback(p, false, self.reduced, ReliefKind::Inscription, motion.clone())
+                    .on_click(cx.listener(move |state, _: &gpui::ClickEvent, w, cx| {
+                        cx.stop_propagation();
+                        if i == 2 {
+                            state.open_theme_studio(
+                                state.lyric_style == crate::lyrics_page::LyricStyle::Nebbia,
+                                w,
+                                cx,
+                            );
+                        } else {
+                            state.open_editor(i == 1, w, cx);
+                        }
+                    }))
+                    .child(motion.wrap(content)),
+            );
+        }
+        row.into_any_element()
     }
 
     pub(crate) fn render_editor(
@@ -142,9 +251,15 @@ impl AppState {
         let height = (vh - 2. * margin).clamp(1., 660.);
         let (w, h) = ((width - 2. * pad).max(1.), (height - bar - pad).max(1.));
         let (title, kind) = if studio {
-            ("歌词工作室", IconKind::Lyrics)
+            (
+                crate::i18n::text("歌词工作室", "Lyric Studio"),
+                IconKind::Lyrics,
+            )
         } else {
-            ("片段收藏", IconKind::WaveScan)
+            (
+                crate::i18n::text("片段收藏", "Saved clips"),
+                IconKind::WaveScan,
+            )
         };
         let main = if studio {
             self.render_workshop(w, h, window, cx)
@@ -183,16 +298,15 @@ impl AppState {
                     .child(meta),
             )
             .child(
-                Button::new("editor:close".into(), "关闭")
+                Button::new("editor:close".into(), crate::i18n::text("关闭", "Close"))
                     .with_icon(IconSource::builtin(IconKind::Close), 15.)
-                    .pill()
                     .square(true)
                     .variant(ButtonVariant::Recessed)
                     .on_click(cx.listener(|s, _, w, cx| {
                         cx.stop_propagation();
                         s.dismiss_editor(w, cx)
                     }))
-                    .into_element(p, self.metrics())
+                    .into_animated_element(p, self.metrics(), self.reduced)
                     .aria_keyshortcuts("Escape"),
             );
         let panel = div()
@@ -216,7 +330,7 @@ impl AppState {
             .child(
                 GlassSheet::new("editor-glass".into(), GlassTier::Sheet)
                     .material_config(
-                        SurfaceMaterialConfig::new(self.surfaces.get(SurfaceTarget::Search))
+                        self.surfaces.sheet(SurfaceTarget::Search, self.reduced)
                             .with_body_opacity(0.98)
                             .with_optics_intensity(0.28),
                     )

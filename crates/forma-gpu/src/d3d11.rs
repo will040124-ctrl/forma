@@ -129,6 +129,7 @@ pub mod night;
 pub mod oil_stage;
 mod rain;
 pub mod reels;
+pub mod surface;
 
 mod precompiled {
     include!(concat!(env!("OUT_DIR"), "/shaders_bytes.rs"));
@@ -891,6 +892,7 @@ struct NebbiaWeatherCb {
     total_drops: u32,
     has_wipe: f32,
     side_window: f32,
+    score: forma_scene::Frame,
 }
 
 struct NebbiaRenderer {
@@ -1058,6 +1060,7 @@ impl NebbiaRenderer {
             total_drops,
             has_wipe: f32::from(wipe.is_some()),
             side_window: f32::from(night),
+            score: forma_scene::Frame::default(),
         };
 
         // Run contacts outside the shared D3D context lock.

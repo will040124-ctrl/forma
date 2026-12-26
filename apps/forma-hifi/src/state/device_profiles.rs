@@ -14,6 +14,10 @@ use std::collections::BTreeMap;
 
 const LABELS: [&str; 5] = ["日常", "耳机 A", "耳机 B", "桌面音箱", "USB DAC"];
 const COUNT: usize = LABELS.len();
+fn profile_label(index: usize) -> &'static str {
+    const EN: [&str; COUNT] = ["Everyday", "Headphones A", "Headphones B", "Speakers", "USB DAC"];
+    crate::i18n::text(LABELS[index], EN[index])
+}
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct DeviceProfiles(BTreeMap<String, Bank>);
@@ -29,6 +33,10 @@ struct Bank {
 #[derive(Serialize, Deserialize)]
 struct Profile {
     exclusive: bool,
+    #[serde(default)]
+    strict_exclusive: bool,
+    #[serde(default)]
+    app_resample: bool,
     eq: bool,
     preset: String,
     preamp: f32,
@@ -40,9 +48,11 @@ struct Profile {
 }
 
 impl Profile {
-    fn capture(mode: OutputMode, dsp: &DspConfig) -> Self {
+    fn capture(output: &OutputPreferences, dsp: &DspConfig) -> Self {
         Self {
-            exclusive: mode == OutputMode::Exclusive,
+            exclusive: output.mode == OutputMode::Exclusive,
+            strict_exclusive: output.requires_exclusive(),
+            app_resample: output.app_resample,
             eq: dsp.peq_enabled,
             preset: dsp.peq_preset_name.clone(),
             preamp: dsp.preamp_db,
@@ -54,14 +64,14 @@ impl Profile {
         }
     }
 
-    fn restore(self) -> (OutputMode, DspConfig) {
+    fn restore(self) -> (OutputPreferences, DspConfig) {
         let bands = DspConfig::decode_bands(&self.bands);
         if !self.preamp.is_finite()
             || bands.iter().any(|b| {
                 !(1.0..48_000.0).contains(&b.freq) || !b.gain_db.is_finite() || !b.q.is_finite()
             })
         {
-            return (OutputMode::Shared, DspConfig::default());
+            return (OutputPreferences::default(), DspConfig::default());
         }
         let mode = if self.exclusive {
             OutputMode::Exclusive
@@ -78,7 +88,15 @@ impl Profile {
             rg_prevent_clipping: self.prevent_clipping,
             dsd_mode: DsdMode::from_id(&self.dsd),
         };
-        (mode, dsp)
+        (
+            OutputPreferences {
+                mode,
+                device_id: None,
+                strict_exclusive: self.exclusive && self.strict_exclusive,
+                app_resample: self.app_resample,
+            },
+            dsp,
+        )
     }
 }
 
@@ -120,28 +138,28 @@ impl DeviceProfiles {
         self.0
             .get(device.unwrap_or_default())
             .and_then(|b| b.names[index].as_deref())
-            .unwrap_or(LABELS[index])
+            .unwrap_or_else(|| profile_label(index))
     }
 
     fn rename(&mut self, device: Option<&str>, input: &str) -> Result<(), &'static str> {
         let name = input.trim();
         let selected = self.selected(device);
         if !name.is_empty() && !valid_name(name) {
-            return Err("档案名最多 12 个字，请使用单行文字");
+            return Err(crate::i18n::text("档案名最多 12 个字，请使用单行文字", "Use a single line of up to 12 characters."));
         }
         let label = if name.is_empty() {
-            LABELS[selected]
+            profile_label(selected)
         } else {
             name
         };
         if (0..COUNT).any(|i| i != selected && self.label(device, i).eq_ignore_ascii_case(label)) {
-            return Err("这台设备已有同名档案");
+            return Err(crate::i18n::text("这台设备已有同名档案", "A profile with this name already exists for this device."));
         }
         let bank = self
             .0
             .entry(device.unwrap_or_default().to_owned())
             .or_default();
-        bank.names[selected] = (label != LABELS[selected]).then(|| label.to_owned());
+        bank.names[selected] = (label != profile_label(selected)).then(|| label.to_owned());
         Ok(())
     }
 
@@ -162,23 +180,18 @@ impl DeviceProfiles {
             .0
             .entry(current.device_id.clone().unwrap_or_default())
             .or_default();
-        previous.saved[previous.selected] = Some(Profile::capture(current.mode, dsp));
+        previous.saved[previous.selected] = Some(Profile::capture(current, dsp));
         let next = self
             .0
             .entry(device.clone().unwrap_or_default())
             .or_default();
         next.selected = index;
-        let (mode, next_dsp) = next.saved[index]
+        let (mut output, next_dsp) = next.saved[index]
             .take()
             .map(Profile::restore)
-            .unwrap_or_else(|| (OutputMode::Shared, DspConfig::default()));
-        Some((
-            OutputPreferences {
-                device_id: device,
-                mode,
-            },
-            next_dsp,
-        ))
+            .unwrap_or_default();
+        output.device_id = device;
+        Some((output, next_dsp))
     }
 }
 
@@ -243,7 +256,7 @@ impl AppState {
             self.engine.configure_output(self.audio_output.clone());
         }
         self.show_toast(
-            format!("已切换档案 · {}", self.active_device_profile()),
+            crate::ui_format!("已切换档案 · {}", "Profile · {}", self.active_device_profile()),
             self.palette().accent,
             cx,
         );
@@ -274,12 +287,34 @@ mod tests {
     }
 
     #[test]
+    fn output_options_are_per_device_and_legacy_exclusive_allows_fallback() {
+        let legacy = parse_settings("audio_mode=exclusive\naudio_device=USB-1\nvolume=0.215\n");
+        assert_eq!(legacy.audio_output.mode, OutputMode::Exclusive);
+        assert!(!legacy.audio_output.requires_exclusive() && !legacy.audio_output.app_resample);
+        let strict = parse_settings(
+            "audio_mode=exclusive\naudio_device=USB-1\naudio_strict=1\naudio_resample=sinc\nvolume=0.215\n",
+        );
+        assert!(strict.audio_output.requires_exclusive() && strict.audio_output.app_resample);
+        assert_eq!(strict.volume, legacy.volume);
+        let mut profiles = DeviceProfiles::default();
+        let (default, _) = profiles
+            .switch(&strict.audio_output, &strict.dsp, None, None)
+            .unwrap();
+        assert_eq!(default, OutputPreferences::default());
+        let (restored, _) = reload(&profiles)
+            .switch(&default, &legacy.dsp, Some("USB-1".into()), None)
+            .unwrap();
+        assert_eq!(restored, strict.audio_output);
+    }
+
+    #[test]
     fn two_headphones_on_one_dac_keep_settings_and_custom_names_across_restart() {
         let mut profiles = DeviceProfiles::default();
         let dac = Some("USB=1".to_string());
         let mut output = OutputPreferences {
             device_id: dac.clone(),
             mode: OutputMode::Shared,
+            ..Default::default()
         };
         let legacy = DspConfig::preset_warm();
         let (_, default_a) = profiles

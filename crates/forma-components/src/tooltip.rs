@@ -5,7 +5,7 @@
 //! open/close policy (delay, escape, pointer capture) with the caller.
 
 use forma_theme::{ControlMetrics, ControlPalette, RadiusScale};
-use gpui::{Div, ElementId, Role, div, prelude::*, px, rgb, rgba};
+use gpui::{Div, ElementId, Role, canvas, div, prelude::*, px, rgb};
 
 /// An absolutely positioned label rendered above its trigger.
 pub struct Tooltip {
@@ -62,7 +62,6 @@ impl Tooltip {
         palette: ControlPalette,
         metrics: ControlMetrics,
     ) -> Div {
-        let cap = palette.elevation();
         let mut bubble = div()
             .id(self.id)
             .absolute()
@@ -75,19 +74,13 @@ impl Tooltip {
             .rounded(px(metrics.control_radius))
             .role(Role::Tooltip)
             .aria_label(self.text.clone())
-            .bg(rgb(palette.card))
-            .border_1()
-            .border_color(rgb(palette.border))
+            .child(crate::control_panel(palette, metrics.control_radius))
             .text_size(px(metrics.meta_size))
             .text_color(rgb(palette.text))
             .line_height(px(metrics.meta_size * 1.5))
             .whitespace_normal();
         bubble = if let Some((key, subtitle)) = self.keycap {
             bubble
-                .rounded_full()
-                .bg(rgba(cap.cap_bg))
-                .border_color(rgba(cap.cap_border))
-                .shadow(crate::support::cap_shadow(palette))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
@@ -95,9 +88,11 @@ impl Tooltip {
                 .aria_keyshortcuts(key.clone())
                 .child(
                     div()
-                        .rounded(px(RadiusScale::CHIP))
-                        .border_1()
-                        .border_color(rgba(cap.hairline))
+                        .relative()
+                        .child(canvas(|_, _, _| {}, move |b, _, w, _| {
+                            crate::paint_keycap(b, RadiusScale::CHIP.min(6.), palette, 0., w);
+                        }).absolute().inset_0())
+                        .px(px(6.))
                         .min_w(px(22.0))
                         .h(px(22.0))
                         .flex()

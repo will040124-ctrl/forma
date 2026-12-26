@@ -6,16 +6,19 @@
 //! clicks so an accidental press outside the panel cannot dismiss the dialog;
 //! Escape and caller provided close actions are the ways out.
 
-use std::{cell::Cell, rc::Rc, time::Duration};
+mod surface;
+pub(crate) use surface::{panel_entrance, panel_material, panel_plate, selected_material};
+
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Animation, AnimationExt, Context, Div, ElementId, FocusHandle, IntoElement,
-    KeyDownEvent, MouseButton, Role, Stateful, Window, div, ease_out_quint, prelude::*, px, rgb, rgba,
+    AnyElement, Context, Div, ElementId, FocusHandle, IntoElement, KeyDownEvent, Role,
+    Stateful, Window, div, prelude::*, px, rgb, rgba,
 };
 use forma_theme::{ControlMetrics, ControlPalette, RadiusScale};
 
 use crate::GlassSheet;
-use crate::material_state::{MaterialState, MaterialSurfaceState};
+use crate::material_state::MaterialState;
 use crate::support::sub_id;
 
 pub struct Dialog<V> {
@@ -33,6 +36,7 @@ pub struct Dialog<V> {
     focus: FocusHandle,
     on_close: Option<Rc<dyn Fn(&mut V, &mut Window, &mut Context<V>) + 'static>>,
     transition: Option<f32>,
+    reduced: bool,
 }
 
 impl<V: 'static> Dialog<V> {
@@ -52,6 +56,7 @@ impl<V: 'static> Dialog<V> {
             focus: focus.clone(),
             on_close: None,
             transition: None,
+            reduced: false,
         }
     }
 
@@ -121,9 +126,7 @@ impl<V: 'static> Dialog<V> {
 
     /// Present the settled dialog immediately when system animations are disabled.
     pub fn reduced_motion(mut self, reduced: bool) -> Self {
-        if reduced {
-            self.transition = Some(1.0);
-        }
+        self.reduced = reduced;
         self
     }
 
@@ -148,7 +151,9 @@ impl<V: 'static> Dialog<V> {
             focus,
             on_close,
             transition,
+            reduced,
         } = self;
+        let reduced = reduced || cx.reduce_motion();
         let enter = sub_id(&id, "enter");
         let panel_id = sub_id(&id, "panel");
         let dialog_label = title.clone();
@@ -212,6 +217,7 @@ impl<V: 'static> Dialog<V> {
         }
 
         let nonopaque = material_state.is_some() || glass.is_some();
+        let plain = !nonopaque && material.is_none();
         let radius = if glass.is_some() { RadiusScale::SHEET } else { metrics.card_radius };
         let mut panel = div()
             .id(panel_id)
@@ -231,70 +237,21 @@ impl<V: 'static> Dialog<V> {
                 rgb(palette.card)
             })
             .border_1()
-            .border_color(if nonopaque {
+            .border_color(if nonopaque || plain {
                 rgba(0x00000000)
             } else {
                 rgb(palette.border)
             });
 
         if let Some(glass) = glass {
+            let glass = if reduced { glass.reduced_motion(true) } else { glass };
             panel = panel.child(glass.background(palette));
+        } else if plain {
+            panel = panel.child(panel_plate(palette, radius));
         }
 
         if let Some(state) = material_state {
-            let hovered = Rc::new(Cell::new(false));
-            let state_hover = state.clone();
-            let state_down = state.clone();
-            let state_up = state.clone();
-            let state_out = state.clone();
-            let hovered_hover = hovered.clone();
-            let hovered_up = hovered.clone();
-            let focus_hover = focus.clone();
-            let focus_up = focus.clone();
-            let focus_out = focus.clone();
-            panel = panel
-                .on_hover(cx.listener(move |_: &mut V, hovered_now, window, cx| {
-                    hovered_hover.set(*hovered_now);
-                    let next = if *hovered_now {
-                        MaterialSurfaceState::Hover
-                    } else if focus_hover.is_focused(window) {
-                        MaterialSurfaceState::Focus
-                    } else {
-                        MaterialSurfaceState::Idle
-                    };
-                    state_hover.animate(next, cx);
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |_: &mut V, _: &gpui::MouseDownEvent, _window, cx| {
-                        state_down.animate(MaterialSurfaceState::Press, cx);
-                    }),
-                )
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(move |_: &mut V, _: &gpui::MouseUpEvent, window, cx| {
-                        let next = if focus_up.is_focused(window) {
-                            MaterialSurfaceState::Focus
-                        } else if hovered_up.get() {
-                            MaterialSurfaceState::Hover
-                        } else {
-                            MaterialSurfaceState::Idle
-                        };
-                        state_up.animate(next, cx);
-                    }),
-                )
-                .on_mouse_up_out(
-                    MouseButton::Left,
-                    cx.listener(move |_: &mut V, _: &gpui::MouseUpEvent, window, cx| {
-                        let next = if focus_out.is_focused(window) {
-                            MaterialSurfaceState::Focus
-                        } else {
-                            MaterialSurfaceState::Idle
-                        };
-                        state_out.animate(next, cx);
-                    }),
-                )
-                .child(state.layer(metrics.card_radius));
+            panel = panel_material(panel, state, radius, Some(&focus), reduced);
         } else if let Some(material) = material {
             panel = panel.child(
                 div()
@@ -309,18 +266,7 @@ impl<V: 'static> Dialog<V> {
             );
         }
 
-        let panel = panel.child(content);
-        let panel = if let Some(progress) = transition {
-            panel.opacity(progress).into_any_element()
-        } else {
-            panel.with_animation(
-                enter,
-                Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
-                |panel: Stateful<Div>, t| panel.opacity(t),
-            )
-            .into_any_element()
-        };
-
+        let panel = panel_entrance(panel.child(content), enter, transition, reduced);
         // The scrim intentionally has no mouse handler: only Escape and the
         // caller's own close actions dismiss the dialog.
         root.child(panel)

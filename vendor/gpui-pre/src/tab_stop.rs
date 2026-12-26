@@ -126,6 +126,34 @@ impl TabStopMap {
         self.focus_handle_for_order(node)
     }
 
+    /// Follow the rendered tab order without visiting controls outside a
+    /// dialog. Probing by actually changing focus would fire blur handlers.
+    pub(crate) fn step_within(
+        &mut self,
+        from: Option<&FocusId>,
+        reverse: bool,
+        includes: impl Fn(FocusId) -> bool,
+    ) -> Option<FocusHandle> {
+        self.ensure_sorted();
+        let anchor = from.filter(|id| includes(**id))
+            .and_then(|id| self.by_id.get(id).copied());
+        let cut = match (anchor, reverse) {
+            (Some(i), false) => i + 1,
+            (Some(i), true) => i,
+            (None, _) => 0,
+        };
+        let (before, after) = self.nodes.split_at(cut);
+        let mut stops = after.iter().chain(before).filter(|node| node.tab_stop);
+        let matching = |node: &TabStopNode| {
+            self.focus_handle_for_order(node).filter(|handle| includes(handle.id))
+        };
+        if reverse {
+            stops.rev().find_map(matching)
+        } else {
+            stops.find_map(matching)
+        }
+    }
+
     fn ensure_sorted(&mut self) {
         if self.sorted {
             return;

@@ -4,24 +4,25 @@
 use std::{cell::Cell, rc::Rc};
 
 use forma_ui::{
-    Button, ButtonVariant, Checkbox, ControlMetrics, ControlPalette, IconButton, IconSource,
-    RadioGroup, SearchInput, Select, Slider, Tabs, TextInput, Toggle,
+    Button, ButtonVariant, Checkbox, ControlMetrics, ControlPalette, IconButton, IconKind,
+    IconSource, RadioGroup, SearchInput, Select, Slider, TabLeading, Tabs, TabsVariant, TextInput,
+    Toggle,
 };
 use gpui::{AnyElement, Context, ElementId, Entity, Window, div, prelude::*, px};
 
 use crate::{Showcase, ui};
 
-/// Plus mark in the unit box used by [`IconSource::Polygons`].
-fn plus_polygon() -> Vec<[f32; 2]> {
-    vec![
-        [0.42, 0.12], [0.58, 0.12], [0.58, 0.42], [0.88, 0.42],
-        [0.88, 0.58], [0.58, 0.58], [0.58, 0.88], [0.42, 0.88],
-        [0.42, 0.58], [0.12, 0.58], [0.12, 0.42], [0.42, 0.42],
-    ]
-}
+#[cfg(all(windows, test))]
+mod native;
 
 const DENSITIES: [&str; 3] = ["紧凑", "标准", "宽松"];
-const TARGETS: [&str; 4] = ["本地场景", "自有窗口", "离屏 GPU", "CPU 回退"];
+const TARGETS: [&str; 4] = ["示例场景", "当前窗口", "显卡绘制", "软件绘制"];
+const SIDEBAR: [(&str, IconKind); 4] = [
+    ("音频输出", IconKind::VolumeHigh),
+    ("声音调校", IconKind::Sliders),
+    ("外观材质", IconKind::Appearance),
+    ("演出歌词", IconKind::Lyrics),
+];
 
 pub struct ControlsState {
     pub enabled: bool,
@@ -32,7 +33,11 @@ pub struct ControlsState {
     pub level: f32,
     pub level_drag: Rc<Cell<bool>>,
     pub tab: usize,
+    sidebar: usize,
+    #[cfg(all(windows, test))]
+    sidebar_bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
     pub select_open: bool,
+    pub select_highlight: Option<usize>,
     pub target: Option<usize>,
     pub text: String,
     pub query: String,
@@ -42,12 +47,17 @@ pub struct ControlsState {
 }
 
 impl ControlsState {
+    pub(super) fn set_select_open(&mut self, open: bool) {
+        self.select_open = open;
+        self.select_highlight = None;
+    }
+
     pub fn new(cx: &mut Context<Showcase>) -> Self {
         let host = cx.entity();
         let input = cx.new(|cx| {
             TextInput::new(
                 ElementId::Name("showcase:ctl:input".into()),
-                "输入中文，试试输入法",
+                "输入名称",
                 ControlPalette::DARK,
                 cx,
             )
@@ -56,7 +66,7 @@ impl ControlsState {
         input.update(cx, |input, _| {
             input.bind_change(host.clone(), |this: &mut Showcase, text, _, cx| {
                 this.controls.text = text.to_string();
-                this.say(format!("TextInput 回调 · {text}"));
+                this.say(format!("名称 · {text}"));
                 cx.notify();
             });
         });
@@ -72,7 +82,7 @@ impl ControlsState {
         search.update(cx, |search, _| {
             search.bind_change(host, |this: &mut Showcase, text, _, cx| {
                 this.controls.query = text.to_string();
-                this.say(format!("SearchInput 回调 · {text}"));
+                this.say(format!("搜索 · {text}"));
                 cx.notify();
             });
         });
@@ -86,7 +96,11 @@ impl ControlsState {
             level: 0.45,
             level_drag: Rc::new(Cell::new(false)),
             tab: 0,
+            sidebar: 0,
+            #[cfg(all(windows, test))]
+            sidebar_bounds: Default::default(),
             select_open: false,
+            select_highlight: None,
             target: Some(0),
             text: String::new(),
             query: String::new(),
@@ -94,6 +108,15 @@ impl ControlsState {
             input,
             search,
         }
+    }
+
+    pub fn set_reduced(&mut self, reduced: bool, cx: &mut Context<Showcase>) {
+        let reduced = reduced || cx.reduce_motion();
+        let surface = forma_ui::SurfaceMaterial::CeramicMatte;
+        self.input
+            .update(cx, |input, cx| input.set_surface(surface, reduced, cx));
+        self.search
+            .update(cx, |search, cx| search.set_surface(surface, reduced, cx));
     }
 
     pub fn set_palette(&mut self, palette: ControlPalette, cx: &mut Context<Showcase>) {
@@ -105,11 +128,95 @@ impl ControlsState {
 }
 
 impl Showcase {
-    pub fn render_controls(
-        &mut self,
-        _window: &mut Window,
+    fn porcelain_demo(
+        &self,
+        palette: ControlPalette,
+        metrics: ControlMetrics,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> gpui::Div {
+        let active = self.controls.sidebar;
+        let tabs = Tabs::<Self>::new(
+            "showcase:ctl:sidebar".into(),
+            SIDEBAR.iter().map(|(name, _)| (*name).to_owned()).collect(),
+            active,
+            &self.bank.get("ctl.sidebar", cx),
+            |this, index, _, cx| {
+                this.controls.sidebar = index;
+                this.say(format!("设置 · {}", SIDEBAR[index].0));
+                cx.notify();
+            },
+        )
+        .porcelain_selector()
+        .leading(
+            SIDEBAR
+                .into_iter()
+                .map(|(_, kind)| Some(TabLeading::Icon(IconSource::builtin(kind))))
+                .collect(),
+        )
+        .section_headings(vec![(0, "播放".into()), (2, "界面".into())])
+        .reduced_motion(self.reduced)
+        .into_element(palette, metrics, cx)
+        .aria_label("设置导航");
+        let sidebar = div().w(px(200.)).flex_none().child(tabs);
+        #[cfg(all(windows, test))]
+        let sidebar = {
+            let bounds = self.controls.sidebar_bounds.clone();
+            sidebar.on_children_prepainted(move |rects, _, _| bounds.set(rects[0]))
+        };
+
+        let light = Toggle::<Self>::new(
+            "showcase:ctl:light".into(),
+            self.light,
+            &self.bank.get("ctl.light", cx),
+        )
+        .on_toggle(|this, on, _, cx| {
+            if on != this.light {
+                this.toggle_theme(cx);
+            }
+        });
+        let reduced = Toggle::<Self>::new(
+            "showcase:ctl:reduced".into(),
+            self.reduced,
+            &self.bank.get("ctl.reduced", cx),
+        )
+        .on_toggle(|this, on, _, cx| {
+            if on != this.reduced {
+                this.toggle_reduced(cx);
+            }
+        });
+        let mut setting = |label: &'static str, switch: Toggle<Self>| {
+            ui::row(12.)
+                .justify_between()
+                .child(ui::body(palette, metrics, label))
+                .child(
+                    switch
+                        .label(label)
+                        .reduced_motion(self.reduced)
+                        .into_element(palette, metrics, cx),
+                )
+        };
+        ui::section(
+            palette,
+            metrics,
+            "侧边选择器",
+            "拖动滑钮或点按文字，也可以用 ↑ ↓ 切换。",
+        )
+        .child(
+            ui::row(32.).child(sidebar).child(
+                ui::column(12.)
+                    .flex_1()
+                    .child(ui::meta(
+                        palette,
+                        metrics,
+                        format!("当前选择 · {}", SIDEBAR[active].0),
+                    ))
+                    .child(setting("浅色主题", light))
+                    .child(setting("减少动效", reduced)),
+            ),
+        )
+    }
+
+    pub fn render_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette();
         let metrics = ControlMetrics::DEFAULT;
         let state = &self.controls;
@@ -123,6 +230,7 @@ impl Showcase {
         let level_drag = state.level_drag.clone();
         let tab = state.tab;
         let select_open = state.select_open;
+        let select_highlight = state.select_highlight;
         let target = state.target;
         let clicks = state.clicks;
         let input = state.input.clone();
@@ -131,146 +239,160 @@ impl Showcase {
         let buttons = ui::section(
             palette,
             metrics,
-            "Button / IconButton",
-            "鼠标点击与键盘 Space / Enter 走同一条 GPUI 原生 Click 路径",
+            "按钮",
+            "点按按钮，或用空格键、回车键触发。按住拖出可以取消。",
         )
         .child(
             ui::row(8.0)
                 .child(
-                    Button::new(ElementId::Name("showcase:ctl:run".into()), "执行")
+                    Button::new(ElementId::Name("showcase:ctl:run".into()), "计数")
                         .variant(ButtonVariant::Primary)
                         .focus(&self.bank.get("ctl.run", cx))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.controls.clicks += 1;
                             let n = this.controls.clicks;
-                            this.say(format!("Button::on_click 第 {n} 次"));
+                            this.say(format!("已点按 {n} 次"));
                             cx.notify();
                         }))
-                        .into_element(palette, metrics),
+                        .into_animated_element(palette, metrics, self.reduced),
                 )
                 .child(
-                    Button::new(ElementId::Name("showcase:ctl:secondary".into()), "次操作")
+                    Button::new(ElementId::Name("showcase:ctl:secondary".into()), "次要按钮")
                         .variant(ButtonVariant::Secondary)
                         .focus(&self.bank.get("ctl.secondary", cx))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.say("Secondary · 低一级的强调");
+                            this.say("已点按次要按钮");
                             cx.notify();
                         }))
-                        .into_element(palette, metrics),
+                        .into_animated_element(palette, metrics, self.reduced),
                 )
                 .child(
-                    Button::new(ElementId::Name("showcase:ctl:ghost".into()), "低强调")
+                    Button::new(ElementId::Name("showcase:ctl:ghost".into()), "文字按钮")
                         .variant(ButtonVariant::Ghost)
                         .focus(&self.bank.get("ctl.ghost", cx))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.say("Ghost · 最低强调");
+                            this.say("已点按文字按钮");
                             cx.notify();
                         }))
-                        .into_element(palette, metrics),
+                        .into_animated_element(palette, metrics, self.reduced),
                 )
                 .child(
-                    Button::new(ElementId::Name("showcase:ctl:disabled".into()), "禁用")
+                    Button::new(ElementId::Name("showcase:ctl:disabled".into()), "已禁用")
                         .disabled(true)
-                        .into_element(palette, metrics),
+                        .into_animated_element(palette, metrics, self.reduced),
                 )
                 .child(
-                    Button::new(ElementId::Name("showcase:ctl:error".into()), "错误态")
+                    Button::new(ElementId::Name("showcase:ctl:error".into()), "错误提示")
                         .error(true)
-                        .into_element(palette, metrics),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.say("请检查输入的名称");
+                            cx.notify();
+                        }))
+                        .into_animated_element(palette, metrics, self.reduced),
                 )
                 .child(
                     IconButton::with_icon(
                         ElementId::Name("showcase:ctl:icon".into()),
                         "新建",
-                        IconSource::polygons(vec![plus_polygon()]),
+                        IconSource::builtin(IconKind::Plus),
                     )
                     .focus(&self.bank.get("ctl.icon", cx))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.say("IconButton::with_icon · 矢量图标，仍走 Button 的焦点与键盘");
+                        this.say("已点按新建图标");
                         cx.notify();
                     }))
-                    .into_element(palette, metrics),
+                    .into_animated_element(palette, metrics, self.reduced),
                 ),
         )
         .child(ui::readout(
             palette,
             metrics,
-            format!("on_click 计数 {clicks} · 禁用按钮不进入 Tab 顺序"),
+            format!("已计数 {clicks} 次。按 Tab 会跳过禁用按钮。"),
         ));
 
         let choices = ui::section(
             palette,
             metrics,
-            "Toggle / Checkbox / RadioGroup",
-            "二态即时生效；单选组用方向键与 Home / End",
+            "开关与选择",
+            "开关和复选框可独立切换。用方向键选择间距。",
         )
         .child(
             ui::row(24.0)
                 .child(ui::field(
                     palette,
                     metrics,
-                    "Toggle",
+                    "开关",
                     Toggle::<Self>::new(
                         ElementId::Name("showcase:ctl:toggle".into()),
                         enabled,
                         &self.bank.get("ctl.toggle", cx),
                     )
+                    .label("开关")
                     .on_toggle(|this, on, _, cx| {
                         this.controls.enabled = on;
-                        this.say(format!("Toggle::on_toggle · {on}"));
+                        this.say(if on {
+                            "开关已打开"
+                        } else {
+                            "开关已关闭"
+                        });
                         cx.notify();
                     })
+                    .reduced_motion(self.reduced)
                     .into_element(palette, metrics, cx),
                 ))
                 .child(ui::field(
                     palette,
                     metrics,
-                    "Checkbox",
+                    "复选框",
                     Checkbox::<Self>::new(
                         ElementId::Name("showcase:ctl:check".into()),
-                        "启用背板捕获",
+                        "采集背景",
                         checked,
                         &self.bank.get("ctl.check", cx),
                     )
                     .on_toggle(|this, on, _, cx| {
                         this.controls.checked = on;
-                        this.say(format!("Checkbox::on_toggle · {on}"));
+                        this.say(if on {
+                            "已勾选采集背景"
+                        } else {
+                            "已取消采集背景"
+                        });
                         cx.notify();
                     })
+                    .reduced_motion(self.reduced)
                     .into_element(palette, metrics, cx),
                 )),
-        )
-        .child(
-            ui::field(
-                palette,
-                metrics,
-                "RadioGroup",
-                RadioGroup::<Self>::new(
-                    ElementId::Name("showcase:ctl:radio".into()),
-                    DENSITIES.iter().map(|s| s.to_string()).collect(),
-                    density,
-                    &self.bank.get("ctl.radio", cx),
-                )
-                .horizontal(true)
-                .on_select(|this, index, _, cx| {
-                    this.controls.density = index;
-                    this.say(format!("RadioGroup::on_select · {}", DENSITIES[index]));
-                    cx.notify();
-                })
-                .into_element(palette, metrics, cx),
-            ),
-        );
-
-        let numbers = ui::section(
-            palette,
-            metrics,
-            "Slider / Tabs",
-            "滑块支持方向键步进与 Home / End；标签页用左右方向键",
         )
         .child(ui::field(
             palette,
             metrics,
-            "Slider · 0–100，步进 1",
+            "间距",
+            RadioGroup::<Self>::new(
+                ElementId::Name("showcase:ctl:radio".into()),
+                DENSITIES.iter().map(|s| s.to_string()).collect(),
+                density,
+                &self.bank.get("ctl.radio", cx),
+            )
+            .horizontal(true)
+            .on_select(|this, index, _, cx| {
+                this.controls.density = index;
+                this.say(format!("间距 · {}", DENSITIES[index]));
+                cx.notify();
+            })
+            .reduced_motion(self.reduced)
+            .into_element(palette, metrics, cx),
+        ));
+
+        let numbers = ui::section(
+            palette,
+            metrics,
+            "滑块与标签页",
+            "方向键微调数值，Home 和 End 跳到两端。",
+        )
+        .child(ui::field(
+            palette,
+            metrics,
+            "增益 · 0 至 100",
             Slider::<Self>::new(
                 ElementId::Name("showcase:ctl:slider".into()),
                 gain,
@@ -280,20 +402,22 @@ impl Showcase {
                 gain_drag,
                 |this, value, _, cx| {
                     this.controls.gain = value;
-                    this.say(format!("Slider::on_change · {value:.0}"));
+                    this.say(format!("增益 · {value:.0}"));
                     cx.notify();
                 },
             )
             .step(1.0)
             .width(320.0)
+            .tactile()
             .show_value(true)
+            .reduced_motion(self.reduced)
             .into_element(palette, metrics, cx),
         ))
         .child(ui::field(
             palette,
             metrics,
-            "Slider::fill(true) · 取父宽，不手算像素",
-            div().w(px(320.0)).child(
+            "联动增益 · 随窗口伸缩",
+            div().w_full().child(
                 Slider::<Self>::new(
                     ElementId::Name("showcase:ctl:slider:fill".into()),
                     gain,
@@ -303,19 +427,21 @@ impl Showcase {
                     gain_drag_fill,
                     |this, value, _, cx| {
                         this.controls.gain = value;
-                        this.say(format!("Slider::fill · {value:.0}"));
+                        this.say(format!("增益 · {value:.0}"));
                         cx.notify();
                     },
                 )
                 .fill(true)
+                .tactile()
                 .step(1.0)
+                .reduced_motion(self.reduced)
                 .into_element(palette, metrics, cx),
             ),
         ))
         .child(ui::field(
             palette,
             metrics,
-            "Slider::vertical(true) · 值向上增长",
+            "电平 · 向上调高",
             Slider::<Self>::new(
                 ElementId::Name("showcase:ctl:slider:vert".into()),
                 level,
@@ -325,7 +451,7 @@ impl Showcase {
                 level_drag,
                 |this, value, _, cx| {
                     this.controls.level = value;
-                    this.say(format!("Slider::vertical · {value:.2}"));
+                    this.say(format!("电平 · {value:.2}"));
                     cx.notify();
                 },
             )
@@ -333,12 +459,13 @@ impl Showcase {
             .length(120.0)
             .step(0.01)
             .show_value(true)
+            .reduced_motion(self.reduced)
             .into_element(palette, metrics, cx),
         ))
         .child(ui::field(
             palette,
             metrics,
-            "Tabs",
+            "标签页",
             Tabs::<Self>::new(
                 ElementId::Name("showcase:ctl:tabs".into()),
                 vec!["材质".into(), "运动".into(), "空间".into()],
@@ -346,24 +473,27 @@ impl Showcase {
                 &self.bank.get("ctl.tabs", cx),
                 |this, index, _, cx| {
                     this.controls.tab = index;
-                    this.say(format!("Tabs::on_select · 第 {} 页", index + 1));
+                    this.say(format!("当前标签 · {}", ["材质", "运动", "空间"][index]));
                     cx.notify();
                 },
             )
+            .variant(TabsVariant::Navigation)
+            .show_marker(false)
+            .reduced_motion(self.reduced)
             .into_element(palette, metrics, cx),
         ));
 
         let text = ui::section(
             palette,
             metrics,
-            "TextInput / SearchInput",
-            "自带编辑、选区、退格与系统输入法桥接；错误态必须同时有边框和文案",
+            "输入与搜索",
+            "留空后点按“检查名称”，查看错误提示。",
         )
-        .child(ui::field(palette, metrics, "TextInput", div().child(input)))
+        .child(ui::field(palette, metrics, "名称", div().child(input)))
         .child(
             ui::row(8.0)
                 .child(
-                    Button::new(ElementId::Name("showcase:ctl:validate".into()), "校验为空")
+                    Button::new(ElementId::Name("showcase:ctl:validate".into()), "检查名称")
                         .variant(ButtonVariant::Secondary)
                         .focus(&self.bank.get("ctl.validate", cx))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -373,14 +503,14 @@ impl Showcase {
                                 input.update(cx, |input, cx| {
                                     input.set_error_message("名称不能为空", cx)
                                 });
-                                this.say("TextInput · error_message 已显示");
+                                this.say("名称不能为空");
                             } else {
                                 input.update(cx, |input, cx| input.set_error(false, cx));
-                                this.say("TextInput · 校验通过");
+                                this.say("名称可用");
                             }
                             cx.notify();
                         }))
-                        .into_element(palette, metrics),
+                        .into_animated_element(palette, metrics, self.reduced),
                 )
                 .child(
                     Button::new(ElementId::Name("showcase:ctl:clear".into()), "清空")
@@ -392,24 +522,19 @@ impl Showcase {
                                 input.set_error(false, cx);
                                 input.clear(window, cx);
                             });
-                            this.say("TextInput::clear");
+                            this.say("名称已清空");
                             cx.notify();
                         }))
-                        .into_element(palette, metrics),
+                        .into_animated_element(palette, metrics, self.reduced),
                 ),
         )
-        .child(ui::field(
-            palette,
-            metrics,
-            "SearchInput",
-            div().child(search),
-        ));
+        .child(ui::field(palette, metrics, "搜索", div().child(search)));
 
         let select = ui::section(
             palette,
             metrics,
-            "Select",
-            "开合状态由调用方持有；Space / Enter 展开，Escape 收起，方向键移动",
+            "下拉选择",
+            "空格展开，↑ ↓ 预选，回车确认，Esc 取消。",
         )
         .child(ui::field(
             palette,
@@ -424,48 +549,53 @@ impl Showcase {
             )
             .width(240.0)
             .on_toggle(|this, _, cx| {
-                this.controls.select_open = !this.controls.select_open;
+                this.controls.set_select_open(!this.controls.select_open);
                 this.say(if this.controls.select_open {
-                    "Select · 展开"
+                    "已展开采样来源"
                 } else {
-                    "Select · 收起"
+                    "已收起采样来源"
                 });
+                cx.notify();
+            })
+            .on_highlight(select_highlight, |this, index, _, cx| {
+                this.controls.select_highlight = Some(index);
                 cx.notify();
             })
             .on_select(|this, index, _, cx| {
                 this.controls.target = Some(index);
-                this.controls.select_open = false;
-                this.say(format!("Select::on_select · {}", TARGETS[index]));
+                this.controls.set_select_open(false);
+                this.say(format!("采样来源 · {}", TARGETS[index]));
                 cx.notify();
             })
+            .reduced_motion(self.reduced)
             .into_element(palette, metrics, cx),
         ))
         .child(ui::readout(
             palette,
             metrics,
             format!(
-                "当前状态 · Toggle {enabled} / Checkbox {checked} / 密度 {} / 增益 {gain:.0} / 采样 {}",
+                "开关{} · {}采集背景 · {}间距 · 增益 {gain:.0} · {}",
+                if enabled { "已开" } else { "已关" },
+                if checked { "已勾选" } else { "未勾选" },
                 DENSITIES[density],
                 target.map(|i| TARGETS[i]).unwrap_or("未选"),
             ),
         ));
 
+        let stacked = self.bench_width(window) < 891.;
         ui::row(16.0)
-            .items_start()
+            .items_start().w_full()
+            .when(stacked, |r| r.flex_col())
             .child(
                 ui::column(16.0)
-                    .w(px(640.0))
-                    .flex_none()
+                    .w(px(552.0))
+                    .flex_none().when(stacked, |c| c.w_full())
+                    .child(self.porcelain_demo(palette, metrics, cx))
                     .child(buttons)
                     .child(choices)
                     .child(select),
             )
-            .child(
-                ui::column(16.0)
-                    .flex_1()
-                    .child(numbers)
-                    .child(text),
-            )
+            .child(ui::column(16.0).flex_1().when(stacked, |c| c.flex_none().w_full()).child(numbers).child(text))
             .into_any_element()
     }
 }

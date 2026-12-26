@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+# GPUI exposes the action, but not its numeric payload.
+accesskit = "0.24"
 gpui = { workspace = true }
 forma-theme = { path = "../forma-theme" }
 forma-geometry = { path = "../forma-geometry" }

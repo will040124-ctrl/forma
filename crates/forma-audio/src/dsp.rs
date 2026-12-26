@@ -653,6 +653,89 @@ impl DspProcessor {
     }
 }
 
+/// Decode-thread owner of a live DSP chain. A track boundary or a seek
+/// supplies its own initial filter history and starts without a fade.
+pub(crate) struct LiveDsp {
+    current: DspProcessor,
+    previous: Option<DspProcessor>,
+    latest: Option<DspProcessor>,
+    elapsed: usize,
+    scratch: Vec<f32>,
+}
+
+impl LiveDsp {
+    pub(crate) fn new(current: DspProcessor) -> Self {
+        Self { current, previous: None, latest: None, elapsed: 0, scratch: Vec::new() }
+    }
+
+    pub(crate) fn matches_stream(&self, rate: u32, channels: u16) -> bool {
+        self.current.matches_stream(rate, channels)
+    }
+
+    fn ramp_frames(&self) -> usize {
+        (self.current.sample_rate as usize / 125).max(1) // 8 ms
+    }
+
+    pub(crate) fn frames_to_settle(&self) -> u64 {
+        if self.previous.is_none() {
+            return 0;
+        }
+        (self.ramp_frames() * (1 + usize::from(self.latest.is_some())) - self.elapsed) as u64
+    }
+
+    pub(crate) fn replace(&mut self, next: DspProcessor) {
+        if !self.matches_stream(next.sample_rate, next.channels as u16) {
+            *self = Self::new(next);
+        } else if self.previous.is_some() {
+            // Coalesce rapid edits. At most two filters run in parallel,
+            // and no intermediate settings are replayed after release.
+            self.latest = Some(next);
+        } else if self.current.is_active() || next.is_active() {
+            self.previous = Some(std::mem::replace(&mut self.current, next));
+            self.elapsed = 0;
+        } else {
+            self.current = next;
+        }
+    }
+
+    pub(crate) fn process_interleaved(&mut self, mut samples: &mut [f32]) {
+        // Complementary smoothstep weights preserve unity on identical
+        // signals and zero slope at both ends, including across packets.
+        let total = self.ramp_frames();
+        let channels = self.current.channels;
+        while let Some(old) = &mut self.previous {
+            let frames = (total - self.elapsed).min(samples.len() / channels);
+            if frames == 0 {
+                return;
+            }
+            let (block, rest) = samples.split_at_mut(frames * channels);
+            self.scratch.clear();
+            self.scratch.extend_from_slice(block);
+            old.process_interleaved(&mut self.scratch);
+            self.current.process_interleaved(block);
+            for (out, from) in block.chunks_exact_mut(channels).zip(self.scratch.chunks_exact(channels)) {
+                self.elapsed += 1;
+                if self.elapsed == total {
+                    break;
+                }
+                let t = self.elapsed as f32 / total as f32;
+                let mix = t * t * (3. - 2. * t);
+                for (y, x) in out.iter_mut().zip(from) {
+                    *y = *x * (1. - mix) + *y * mix;
+                }
+            }
+            if self.elapsed == total {
+                self.previous = None;
+                if let Some(next) = self.latest.take() {
+                    self.replace(next);
+                }
+            }
+            samples = rest;
+        }
+        self.current.process_interleaved(samples);
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LoudnessStats {
     pub lufs: f32,
@@ -712,6 +795,59 @@ pub fn analyze_loudness_and_dr(interleaved: &[f32], channels: usize, sample_rate
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn preamp(db: f32, rate: u32, channels: u16) -> DspProcessor {
+        let mut config = DspConfig::preset_flat();
+        config.preamp_db = db;
+        config.peq_enabled = db != 0.;
+        DspProcessor::new(&config, Default::default(), rate, channels)
+    }
+
+    #[test]
+    fn live_eq_ramp_is_continuous_across_chunks_and_keeps_opposite_channels_in_phase() {
+        let rate = 48_000;
+        let render = |block: usize| {
+            let mut dsp = LiveDsp::new(preamp(0., rate, 2));
+            let mut pcm = [0.5_f32, -0.5].repeat(960);
+            dsp.replace(preamp(-6., rate, 2));
+            for chunk in pcm[..960].chunks_mut(block * 2) {
+                dsp.process_interleaved(chunk);
+            }
+            dsp.replace(preamp(0., rate, 2));
+            for chunk in pcm[960..].chunks_mut(block * 2) {
+                dsp.process_interleaved(chunk);
+            }
+            pcm
+        };
+        let pcm = render(480);
+        assert_eq!(pcm, render(17));
+        assert_eq!(pcm, render(1));
+        for frame in pcm.chunks_exact(2) {
+            assert_eq!(frame[0], -frame[1]);
+        }
+        for i in (2..pcm.len()).step_by(2) {
+            assert!((pcm[i] - pcm[i - 2]).abs() < 0.0012, "gain step at {i}");
+        }
+        assert!((pcm[958] - 0.5 * 10_f32.powf(-0.3)).abs() < 1e-6);
+        assert_eq!(&pcm[1800..], &[0.5_f32, -0.5].repeat(60));
+    }
+
+    #[test]
+    fn rapid_parameter_changes_finish_at_the_latest_setting_without_stale_ramps() {
+        let mut dsp = LiveDsp::new(preamp(0., 44_100, 1));
+        let mut pcm = vec![0.25; 2048];
+        for (idx, db) in [-12., -6., -9., -3., -1., 0.].into_iter().enumerate() {
+            dsp.replace(preamp(db, 44_100, 1));
+            dsp.process_interleaved(&mut pcm[idx * 16..idx * 16 + 16]);
+        }
+        dsp.process_interleaved(&mut pcm[96..]);
+        assert!(pcm.windows(2).all(|w| (w[0] - w[1]).abs() < 0.001));
+        assert!(pcm[800..].iter().all(|v| *v == 0.25));
+        dsp.replace(preamp(-6., 96_000, 2));
+        let mut stereo = [0.5; 2];
+        dsp.process_interleaved(&mut stereo);
+        assert!((stereo[0] - 0.5 * 10_f32.powf(-0.3)).abs() < 1e-6);
+    }
 
     #[test]
     fn parses_autoeq_apo_profile() {

@@ -1,13 +1,14 @@
 //! Named in-app playlists for the pending queue. Playback row IDs belong to
 //! the session only. Recreate them when a saved list replaces the queue.
+use crate::i18n::text as t;
 use super::itinerary::Itinerary;
 use super::{AppState, QueueTrack, QueuedTrack, app_profile_dir};
-use forma_ui::{Button, ButtonVariant};
-use gpui::{Context, Div, ElementId, div, prelude::*, px, rgb};
+use forma_ui::{Button, ButtonVariant, IconKind, IconSource};
+use gpui::{Context, Div, ElementId, FontWeight, div, prelude::*, px, rgb};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::Cell,
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     io::{self, Read, Write},
     path::Path,
     sync::Arc,
@@ -16,13 +17,35 @@ use std::{
 const FILE: &str = "saved-queues-v1.json";
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
-#[derive(Clone, Serialize, Deserialize)]
-struct Playlist {
-    name: String,
-    tracks: Vec<QueueTrack>,
+mod manager;
+pub(crate) use manager::{Language, Rules};
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Playlist {
+    pub name: String,
+    pub tracks: Vec<QueueTrack>,
+    pub folder: String,
+    pub description: String,
+    pub cover: Option<std::path::PathBuf>,
+    pub rules: Option<Rules>,
 }
 
 type Library = Vec<Arc<Playlist>>;
+
+fn collection_name(lists: &Library) -> String {
+    let base = chrono::Local::now()
+        .format(t("本机收藏 · %-m月%-d日", "Favorites · %b %-d"))
+        .to_string();
+    let names: HashSet<_> = lists.iter().map(|list| list.name.as_str()).collect();
+    let mut name = base.clone();
+    let mut number = 2;
+    while names.contains(name.as_str()) {
+        name = crate::ui_format!("{base}（{number}）", "{base} ({number})");
+        number += 1;
+    }
+    name
+}
 
 fn read_lists(path: &Path) -> io::Result<Library> {
     let mut data = Vec::new();
@@ -118,6 +141,7 @@ fn replace(
 
 #[derive(Default)]
 pub(super) struct SavedQueues {
+    dates: Option<std::collections::HashMap<String, i64>>,
     file: Option<std::path::PathBuf>,
     lists: Library,
     requested: Cell<bool>,
@@ -131,7 +155,7 @@ pub(super) struct SavedQueues {
 impl SavedQueues {
     pub(super) fn relink(&mut self, old: &Path, new: &Path) -> Result<(), String> {
         if self.writing || (self.requested.get() && !self.ready) {
-            return Err("待播歌单正在读写，请稍后重试".into());
+            return Err(t("待播歌单正在读写，请稍后重试", "Queue playlists are busy. Try again shortly.").into());
         }
         let Some(file) = self.file.as_deref() else { return Ok(()); };
         let mut lists = if self.ready { self.lists.clone() } else {
@@ -157,7 +181,7 @@ impl SavedQueues {
     }
 
     pub(super) fn load() -> Self {
-        // Resolve once, but delay disk work until the queue is first expanded.
+        // Delay disk work until the queue or collection needs the saved lists.
         Self {
             file: app_profile_dir().map(|dir| dir.join(FILE)),
             ..Self::default()
@@ -201,10 +225,11 @@ impl AppState {
                 Ok(lists) => {
                     state.saved_queues.lists = lists;
                     state.saved_queues.ready = true;
+                    state.playlist_store_loaded(cx);
                     cx.notify();
                 }
                 Err(_) => state.show_toast(
-                    "无法读取待播歌单，已保留原文件",
+                    t("无法读取待播歌单，已保留原文件", "Couldn’t load saved queues. The original file is safe."),
                     state.palette().text_muted,
                     cx,
                 ),
@@ -213,13 +238,35 @@ impl AppState {
         .detach();
     }
 
+    pub(crate) fn can_save_collection(&self, cx: &mut Context<Self>) -> bool {
+        self.load_saved_lists(cx);
+        self.saved_queues.ready && !self.saved_queues.writing
+    }
+
+    pub(crate) fn save_collection_playlist(
+        &mut self,
+        tracks: Vec<QueueTrack>,
+        cx: &mut Context<Self>,
+    ) {
+        if tracks.is_empty() || !self.can_save_collection(cx) {
+            return;
+        }
+        let name = collection_name(&self.saved_queues.lists);
+        let mut lists = self.saved_queues.lists.clone();
+        lists.insert(0, Arc::new(Playlist { name, tracks, ..Default::default() }));
+        // Selecting the snapshot must not carry over a pending delete on another list.
+        self.saved_queues.confirming = false;
+        self.persist_saved_lists(lists, 0, t("已保存本机收藏，可在待播歌单中查看", "Favorites saved in your queue playlists"), cx);
+    }
+
     fn persist_saved_lists(
         &mut self,
         lists: Library,
         selected: usize,
-        message: &'static str,
+        message: impl Into<String>,
         cx: &mut Context<Self>,
     ) {
+        let message = message.into();
         self.saved_queues.writing = true;
         cx.notify();
         let file = self.saved_queues.file.clone();
@@ -235,10 +282,11 @@ impl AppState {
                     Ok(lists) => {
                         state.saved_queues.lists = lists;
                         state.saved_queues.selected = selected;
+                        state.playlist_store_changed(cx);
                         state.show_toast(message, state.palette().accent, cx);
                     }
                     Err(_) => state.show_toast(
-                        "待播歌单写入失败，已保留原列表",
+                        t("待播歌单写入失败，已保留原列表", "Couldn’t save the queue. The original list is safe."),
                         state.palette().text_muted,
                         cx,
                     ),
@@ -262,9 +310,9 @@ impl AppState {
                     None,
                 ));
                 if was_fm {
-                    "已结束漫游并清空待播，可撤销"
+                    t("已结束漫游并清空待播，可撤销", "Mix ended and queue cleared · Undo available")
                 } else {
-                    "已清空待播，可撤销"
+                    t("已清空待播，可撤销", "Queue cleared · Undo available")
                 }
             }
             Action::Undo => {
@@ -272,7 +320,7 @@ impl AppState {
                     return;
                 };
                 undo.apply(&mut self.manual_queue, &mut self.itinerary);
-                "已撤销"
+                t("已撤销", "Undone")
             }
             _ if !self.saved_queues.ready || self.saved_queues.writing => return,
             Action::Save => {
@@ -298,14 +346,16 @@ impl AppState {
                     Arc::new(Playlist {
                         name,
                         tracks: self.manual_queue.iter().map(|e| e.track.clone()).collect(),
+                        ..Default::default()
                     }),
                 );
-                return self.persist_saved_lists(lists, 0, "已另存为应用内歌单", cx);
+                return self.persist_saved_lists(lists, 0, t("已另存为应用内歌单", "Saved as a playlist in Forma"), cx);
             }
             Action::Restore => {
-                let Some(list) = self.saved_queues.lists.get(idx) else {
+                let Some(saved) = self.saved_queues.lists.get(idx).cloned() else {
                     return;
                 };
+                let list = self.resolve_smart_playlist(saved);
                 if list.tracks.is_empty() {
                     return;
                 }
@@ -313,9 +363,9 @@ impl AppState {
                     &mut self.manual_queue,
                     &mut self.itinerary,
                     &mut self.next_queue_id,
-                    Some(list),
+                    Some(&list),
                 ));
-                "已恢复到待播，当前歌曲继续播放"
+                t("已恢复到待播，当前歌曲继续播放", "Queue restored · Current track keeps playing")
             }
             Action::Delete if confirmed && idx < count => {
                 let mut lists = self.saved_queues.lists.clone();
@@ -323,7 +373,7 @@ impl AppState {
                 return self.persist_saved_lists(
                     lists,
                     idx.min(count.saturating_sub(2)),
-                    "已移除待播歌单",
+                    t("已移除待播歌单", "Saved queue removed"),
                     cx,
                 );
             }
@@ -346,55 +396,92 @@ impl AppState {
     }
 
     pub(crate) fn queue_manager(&self, cx: &mut Context<Self>) -> Div {
+        self.queue_manager_on("hub", cx)
+    }
+
+    pub(crate) fn queue_manager_on(&self, surface: &'static str, cx: &mut Context<Self>) -> Div {
         self.load_saved_lists(cx);
         let palette = self.palette();
         let metrics = self.metrics();
         let saved = &self.saved_queues;
         let busy = !saved.ready || saved.writing;
-        let button = |id: &'static str, label: &'static str, action: Action, enabled: bool| {
-            Button::new(ElementId::Name(id.into()), label)
+        let confirming = saved.confirming;
+        let selected = saved.selected;
+        let button = |id: &'static str, label: &'static str, action: Action, enabled: bool, cx: &mut Context<Self>| {
+            let focus = self.focus.get(format!("{surface}.{id}"), cx);
+            let button = Button::new(ElementId::Name(id.into()), label)
                 .variant(if matches!(action, Action::Save | Action::Restore) {
                     ButtonVariant::Tinted
+                } else if action == Action::Delete && saved.confirming {
+                    ButtonVariant::Secondary
                 } else {
                     ButtonVariant::Ghost
                 })
-                .pill()
                 .disabled(!enabled)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .focus(&focus)
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     cx.stop_propagation();
+                    // A queued click on the old Delete button cannot confirm
+                    // a newly opened prompt, or act on another playlist.
+                    if action == Action::Delete && (this.saved_queues.confirming != confirming
+                        || this.saved_queues.selected != selected)
+                    {
+                        return;
+                    }
                     this.manage_pending(action, cx);
-                }))
-                .into_element(palette, metrics)
-                .px(px(10.))
-                .py(px(5.))
+                    if !matches!(event, gpui::ClickEvent::Keyboard(_)) { return; }
+                    let saved = &this.saved_queues;
+                    let target = match action {
+                        Action::Delete if saved.confirming => "saved:cancel",
+                        Action::Cancel => "saved:delete",
+                        Action::Prev if saved.selected == 0 => "saved:next",
+                        Action::Next if saved.selected + 1 == saved.lists.len() => "saved:prev",
+                        Action::Clear if saved.undo.is_some() => "saved:undo",
+                        _ => return,
+                    };
+                    this.focus.get(format!("{surface}.{target}"), cx).focus(window, cx);
+                }));
+            let button = if matches!(action, Action::Prev | Action::Next) {
+                let icon = if action == Action::Prev { IconKind::ChevronLeft } else { IconKind::ChevronRight };
+                button.square(true).with_icon(IconSource::builtin(icon), 14.)
+                    .into_animated_element(palette, metrics, self.reduced)
+                    .size(px(32.))
+            } else {
+                button.into_animated_element(palette, metrics, self.reduced)
+                    .px(px(8.)).py(px(5.)).min_h(px(32.))
+            };
+            button
                 .text_size(px(12.))
                 .flex_none()
         };
         let row = || div().flex().items_center().gap(px(4.)).w_full().min_w_0();
         let pending = !self.manual_queue.is_empty();
-        let mut actions = row()
+        let mut actions = row().flex_wrap()
             .child(button(
                 "saved:save",
-                "另存为歌单",
+                t("另存为歌单", "Save playlist"),
                 Action::Save,
                 pending && !busy,
+                cx,
             ))
             .child(button(
                 "saved:clear",
-                if self.personal_fm_active() { "结束并清空" } else { "清空待播" },
+                if self.personal_fm_active() { t("结束并清空", "End & clear") } else { t("清空待播", "Clear queue") },
                 Action::Clear,
                 pending || self.personal_fm_active(),
+                cx,
             ));
         if let Some(undo) = &saved.undo {
             actions = actions.child(button(
                 "saved:undo",
                 if undo.replaced.is_some() {
-                    "撤销恢复"
+                    t("撤销恢复", "Undo restore")
                 } else {
-                    "撤销清空"
+                    t("撤销清空", "Undo clear")
                 },
                 Action::Undo,
                 true,
+                cx,
             ));
         }
         let mut panel = div()
@@ -408,7 +495,7 @@ impl AppState {
                 let label = self
                     .selected
                     .and_then(|i| self.radio_reason(i))
-                    .map_or_else(|| "私人电台".to_owned(), |why| format!("私人电台 · {why}"));
+                    .map_or_else(|| t("私人电台", "My radio").to_owned(), |why| crate::ui_format!("私人电台 · {why}", "My radio · {why}"));
                 d.child(
                     row()
                         .child(
@@ -421,15 +508,15 @@ impl AppState {
                                 .child(label),
                         )
                         .child(
-                            Button::new("queue:restore-radio".into(), "返回原队列")
+                            Button::new("queue:restore-radio".into(), t("返回原队列", "Restore queue"))
                                 .variant(ButtonVariant::Tinted)
-                                .pill()
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     cx.stop_propagation();
                                     s.restore_radio(cx);
                                 }))
-                                .into_element(palette, metrics)
-                                .px(px(10.))
+                                .into_animated_element(palette, metrics, self.reduced)
+                                .min_h(px(32.))
+                                .px(px(8.))
                                 .py(px(5.))
                                 .text_size(px(12.))
                                 .flex_none(),
@@ -440,34 +527,41 @@ impl AppState {
         let i = saved.selected;
         let n = saved.lists.len();
         if let Some(list) = saved.lists.get(i) {
-            let mut line = row()
-                .child(button("saved:prev", "‹", Action::Prev, !busy && i > 0))
+            let detail = if list.rules.is_some() {
+                t("智能歌单", "Smart playlist").to_owned()
+            } else {
+                crate::i18n::tracks(list.tracks.len())
+            };
+            let browse = div().flex().items_center().flex_1().min_w(px(166.)).gap(px(4.))
+                .child(button("saved:prev", t("上一页", "Previous"), Action::Prev, !busy && i > 0, cx))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(rgb(palette.text))
-                        .child(format!(
-                            "{}/{} · {} 首 · {}",
-                            i + 1,
-                            n,
-                            list.tracks.len(),
-                            list.name
-                        )),
+                        .flex().flex_col()
+                        .child(div().truncate().text_size(px(12.5)).line_height(px(17.))
+                            .text_color(rgb(palette.text)).font_weight(FontWeight::MEDIUM)
+                            .child(list.name.clone()))
+                        .child(div().truncate().text_size(px(11.5)).line_height(px(16.))
+                            .text_color(rgb(palette.glass_text_muted()))
+                            .child(format!("{}/{} · {detail}", i + 1, n))),
                 )
-                .child(button("saved:next", "›", Action::Next, !busy && i + 1 < n));
+                .child(button("saved:next", t("下一页", "Next"), Action::Next, !busy && i + 1 < n, cx));
+            let mut actions = div().flex().flex_none().gap(px(4.)).ml_auto();
             if saved.confirming {
-                line = line
-                    .child(button("saved:cancel", "取消", Action::Cancel, true))
-                    .child(button("saved:confirm", "确认删除", Action::Delete, !busy));
+                // Keep Cancel at the original Delete position to guard against double clicks.
+                actions = actions
+                    .child(button("saved:confirm", t("确认删除", "Delete now"), Action::Delete, !busy, cx)
+                        .aria_description(list.name.clone()))
+                    .child(button("saved:cancel", t("取消", "Cancel"), Action::Cancel, true, cx));
             } else {
-                line = line
-                    .child(button("saved:restore", "恢复待播", Action::Restore, !busy))
-                    .child(button("saved:delete", "删除", Action::Delete, !busy));
+                actions = actions
+                    .child(button("saved:restore", t("恢复待播", "Restore"), Action::Restore, !busy, cx)
+                        .aria_description(list.name.clone()))
+                    .child(button("saved:delete", t("删除", "Delete"), Action::Delete, !busy, cx)
+                        .aria_description(list.name.clone()));
             }
-            panel = panel.child(line);
+            panel = panel.child(row().flex_wrap().child(browse).child(actions));
         }
         panel
     }
@@ -502,6 +596,7 @@ mod tests {
                 }),
                 QueueTrack::Local("disc.flac".into(), Some(47.75)),
             ],
+            ..Default::default()
         }
     }
 
@@ -570,6 +665,153 @@ mod tests {
         assert!(read_lists(&path).unwrap().is_empty());
         std::fs::write(&path, b"corrupt data").unwrap();
         assert!(read_lists(&path).is_err());
+    }
+
+    #[gpui::test]
+    fn pressing_delete_twice_keeps_the_playlist_and_focus_in_the_sheet(cx: &mut gpui::TestAppContext) {
+        use gpui::{Entity, InputEvent, KeyUpEvent, Keystroke, Render, Window, size};
+
+        struct Browser(Entity<AppState>);
+        impl Render for Browser {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0.update(cx, |s, cx| {
+                    div().size_full()
+                        .child(div().id("workspace").child(s.queue_manager(cx)))
+                        .child(div().id("sheet").child(s.queue_manager_on("center", cx)))
+                })
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let app = cx.new(|cx| AppState::new(cx, dir.path().to_owned()));
+        app.update(cx, |s, _| {
+            s.preview_queue_store(dir.path());
+            s.saved_queues.requested.set(true);
+            s.saved_queues.ready = true;
+            s.saved_queues.lists.push(Arc::new(mixed()));
+            s.reduced = true;
+        });
+        let win = cx.open_window(size(px(420.), px(260.)), |_, _| Browser(app.clone()));
+        cx.run_until_parked();
+        win.update(cx, |_, w, cx| app.update(cx, |s, cx| {
+            s.focus.get("center.saved:delete", cx).focus(w, cx);
+        })).unwrap();
+        for (confirming, target) in [(true, "center.saved:cancel"), (false, "center.saved:delete")] {
+            cx.simulate_keystrokes(win.into(), "enter");
+            win.update(cx, |_, w, cx| {
+                let enter = KeyUpEvent { keystroke: Keystroke::parse("enter").unwrap() };
+                w.dispatch_event(enter.to_platform_input(), cx);
+                w.refresh();
+            }).unwrap();
+            cx.run_until_parked();
+            win.update(cx, |_, w, cx| app.update(cx, |s, cx| {
+                assert!(s.focus.get(target, cx).is_focused(w));
+                assert_eq!(s.saved_queues.confirming, confirming);
+                assert_eq!(s.saved_queues.lists.len(), 1);
+                assert!(!s.saved_queues.writing);
+            })).unwrap();
+        }
+    }
+
+    #[gpui::test]
+    fn collection_snapshots_keep_order_and_leave_playback_alone(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let app = cx.new(|cx| AppState::new(cx, dir.path().to_owned()));
+        app.update(cx, |s, cx| {
+            s.scan_rx = None;
+            s.preview_queue_store(dir.path());
+            s.manual_queue.push_back(local(7));
+            s.next_queue_id = 7;
+            s.itinerary.scoped = true;
+            assert!(!s.can_save_collection(cx));
+            s.save_collection_playlist(mixed().tracks, cx);
+            assert!(!s.saved_queues.writing);
+        });
+        cx.run_until_parked();
+        app.update(cx, |s, cx| {
+            assert!(s.can_save_collection(cx));
+            s.save_collection_playlist(vec![], cx);
+            assert!(!s.saved_queues.writing);
+            s.save_collection_playlist(mixed().tracks, cx);
+            assert!(!s.can_save_collection(cx));
+            s.save_collection_playlist(vec![local(8).track], cx);
+        });
+        cx.run_until_parked();
+        app.update(cx, |s, cx| {
+            assert_eq!(s.saved_queues.lists.len(), 1);
+            s.manage_pending(Action::Delete, cx);
+            assert!(s.saved_queues.confirming);
+            s.save_collection_playlist(mixed().tracks, cx);
+            assert!(!s.saved_queues.confirming);
+        });
+        cx.run_until_parked();
+        let lists = read_lists(&path).unwrap();
+        assert_eq!(lists.len(), 2);
+        assert!(lists[1].name.starts_with("本机收藏 · "));
+        assert_ne!(lists[0].name, lists[1].name);
+        // A run crossing local midnight can legitimately create two different base names.
+        if lists[0].name.starts_with(&lists[1].name) {
+            assert_eq!(lists[0].name, format!("{}（2）", lists[1].name));
+        }
+        for list in &lists {
+            assert_eq!(
+                serde_json::to_value(&list.tracks).unwrap(),
+                serde_json::to_value(mixed().tracks).unwrap()
+            );
+        }
+        app.update(cx, |s, cx| {
+            assert!(s.can_save_collection(cx));
+            assert_eq!(s.saved_queues.selected, 0);
+            assert_eq!(s.saved_queues.lists[0].name, lists[0].name);
+            assert_eq!(s.manual_queue.len(), 1);
+            assert_eq!(s.manual_queue[0].id, 7);
+            assert_eq!(s.next_queue_id, 7);
+            assert!(s.itinerary.scoped);
+        });
+    }
+
+    #[gpui::test]
+    fn collection_snapshot_protects_unreadable_lists_and_failed_writes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(&path, b"corrupt").unwrap();
+        let app = cx.new(|cx| AppState::new(cx, dir.path().to_owned()));
+        app.update(cx, |s, cx| {
+            s.scan_rx = None;
+            s.preview_queue_store(dir.path());
+            assert!(!s.can_save_collection(cx));
+        });
+        cx.run_until_parked();
+        app.update(cx, |s, cx| {
+            assert!(!s.can_save_collection(cx));
+            s.save_collection_playlist(mixed().tracks, cx);
+            assert!(!s.saved_queues.writing);
+        });
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&path).unwrap(), b"corrupt");
+        write_lists(&path, &vec![Arc::new(mixed())]).unwrap();
+        app.update(cx, |s, cx| {
+            s.preview_queue_store(dir.path());
+            assert!(!s.can_save_collection(cx));
+        });
+        cx.run_until_parked();
+        std::fs::rename(&path, dir.path().join("backup")).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        app.update(cx, |s, cx| {
+            assert!(s.can_save_collection(cx));
+            s.save_collection_playlist(mixed().tracks, cx);
+            assert!(s.saved_queues.writing);
+        });
+        cx.run_until_parked();
+        app.update(cx, |s, cx| {
+            assert!(s.can_save_collection(cx));
+            assert_eq!(s.saved_queues.lists.len(), 1);
+            assert_eq!(s.saved_queues.lists[0].name, mixed().name);
+        });
     }
 
     #[test]

@@ -423,17 +423,15 @@ impl Element for Goniometer {
     }
 }
 
-/// Interactive Parametric EQ frequency-response plot (20 Hz .. 20 kHz, -12 .. +12 dB).
+/// Combined parametric EQ frequency-response plot (20 Hz .. 20 kHz, -12 .. +12 dB).
 pub struct EqCurve {
     width: f32,
     height: f32,
     curve_db: Vec<f32>,
-    band_nodes: Vec<(f32, f32)>,
     line_color: u32,
     fill_color: u32,
     grid_color: u32,
     zero_color: u32,
-    active: bool,
 }
 
 impl EqCurve {
@@ -442,12 +440,10 @@ impl EqCurve {
             width,
             height,
             curve_db: Vec::new(),
-            band_nodes: Vec::new(),
             line_color: 0x2fb36dff,
             fill_color: 0x2fb36d28,
             grid_color: 0x80808024,
             zero_color: 0x80808048,
-            active: true,
         }
     }
 
@@ -459,10 +455,8 @@ impl EqCurve {
         self
     }
 
-    pub fn data(mut self, curve_db: Vec<f32>, band_nodes: Vec<(f32, f32)>, active: bool) -> Self {
+    pub fn data(mut self, curve_db: Vec<f32>) -> Self {
         self.curve_db = curve_db;
-        self.band_nodes = band_nodes;
-        self.active = active;
         self
     }
 }
@@ -553,73 +547,24 @@ impl Element for EqCurve {
             window.paint_path(path, rgba(self.zero_color));
         }
 
+        // The acoustic response is sampled on a logarithmic frequency axis.
+        // A single stroke keeps both ascending and descending zero crossings
+        // continuous; gain handles belong to the editable rack above it.
         let n = self.curve_db.len();
-        if n >= 2 {
-            let mut fill = PathBuilder::fill();
-            let mut ribbon = PathBuilder::fill();
-            let half_t = 0.9_f32;
-            for i in 0..(n - 1) {
-                let x0 = ox + w * (i as f32 / (n - 1) as f32);
-                let x1 = ox + w * ((i + 1) as f32 / (n - 1) as f32);
-                let y0 = db_to_y(self.curve_db[i]);
-                let y1 = db_to_y(self.curve_db[i + 1]);
-
-                // Area fill relative to 0 dB centerline
-                let quad_fill = if (y0 - zero_y) * (y1 - zero_y) >= 0.0 {
-                    [point(px(x0), px(zero_y)), point(px(x0), px(y0)), point(px(x1), px(y1)), point(px(x1), px(zero_y))]
-                } else {
-                    let xm = x0 + (x1 - x0) * ((zero_y - y0) / (y1 - y0).abs().max(1e-4)).clamp(0.0, 1.0);
-                    fill.add_polygon(
-                        &[point(px(x0), px(zero_y)), point(px(x0), px(y0)), point(px(xm), px(zero_y))],
-                        true,
-                    );
-                    [point(px(xm), px(zero_y)), point(px(x1), px(y1)), point(px(x1), px(zero_y)), point(px(xm), px(zero_y))]
-                };
-                fill.add_polygon(&quad_fill, true);
-
-                let dx = x1 - x0;
-                let dy = y1 - y0;
-                let len = dx.hypot(dy).max(1e-4);
-                let nx = -dy / len * half_t;
-                let ny = dx / len * half_t;
-                ribbon.add_polygon(
-                    &[
-                        point(px(x0 + nx), px(y0 + ny)),
-                        point(px(x1 + nx), px(y1 + ny)),
-                        point(px(x1 - nx), px(y1 - ny)),
-                        point(px(x0 - nx), px(y0 - ny)),
-                    ],
-                    true,
-                );
-            }
-            if let Ok(path) = fill.build() {
-                window.paint_path(path, rgba(self.fill_color));
-            }
-            if let Ok(path) = ribbon.build() {
-                window.paint_path(path, rgba(self.line_color));
-            }
+        if n < 2 { return; }
+        let mut fill = PathBuilder::fill();
+        let mut line = PathBuilder::stroke(px(1.55));
+        fill.move_to(point(px(ox), px(zero_y)));
+        for (i, db) in self.curve_db.iter().enumerate() {
+            let x = ox + w * (i as f32 / (n-1) as f32);
+            let pt = point(px(x),px(db_to_y(*db)));
+            fill.line_to(pt);
+            if i == 0 { line.move_to(pt); } else { line.line_to(pt); }
         }
-
-        if !self.band_nodes.is_empty() {
-            let mut nodes = PathBuilder::fill();
-            let r = 2.6_f32;
-            for &(x_norm, gain_db) in &self.band_nodes {
-                let nx = ox + (w - 8.0) * x_norm.clamp(0.0, 1.0) + 4.0;
-                let ny = db_to_y(gain_db);
-                nodes.add_polygon(
-                    &[
-                        point(px(nx), px(ny - r)),
-                        point(px(nx + r), px(ny)),
-                        point(px(nx), px(ny + r)),
-                        point(px(nx - r), px(ny)),
-                    ],
-                    true,
-                );
-            }
-            if let Ok(path) = nodes.build() {
-                window.paint_path(path, rgba(self.line_color));
-            }
-        }
+        fill.line_to(point(px(ox+w),px(zero_y)));
+        fill.close();
+        if let Ok(path) = fill.build() { window.paint_path(path,rgba(self.fill_color)); }
+        if let Ok(path) = line.build() { window.paint_path(path,rgba(self.line_color)); }
     }
 }
 
@@ -943,7 +888,24 @@ pub fn palette_from_rgba(buf: &[u8], w: u32, h: u32) -> [u32; 3] {
 }
 
 /// Six-color weighted median-cut extraction (modeled after Folia's `cover_color.rs`).
+#[cfg(test)]
 pub fn palette6_from_rgba(buf: &[u8], w: u32, h: u32) -> [u32; 6] {
+    palette6_from_pixels::<false>(buf, w, h)
+}
+
+/// Sample GPUI's BGRA storage in place. Only effects using the artwork as
+/// a texture need a full conversion to RGBA.
+pub(crate) fn palette6_from_image(image: &RenderImage) -> Option<[u32; 6]> {
+    let bytes = image.as_bytes(0)?;
+    let size = image.size(0);
+    let (w, h) = (u32::from(size.width), u32::from(size.height));
+    if w == 0 || h == 0 || (w as usize).saturating_mul(h as usize) > bytes.len() / 4 {
+        return None;
+    }
+    Some(palette6_from_pixels::<true>(bytes, w, h))
+}
+
+fn palette6_from_pixels<const BGRA: bool>(buf: &[u8], w: u32, h: u32) -> [u32; 6] {
     #[derive(Clone)]
     struct Bin {
         sum_r: u64,
@@ -954,7 +916,7 @@ pub fn palette6_from_rgba(buf: &[u8], w: u32, h: u32) -> [u32; 6] {
     }
 
     let total = (w as usize).saturating_mul(h as usize);
-    if total == 0 || buf.len() < total * 4 {
+    if total == 0 || total > buf.len() / 4 {
         return [
             crate::state::NEUTRAL_ART_LIGHT[0],
             crate::state::NEUTRAL_ART_LIGHT[1],
@@ -966,23 +928,28 @@ pub fn palette6_from_rgba(buf: &[u8], w: u32, h: u32) -> [u32; 6] {
     }
 
     let step = (total / 2500).max(1);
-    let mut hist: Vec<([u64; 3], u64)> = vec![([0, 0, 0], 0); 4096];
+    // The sampling stride admits fewer than 5,000 samples, even in one bin.
+    let mut hist: Vec<([u32; 3], u32)> = vec![([0, 0, 0], 0); 4096];
     let mut sampled = 0usize;
     let mut chromatic = 0usize;
     for pixel in buf[..total * 4].chunks_exact(4).step_by(step) {
         if pixel[3] < 128 {
             continue;
         }
-        let [r, g, b] = [pixel[0], pixel[1], pixel[2]];
+        let [r, g, b] = if BGRA {
+            [pixel[2], pixel[1], pixel[0]]
+        } else {
+            [pixel[0], pixel[1], pixel[2]]
+        };
         sampled += 1;
         if r.max(g).max(b) - r.min(g).min(b) > 12 {
             chromatic += 1;
         }
         let key = (usize::from(r >> 4) << 8) | (usize::from(g >> 4) << 4) | usize::from(b >> 4);
         let entry = &mut hist[key];
-        entry.0[0] += u64::from(r);
-        entry.0[1] += u64::from(g);
-        entry.0[2] += u64::from(b);
+        entry.0[0] += u32::from(r);
+        entry.0[1] += u32::from(g);
+        entry.0[2] += u32::from(b);
         entry.1 += 1;
     }
 
@@ -1001,10 +968,10 @@ pub fn palette6_from_rgba(buf: &[u8], w: u32, h: u32) -> [u32; 6] {
         .into_iter()
         .filter(|(_, w)| *w > 0)
         .map(|(sum, weight)| Bin {
-            sum_r: sum[0],
-            sum_g: sum[1],
-            sum_b: sum[2],
-            weight,
+            sum_r: u64::from(sum[0]),
+            sum_g: u64::from(sum[1]),
+            sum_b: u64::from(sum[2]),
+            weight: u64::from(weight),
             mean: [
                 (sum[0] / weight) as u8,
                 (sum[1] / weight) as u8,
@@ -1241,6 +1208,15 @@ mod palette_tests {
     fn single_color_cover_supplies_all_gradient_stops() {
         let pixels = [202, 38, 24, 255].repeat(9);
         assert_eq!(palette_from_rgba(&pixels, 3, 3), [0xc82818; 3]);
+    }
+
+    #[test]
+    fn bgra_palette_matches_rgba_without_copying_a_whole_cover() {
+        let rgba = (0..2501u32).flat_map(|n| [
+            (n%237) as u8, (n%197) as u8, (n%161) as u8, if n%11==0 {0} else {255},
+        ]).collect::<Vec<_>>();
+        let image = rgba_to_render_image(&rgba, 2501, 1).unwrap();
+        assert_eq!(palette6_from_image(&image), Some(palette6_from_rgba(&rgba, 2501, 1)));
     }
 
     #[test]

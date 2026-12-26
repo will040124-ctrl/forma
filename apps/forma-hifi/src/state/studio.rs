@@ -1,5 +1,6 @@
 //! Device-side listening preferences and editorial mix. No service sees
 //! listening history, file paths or saved lists. Discovery fetches catalog data.
+use crate::i18n::text as t;
 use super::*;
 use crate::catalog::{identity, normalize, same_recording, short};
 use crate::netease::{
@@ -11,6 +12,8 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+mod recordings;
+pub(crate) use recordings::RecordingIndex;
 mod report;
 pub(crate) use report::Report;
 #[cfg(test)]
@@ -31,6 +34,9 @@ pub(crate) struct Studio {
     pub period: usize,
     pub round: usize,
     pub limit: usize,
+    #[cfg(test)]
+    pub draw_all_rows: bool,
+    pub expanded_saved: Option<usize>,
     pub message: String,
     pub pending: Option<Purpose>,
     serial: u64,
@@ -52,6 +58,11 @@ impl Studio {
     pub fn feed(&self) -> &[OnlineSong] {
         &self.daily
     }
+    pub(super) fn favorites_changed(&mut self) {
+        self.expanded_saved = None;
+        self.refresh();
+    }
+    pub(crate) fn recording_revision(&self) -> u64 {self.revision}
     fn refresh(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.cache = None;
@@ -60,6 +71,7 @@ impl Studio {
 
 #[derive(Clone, PartialEq, Eq)]
 struct Stamp {
+    language: crate::i18n::Language,
     revision: u64,
     library: u64,
     listening: u64,
@@ -76,6 +88,8 @@ struct Stamp {
 pub(crate) struct Selection {
     pub today: Vec<Pick>,
     pub saved: Vec<Pick>,
+    pub saved_versions: HashMap<usize, Vec<Pick>>,
+    pub saved_unavailable: usize,
     pub related: Vec<Pick>,
     pub seed: Option<Pick>,
     pub report: Report,
@@ -94,6 +108,7 @@ impl Selection {
         self.rows(section)
             .iter()
             .skip(start)
+            .filter(|p| p.available)
             .map(|p| p.track.clone())
             .collect()
     }
@@ -103,6 +118,7 @@ impl Selection {
 pub(crate) struct Pick {
     pub track: QueueTrack,
     pub local: Option<usize>,
+    pub available: bool,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -122,7 +138,7 @@ fn hash<T: Hash>(v: T) -> u64 {
 }
 
 impl Pick {
-    fn from_online(s: &OnlineSong) -> Self {
+    pub(crate) fn from_online(s: &OnlineSong) -> Self {
         Self {
             title: s.title.clone(),
             artist: s.artist.clone(),
@@ -131,10 +147,11 @@ impl Pick {
             genre: String::new(),
             track: QueueTrack::Online(s.clone()),
             local: None,
+            available: true,
             reason: String::new(),
         }
     }
-    fn from_local(i: usize, t: &forma_library::Track) -> Self {
+    pub(crate) fn from_local(i: usize, t: &forma_library::Track) -> Self {
         Self {
             title: t.title.clone(),
             artist: t.artist.clone(),
@@ -143,6 +160,7 @@ impl Pick {
             genre: t.genre.clone().unwrap_or_default(),
             track: QueueTrack::Local(t.path.clone(), t.cue_start),
             local: Some(i),
+            available: true,
             reason: String::new(),
         }
     }
@@ -175,7 +193,7 @@ impl Taste {
             *self.genres.entry(normalize(genre)).or_default() += weight;
         }
     }
-    fn read(state: &AppState) -> Self {
+    fn read(state: &AppState, saved: &[Pick]) -> Self {
         let mut taste = Self::default();
         for (n, (row, track)) in state.listening_log().enumerate() {
             let k = key(&row.title, &row.artist);
@@ -206,18 +224,14 @@ impl Taste {
             };
             taste.credit(k, genre, if n < 60 { w } else { (w + 1) / 2 });
         }
-        for p in state
-            .mixed_collection()
-            .iter()
-            .filter_map(|q| state.pick(q))
-        {
+        for p in saved {
             let k = p.key();
             taste.saved.insert(k.clone());
             taste.credit(k, &p.genre, 5);
         }
         taste
     }
-    fn score(&self, k: &Key, genre: &str, rotation: u64) -> (i32, &'static str) {
+    fn score(&self, k: &Key, genre: &str, rotation: u64) -> (i32, Option<&'static str>) {
         let artist = self.artists.get(&k.1).copied().unwrap_or_default().min(18);
         let style = self
             .genres
@@ -234,16 +248,18 @@ impl Taste {
             + if unseen { 18 } else { 0 }
             + (hash((k, rotation)) % 36) as i32
             - penalty;
+        // A new discovery has a different label for a source pick. Keep
+        // ranking and this decision independent of translated display text.
         let why = if liked {
-            "收藏回访"
+            Some(t("收藏回访", "From your favorites"))
         } else if artist > 0 {
-            "常听歌手"
+            Some(t("常听歌手", "Top artist"))
         } else if style > 0 {
-            "偏爱曲风"
+            Some(t("偏爱曲风", "Favorite genre"))
         } else if unseen {
-            "换换口味"
+            None
         } else {
-            "再听一遍"
+            Some(t("再听一遍", "Play it again"))
         };
         (score, why)
     }
@@ -343,13 +359,13 @@ impl AppState {
             let same_artist = !k.1.is_empty() && k.1 == chosen.1;
             let same_album = !s.album.is_empty() && s.album == album;
             if same_album && same_artist {
-                Some((98, "同一专辑"))
+                Some((98, t("同一专辑", "Same album")))
             } else if same_artist {
-                Some((78, "同一歌手"))
+                Some((78, t("同一歌手", "Same artist")))
             } else if !s.genre.is_empty() && s.genre == genre {
-                Some((52, "相同曲风"))
+                Some((52, t("相同曲风", "Same genre")))
             } else if same_album {
-                Some((34, "同名专辑"))
+                Some((34, t("同名专辑", "Same album title")))
             } else {
                 None
             }
@@ -365,7 +381,7 @@ impl AppState {
             }
             let genre = t.genre.as_deref().unwrap_or("");
             let (points, reason) = taste.score(&k, genre, day);
-            local.push((points, i, reason));
+            local.push((points, i, reason.unwrap_or_else(|| crate::i18n::text("换换口味", "Something different"))));
             if let Some((bonus, why)) = affinity(&k, &t.album, genre) {
                 matches.push((bonus + points / 4, i, why));
             }
@@ -402,11 +418,7 @@ impl AppState {
             }
             if for_today {
                 let mut p = Pick::from_online(song);
-                p.reason = if reason == "换换口味" {
-                    "平台推荐".into()
-                } else {
-                    reason.into()
-                };
+                p.reason = reason.unwrap_or_else(|| t("平台推荐", "Source pick")).into();
                 today.push((points, p));
             }
         };
@@ -430,6 +442,7 @@ impl AppState {
         let now = Local::now();
         let seed = self.studio_seed();
         let stamp = Stamp {
+            language: crate::i18n::current(),
             revision: self.studio.revision,
             library: self.album_info_revision(),
             listening: self.listening_revision(),
@@ -450,17 +463,18 @@ impl AppState {
         {
             return selection.clone();
         }
-        let taste = Taste::read(self);
+        if self.studio.cache.as_ref().is_some_and(|(old, _)| old.language != stamp.language) {
+            self.studio.message.clear();
+        }
+        let (saved, saved_versions) = self.saved_recordings();
+        let taste = Taste::read(self, &saved);
         let (today, related) = self.make_picks(&taste, stamp.day as u64, seed.as_ref());
-        let saved = self
-            .mixed_collection()
-            .iter()
-            .filter_map(|t| self.pick(t))
-            .collect();
         let selection = Arc::new(Selection {
             today,
             related,
+            saved_unavailable: saved.iter().filter(|p| !p.available).count(),
             saved,
+            saved_versions,
             seed,
             report: Report::build(self, now),
         });
@@ -468,7 +482,7 @@ impl AppState {
         selection
     }
     fn rank_station(&self, songs: &[OnlineSong], tail: bool) -> Vec<OnlineSong> {
-        let taste = Taste::read(self);
+        let taste = Taste::read(self, &self.saved_recordings().0);
         let mut recent = Vec::new();
         if tail {
             for queued in self
@@ -509,7 +523,7 @@ impl AppState {
     pub(crate) fn fetch_discovery(&mut self, mode: Purpose, cx: &mut Context<Self>) {
         let providers = self.sources.selection.providers();
         if providers.is_empty() {
-            self.show_toast("请在设置中添加音乐源", self.palette().text_muted, cx);
+            self.show_toast(t("请在设置中添加音乐源", "Add a music source in Settings"), self.palette().text_muted, cx);
             return;
         }
         let studio = &mut self.studio;
@@ -534,7 +548,7 @@ impl AppState {
             .is_some_and(|w| w.tx.send(req).is_ok())
         {
             studio.pending = None;
-            studio.message = "推荐服务暂不可用".into();
+            studio.message = t("推荐服务暂不可用", "Recommendations are temporarily unavailable").into();
         }
         cx.notify();
     }
@@ -565,27 +579,27 @@ impl AppState {
         self.studio.pending = None;
         self.known.observe(&page.songs);
         self.studio.message = if page.songs.is_empty() {
-            "本次没有返回新歌，可尝试登录或切换平台".into()
+            t("本次没有返回新歌，可尝试登录或切换平台", "No new tracks. Try signing in or switching sources.").into()
         } else if !page.missing.is_empty() {
-            format!(
-                "{} 暂无结果，已合并其余平台",
+            crate::ui_format!(
+                "{} 暂无结果，已合并其余平台", "No results from {}. Other sources were combined.",
                 page.missing
                     .iter()
                     .map(|id| short(id))
                     .collect::<Vec<_>>()
-                    .join("、")
+                    .join(t("、", ", "))
             )
         } else {
-            format!("已获取 {} 首候选歌曲", page.songs.len())
+            crate::ui_format!("已获取 {} 首候选歌曲", "Tracks found · {}", page.songs.len())
         };
         if !page.editorial.is_empty() {
-            self.studio.message.push_str(" · 含主题选曲");
+            self.studio.message.push_str(t(" · 含主题选曲", " · Includes curated picks"));
         }
         if let Purpose::Related(artist) = &mode {
             if self.studio_seed().is_some_and(|p| &p.artist == artist) {
                 self.studio.related = page.songs;
             } else {
-                self.studio.message = "正在聆听的歌手已改变，请重新查找".into();
+                self.studio.message = t("正在聆听的歌手已改变，请重新查找", "The artist changed. Search again.").into();
             }
         } else if !page.songs.is_empty() {
             self.studio.daily = page.songs;
@@ -593,17 +607,17 @@ impl AppState {
         self.studio.refresh();
         if mode == Purpose::Start {
             if self.studio.start_guard != self.playback_generation {
-                self.studio.message = "当前歌曲已改变，已取消启动漫游".into();
+                self.studio.message = t("当前歌曲已改变，已取消启动漫游", "The current track changed. Mix canceled.").into();
             } else {
                 let songs = self.rank_station(&self.studio.daily, false);
                 if songs.is_empty() {
-                    self.studio.message = "尚未找到其他可播放歌曲，试试登录后再漫游".into();
+                    self.studio.message = t("尚未找到其他可播放歌曲，试试登录后再漫游", "No other playable tracks yet. Try signing in to start a mix.").into();
                 } else {
                     self.begin_station(songs, 0, false, true, cx);
                     self.studio.message = if page.editorial.is_empty() {
-                        "混合漫游已开启 · 自动续播"
+                        t("混合漫游已开启 · 自动续播", "Mix started · Autoplay on")
                     } else {
-                        "混合漫游 · 含公开曲库主题选曲"
+                        t("混合漫游 · 含公开曲库主题选曲", "Mix · Includes public catalog picks")
                     }
                     .into();
                 }

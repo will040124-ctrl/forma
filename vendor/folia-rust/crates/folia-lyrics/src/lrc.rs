@@ -19,26 +19,90 @@ struct Draft {
     text: String,
 }
 
+/// A positive LRC offset advances the displayed words. Apply it once to
+/// absolute timestamps, before estimating durations or matching readings.
+/// This is independent of a user's saved timing adjustment in the player.
+fn offset(content: &str) -> f64 {
+    text_lines(content).filter_map(|line| {
+        let tag = line.trim().strip_prefix('[')?.strip_suffix(']')?;
+        let (key, value) = tag.split_once(':')?;
+        if !key.trim().eq_ignore_ascii_case("offset") {
+            return None;
+        }
+        value.trim().parse::<i32>().ok()
+    }).next_back().map_or(0., |ms| -f64::from(ms) / 1000.)
+}
+
+/// Consecutive *leading* time tags repeat a line. Inline word tags, including
+/// files with an extra line-start marker before the first word, keep their
+/// original meaning. Bound expansion of very long repeated lines.
+fn prepared(content: &str, enhanced: bool) -> Vec<Draft> {
+    let delta = offset(content);
+    let mut result = Vec::new();
+    let mut repeat_budget = 2 * 1024 * 1024;
+    for line in text_lines(content).map(str::trim).filter(|v| !v.is_empty() && !is_metadata(v)) {
+        let mut rest = line;
+        let mut starts = Vec::new();
+        while let Some((when, body)) = rest.strip_prefix('[').and_then(|s| s.split_once(']')) {
+            let Some(time) = clock::parse_clock(when) else { break };
+            starts.push(time);
+            rest = body.trim_start();
+        }
+        if starts.len() > 1 && !rest.is_empty()
+            && (!enhanced || (clock::scan(rest, '[', ']').is_empty() && clock::scan(rest, '<', '>').is_empty()))
+        {
+            let text = rest.trim();
+            starts.sort_unstable_by(f64::total_cmp);
+            starts.dedup();
+            for (index, time) in starts.into_iter().enumerate() {
+                if index != 0 {
+                    let Some(remaining) = usize::checked_sub(repeat_budget, text.len() + 64) else { break };
+                    repeat_budget = remaining;
+                }
+                result.push(Draft {
+                    start: (time + delta).max(0.), end: None, words: vec![], text: text.to_owned(),
+                });
+            }
+            continue;
+        }
+        let Some(mut row) = (if enhanced { draft(line) } else { plain(line) }) else { continue };
+        if delta != 0. {
+            let shift = |t: f64| (t + delta).max(0.);
+            row.start = shift(row.start);
+            row.end = row.end.map(shift);
+            for word in &mut row.words {
+                word.start = shift(word.start);
+                word.end = word.end.map(shift);
+            }
+        }
+        result.push(row);
+    }
+    result.sort_by(|a, b| a.start.total_cmp(&b.start));
+    result
+}
+
+fn plain(line: &str) -> Option<Draft> {
+    let (start, text) = clock::leading(line)?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| Draft { start, text: text.to_owned(), words: vec![], end: None })
+}
+
 /// Reads an LRC-style alternate track; word tags are dropped and only line text and times are kept.
 pub fn entries(content: &str) -> Vec<Entry> {
-    let entries = text_lines(content)
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !is_metadata(line))
-        .filter_map(draft)
-        .filter(|draft| !draft.text.is_empty())
-        .map(|draft| Entry { start: draft.start, end: draft.end, text: draft.text })
-        .collect();
-    align::sorted(entries)
+    prepared(content, true).into_iter()
+        .filter(|row| !row.text.is_empty())
+        .map(|row| Entry { start: row.start, end: row.end, text: row.text })
+        .collect()
 }
 
 /// Plain LRC: one time per line, word times estimated from the text.
 pub fn parse(content: &str, translation: &str, romanization: &str) -> Lyrics {
-    let entries = align::sorted(text_lines(content).filter_map(simple).collect());
+    let entries = prepared(content, false);
     let lines = entries
         .iter()
         .enumerate()
         .map(|(index, entry)| {
-            let mut duration = entries.get(index + 1).map_or(5.0, |next| next.start - entry.start);
+            let mut duration = entries.get(index + 1).map_or(5.0, |next| (next.start - entry.start).max(0.05));
             let reading = entry.text.chars().count() as f64 * 0.5;
             if duration > reading + 2.0 && duration > 5.0 {
                 duration = reading + 2.0;
@@ -54,18 +118,15 @@ pub fn parse(content: &str, translation: &str, romanization: &str) -> Lyrics {
 /// Enhanced LRC: lines may carry word tags; untagged lines get estimated word times.
 pub fn parse_enhanced(content: &str, translation: &str, romanization: &str) -> Lyrics {
     let mut lyrics = Lyrics::default();
-    let mut drafts = Vec::new();
+    let drafts = prepared(content, true);
     for line in text_lines(content).map(str::trim).filter(|line| !line.is_empty()) {
         if let Some((key, value)) = metadata(line) {
             let slot = if key == "ti" { &mut lyrics.title } else { &mut lyrics.artist };
             if !value.is_empty() {
                 *slot = Some(value.to_owned());
             }
-        } else if let Some(draft) = draft(line) {
-            drafts.push(draft);
         }
     }
-    drafts.sort_by(|a, b| a.start.total_cmp(&b.start));
     lyrics.word_timed = drafts.iter().any(|draft| !draft.words.is_empty());
 
     let lines = drafts
@@ -120,7 +181,7 @@ fn draft(line: &str) -> Option<Draft> {
     {
         return Some(draft);
     }
-    simple(line).map(|entry| Draft { words: Vec::new(), start: entry.start, end: None, text: entry.text })
+    plain(line)
 }
 
 fn precise(content: &str, tags: &[Tag]) -> Option<Draft> {
@@ -147,12 +208,6 @@ fn precise(content: &str, tags: &[Tag]) -> Option<Draft> {
     let start = words.first().map_or(tags[0].time, |word| word.start);
     let end = words.last().and_then(|word| word.end);
     Some(Draft { words, start, end, text })
-}
-
-fn simple(line: &str) -> Option<Entry> {
-    let (start, text) = clock::leading(line)?;
-    let text = text.trim();
-    (!text.is_empty()).then(|| Entry { start, end: None, text: text.to_owned() })
 }
 
 fn strip_first_tag(line: &str) -> &str {

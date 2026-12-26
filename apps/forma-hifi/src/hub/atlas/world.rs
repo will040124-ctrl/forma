@@ -1,6 +1,6 @@
 //! Audio neighbourhoods. The geometry never depends on the current player,
 //! selection, scan completion order, cover art, or window dimensions.
-use super::Profile;
+use super::{Profile, tags};
 use std::collections::BTreeMap;
 
 pub(super) type Pt = [f32; 2];
@@ -16,13 +16,25 @@ pub(super) struct Entry {
 pub(super) struct Region {
     pub center: Pt,
     pub axes: Pt,
+    // Keep the canonical name stable for layout, matching and custom names.
     pub name: String,
+    pub default_en: Option<&'static str>,
+    pub source_count: Option<usize>,
     pub genre: Option<String>,
     pub anchors: Vec<u64>,
     pub bpm: Option<u16>,
     pub members: Vec<usize>,
     pub color: usize,
 }
+impl Region {
+    pub fn default_name(&self) -> &str {
+        match self.default_en {
+            Some(name) if crate::i18n::wide() => crate::i18n::text("", name),
+            _ => &self.name,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Default)]
 pub(super) struct World {
     pub regions: Vec<Region>,
@@ -37,12 +49,12 @@ fn vector(p: Profile) -> Voice {
         0.
     };
     [
-        p.energy * 1.18,
-        p.attacks * 0.97,
-        p.pulse * 0.54,
+        p.energy * 0.64,
+        p.attacks * 1.03,
+        p.pulse * 0.90,
         p.dynamics * 0.76,
         p.quiet * 0.78,
-        tempo * 0.39,
+        tempo * 0.73,
         p.bass * 1.08,
         p.brightness * 1.20,
     ]
@@ -229,38 +241,149 @@ fn genre(entries: &[Entry], ids: &[usize]) -> Option<String> {
 }
 
 // Keep the label distinct from actual genre tags and BPM metadata.
-fn title(mean: Voice, used: &[Region]) -> String {
+fn title(mean: Voice, used: &[Region]) -> (String, &'static str) {
     let available = |name: &str| !used.iter().any(|r| r.name == name);
     let [energy, attack, pulse, dynamic, quiet, tempo, bass, treble] = mean;
     let mut names = [
-        ("云汀", 0.78 - attack),
-        ("星雨屿", attack * 1.5 - 0.28),
-        ("潮生湾", pulse + attack * 0.45 - 0.15),
-        ("晴川", tempo + 0.23 + pulse * 0.41),
-        ("月泊", 0.15 - tempo * 1.7),
-        ("沉鲸海", bass * 1.5 - 0.39),
-        ("拾光岛", treble * 2.25),
-        ("回声岬", dynamic * 1.08),
-        ("薄雾洲", 0.92 - energy * 0.74),
-        ("焰火港", energy * 1.42 - 0.62),
-        ("空山", quiet * 1.7),
-        ("镜湖", 0.53 - dynamic * 0.6),
+        ("云汀", "Cloudbank", 0.78 - attack),
+        ("星雨屿", "Starfall", attack * 1.5 - 0.28),
+        ("潮生湾", "Tide Bay", pulse + attack * 0.45 - 0.15),
+        ("晴川", "Sun River", tempo + 0.23 + pulse * 0.41),
+        ("月泊", "Moon Bay", 0.15 - tempo * 1.7),
+        ("沉鲸海", "Whale Sea", bass * 1.5 - 0.39),
+        ("拾光岛", "Daybreak", treble * 2.25),
+        ("回声岬", "Echo Cape", dynamic * 1.08),
+        ("薄雾洲", "Mist Isle", 0.92 - energy * 0.74),
+        ("焰火港", "Fire Port", energy * 1.42 - 0.62),
+        ("空山", "Still Peak", quiet * 1.7),
+        ("镜湖", "Mirror Lake", 0.53 - dynamic * 0.6),
     ];
-    names.sort_by(|a, b| b.1.total_cmp(&a.1));
-    names.iter().find(|t| available(t.0)).unwrap().0.to_owned()
+    names.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let (name, english, _) = names.into_iter().find(|entry| available(entry.0)).unwrap();
+    (name.to_owned(), english)
+}
+
+struct Category {
+    name: String,
+    en: Option<&'static str>,
+    color: usize,
+    anchor: u64,
+}
+
+// The native renderer supports eight regions. Keep the long tail reachable
+// by tag filters. Never confuse it with tracks which have no tags at all.
+fn categorize(
+    entries: &[Entry],
+    tags: &tags::Index,
+    preferred: &[usize],
+    voices: &mut [Voice],
+) -> (Vec<Voice>, Vec<usize>, Vec<Category>) {
+    let mut freq = vec![0_usize; tags.tags.len()];
+    let mut missing = false;
+    let ids: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            let id = preferred
+                .iter()
+                .copied()
+                .find(|&id| tags.contains(entry.song, id))
+                .or_else(|| tags.primary(entry.song));
+            if let Some(id) = id {
+                freq[id] += 1;
+            } else {
+                missing = true;
+            }
+            id
+        })
+        .collect();
+    let mut sorted: Vec<_> = tags
+        .order
+        .iter()
+        .copied()
+        .filter(|&id| freq[id] > 0)
+        .collect();
+    sorted.sort_by_key(|&id| std::cmp::Reverse(freq[id]));
+    let limit = 8 - usize::from(missing);
+    let overflow = sorted.len() > limit;
+    sorted.truncate(limit - usize::from(overflow));
+    let mut categories: Vec<_> = sorted
+        .iter()
+        .map(|&id| {
+            let tag = &tags.tags[id];
+            Category {
+                name: tag.title.clone(),
+                en: tag.en,
+                color: tag.color,
+                anchor: tags::stable_id(&tag.key),
+            }
+        })
+        .collect();
+    if overflow {
+        categories.push(Category {
+            name: "更多标签".into(),
+            en: Some("More tags"),
+            color: 6,
+            anchor: tags::stable_id("\0more"),
+        });
+    }
+    if missing {
+        categories.push(Category {
+            name: "未标注".into(),
+            en: Some("Untagged"),
+            color: 7,
+            anchor: tags::stable_id("\0untagged"),
+        });
+    }
+    let mut groups = Vec::with_capacity(entries.len());
+    let mut means = vec![[0.; 8]; categories.len()];
+    let mut sizes = vec![0usize; categories.len()];
+    for (i, id) in ids.iter().enumerate() {
+        let k = id.map_or(categories.len() - 1, |id| {
+            sorted.iter().position(|&x| x == id).unwrap_or(sorted.len())
+        });
+        groups.push(k);
+        if entries[i].p.energy > 0. {
+            for (total, value) in means[k].iter_mut().zip(voices[i]) {
+                *total += value;
+            }
+            sizes[k] += 1;
+        }
+    }
+    for (m, n) in means.iter_mut().zip(sizes) {
+        *m = m.map(|v| v / n.max(1) as f32);
+    }
+    // Unmeasured tracks have no sound distance. Do not place them at the
+    // "quiet" extreme or use them in the tempo / sound averages.
+    for (i, voice) in voices.iter_mut().enumerate() {
+        if entries[i].p.energy <= 0. {
+            *voice = means[groups[i]];
+        }
+    }
+    (means, groups, categories)
 }
 
 impl World {
     pub fn locate(&self, i: usize) -> Option<(usize, Pt)> {
         self.points.get(i).copied().flatten()
     }
-    pub fn build(mut e: Vec<Entry>) -> Self {
+    pub fn build(e: Vec<Entry>) -> Self {
+        Self::layout(e, None)
+    }
+    pub fn tagged(e: Vec<Entry>, index: &tags::Index, preferred: &[usize]) -> Self {
+        Self::layout(e, Some((index, preferred)))
+    }
+    fn layout(mut e: Vec<Entry>, index: Option<(&tags::Index, &[usize])>) -> Self {
         if e.is_empty() {
             return Self::default();
         }
         e.sort_unstable_by_key(|x| x.song);
-        let voices: Vec<_> = e.iter().map(|s| vector(s.p)).collect();
-        let (means, groups) = cluster(&voices);
+        let mut voices: Vec<_> = e.iter().map(|s| vector(s.p)).collect();
+        let (means, groups, categories) = if let Some((tags, preferred)) = index {
+            categorize(&e, tags, preferred, &mut voices)
+        } else {
+            let (means, groups) = cluster(&voices);
+            (means, groups, vec![])
+        };
         let mut left: Vec<_> = (0..means.len()).filter(|j| groups.contains(j)).collect();
         let slots = anchors(left.len());
         let mut regions: Vec<Region> = Vec::new();
@@ -270,25 +393,45 @@ impl World {
         let mut prev = None;
         for (k, center) in slots.iter().copied().enumerate() {
             let cost = |j: usize| prev.map_or(drive(means[j]), |v| dist(means[j], v));
-            let pos = (0..left.len())
-                .min_by(|&i, &j| cost(left[i]).total_cmp(&cost(left[j])))
-                .unwrap();
+            let pos = if !categories.is_empty() {
+                0
+            } else {
+                (0..left.len())
+                    .min_by(|&i, &j| cost(left[i]).total_cmp(&cost(left[j])))
+                    .unwrap()
+            };
             let j = left.remove(pos);
             let m = means[j];
             prev = Some(m);
             let mut ids: Vec<_> = (0..e.len()).filter(|&i| groups[i] == j).collect();
             ids.sort_by(|&a, &b| dist(voices[a], m).total_cmp(&dist(voices[b], m)));
-            let name = title(m, &regions);
-            let genre = genre(&e, &ids);
+            let category = categories.get(j);
+            let (name, english, color, genre) = if let Some(c) = category {
+                (c.name.clone(), c.en, c.color, None)
+            } else {
+                let (name, english) = title(m, &regions);
+                (
+                    name,
+                    Some(english),
+                    [0, 1, 2, 3, 4, 2, 0, 1][k],
+                    genre(&e, &ids),
+                )
+            };
             // Save a small, deterministic sample of the nearest distinct
             // recordings. A cover, path, song index or island slot can change.
             let mut anchors = Vec::new();
-            for &i in &ids {
-                let id = e[i].p.recording;
-                if id != 0 && !anchors.contains(&id) {
-                    anchors.push(id);
-                    if anchors.len() == 32 {
-                        break;
+            if let Some(c) = category {
+                // A genre name follows its tag across reordering and filters.
+                // Keep the acoustic district's custom name in its own domain.
+                anchors.push(c.anchor);
+            } else {
+                for &i in &ids {
+                    let id = e[i].p.recording;
+                    if id != 0 && !anchors.contains(&id) {
+                        anchors.push(id);
+                        if anchors.len() == 32 {
+                            break;
+                        }
                     }
                 }
             }
@@ -337,11 +480,13 @@ impl World {
                 center,
                 axes,
                 name,
+                default_en: english,
+                source_count: None,
                 genre,
                 anchors,
                 bpm,
                 members,
-                color: [0, 1, 2, 3, 4, 2, 0, 1][k],
+                color,
             });
         }
         Self {
@@ -367,6 +512,69 @@ mod tests {
             },
             genre: None,
         }
+    }
+
+    #[test]
+    fn matching_levels_still_separate_styles_and_keep_the_long_tail_and_untagged() {
+        let mut index = tags::Index::default();
+        let mut entries = Vec::new();
+        for (i, genre) in [
+            "爵士",
+            "Jazz",
+            "Rock",
+            "摇滚",
+            "Folk",
+            "Pop",
+            "Classical",
+            "Electronic",
+            "Soul",
+            "Blues",
+            "Hip-Hop",
+            "Unknown",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            index.push(&[], None, Some(genre));
+            entries.push(song(i, 0.35, 0.2));
+        }
+        index.finish();
+        let world = World::tagged(entries, &index, &[]);
+        assert_eq!(world.regions.len(), 8);
+        assert_eq!(world.count, 12);
+        assert_eq!(world.locate(0).unwrap().0, world.locate(1).unwrap().0);
+        assert_ne!(world.locate(0).unwrap().0, world.locate(2).unwrap().0);
+        assert!(
+            world
+                .regions
+                .iter()
+                .any(|r| r.default_en == Some("More tags") && r.members.len() == 3)
+        );
+        assert!(
+            world
+                .regions
+                .iter()
+                .any(|r| r.default_en == Some("Untagged") && r.members == [11])
+        );
+        assert!(world.points.iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn unanalysed_tracks_follow_the_requested_secondary_tag_without_a_fake_tempo() {
+        let mut index = tags::Index::default();
+        index.push(&["Night".into()], None, Some("Rock"));
+        index.finish();
+        let map = World::tagged(
+            vec![Entry {
+                song: 0,
+                p: Profile::default(),
+                genre: None,
+            }],
+            &index,
+            &[index.id("night").unwrap()],
+        );
+        assert_eq!(map.regions[0].name, "Night");
+        assert!(map.regions[0].bpm.is_none());
     }
 
     #[test]

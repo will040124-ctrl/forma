@@ -46,11 +46,45 @@ fn shade(color: Rgba, amount: f32) -> Rgba {
     Rgba { r: channel(color.r), g: channel(color.g), b: channel(color.b), ..color }
 }
 
+/// Match the app's navigation response. Keep GPUI's velocity-preserving
+/// retargeting, with no oscillation at either end of a track.
+pub(crate) fn selection_spring() -> gpui::SpringConfig {
+    let spring = forma_motion::MotionPreset::Precision.spring_from(0.).with_critical_damping();
+    gpui::SpringConfig::new(spring.stiffness, spring.damping, spring.mass)
+}
+
 pub(crate) fn spring_playback(reduced: bool) -> SpringPlayback {
     if reduced {
         SpringPlayback::Completed
     } else {
         SpringPlayback::Running
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+
+    #[test]
+    fn selection_motion_can_reverse_without_bounce_or_frame_rate_drift() {
+        let config = selection_spring();
+        assert!((config.canonical().1 - 1.).abs() < 1e-5);
+        let mut reference = gpui::SpringState::default();
+        for target in [1., 0., 1., 0.] {
+            let start = reference;
+            reference = config.step(start, target, 1. / 12.);
+            for fps in [60, 120, 144] {
+                let mut state = start;
+                for _ in 0..fps / 12 {
+                    state = config.step(state, target, 1. / fps as f32);
+                    assert!((0.0..=1.0).contains(&state.position));
+                }
+                assert!((reference.position - state.position).abs() < 1e-5);
+                assert!((reference.velocity - state.velocity).abs() < 1e-4);
+            }
+        }
+        assert!(matches!(spring_playback(true), SpringPlayback::Completed));
+        assert!(matches!(spring_playback(false), SpringPlayback::Running));
     }
 }
 

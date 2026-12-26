@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust edition 2024 / stable MSVC Windows；`gpui-pre =0.3.14`（vendor patch）；`symphonia =0.6.1`（MPL-2.0）、`wasapi =0.28`（MIT）、`lofty =0.25`（MIT/Apache）、`realfft =3.5`（MIT）、`image =0.25`；forma-ui 全层组件。
 
-**Spec:** 设计示意 [docs/hifi-mockup.html](../../hifi-mockup.html)（空间/材质/动效交互原型）；约束来自 [docs/design-usage.md](../../design-usage.md) 与 [docs/library-usage.md](../../library-usage.md)。
+原计划参考的本地设计稿为 `docs/hifi-mockup.html`、`docs/design-usage.md` 和 `docs/library-usage.md`。当前公开版的控件示例见[控件库](../../../apps/forma-showcase)。
 
 ## Global Constraints
 

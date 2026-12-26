@@ -1,23 +1,34 @@
 use std::rc::Rc;
 
+use forma_material::SurfaceMaterial;
 use forma_theme::ControlPalette;
 use gpui::{
-    App, Context, ElementId, Entity, FocusHandle, MouseButton, MouseDownEvent, Render, Role,
-    Window, div, prelude::*, px, rgb, rgba,
+    AnimationExt, App, Context, ElementId, Entity, FocusHandle, MouseButton, Render, Role,
+    SpringAnimation, Window, div, prelude::*, px, rgb, rgba,
 };
 
+use crate::feedback::interaction;
 use crate::icon::{Icon, IconKind};
-use crate::support::{sub_id, well_finish};
-use crate::text_input::TextInput;
+use crate::support::{selection_spring, spring_playback, sub_id};
+use crate::text_input::{TextInput, field_well};
+use crate::{ControlFeedback, ControlLanguage, ReliefKind, ReliefMotion};
+
+// Reserve the same text viewport for every finish, focus and loading state.
+const SEARCH_CHROME: f32 = 13. + 9. + 17. + 2. * 7. + 24.;
+const RADIUS: f32 = 10.;
 
 /// Search field built on `TextInput`: a quiet leading mark, the input, and a
 /// clear affordance. Editing and IME stay in the inner `TextInput`.
 pub struct SearchInput {
     id: ElementId,
     input: Entity<TextInput>,
+    clear_focus: FocusHandle,
     palette: ControlPalette,
     width: f32,
     query: String,
+    material: SurfaceMaterial,
+    reduced: bool,
+    activity: f32,
     on_change: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
 }
 
@@ -35,7 +46,7 @@ impl SearchInput {
         let input = cx.new(|cx| {
             TextInput::new(sub_id(&id, "input"), placeholder, palette, cx)
                 .frameless(true)
-                .width(width - 66.0)
+                .width(width - SEARCH_CHROME)
         });
         input.update(cx, |input, _cx| {
             input.set_on_change(move |text, window, cx| {
@@ -51,10 +62,28 @@ impl SearchInput {
         Self {
             id,
             input,
+            clear_focus: cx.focus_handle().tab_stop(true),
             palette,
             width,
             query: String::new(),
+            material: SurfaceMaterial::CeramicMatte,
+            reduced: false,
+            activity: 0.,
             on_change: None,
+        }
+    }
+
+    /// Use a translucent seat when mounted on a glass host.
+    pub fn flat(mut self) -> Self {
+        self.material = SurfaceMaterial::DewFrost;
+        self
+    }
+
+    pub fn set_surface(&mut self, material: SurfaceMaterial, reduced: bool, cx: &mut Context<Self>) {
+        if self.material != material || self.reduced != reduced {
+            self.material = material;
+            self.reduced = reduced;
+            cx.notify();
         }
     }
 
@@ -77,11 +106,31 @@ impl SearchInput {
         self.input.read(cx).is_composing()
     }
 
+    /// Preserve the live editor when switching languages.
+    pub fn set_placeholder(&mut self, label: &'static str, cx: &mut Context<Self>) {
+        if self.input.read(cx).placeholder().as_ref() != label {
+            self.input.update(cx, |input, cx| input.set_placeholder(label, cx));
+            cx.notify();
+        }
+    }
+
     pub fn set_palette(&mut self, palette: ControlPalette, cx: &mut Context<Self>) {
-        if self.palette == palette { return; }
+        if self.palette == palette {
+            return;
+        }
         self.palette = palette;
-        self.input.update(cx, |input, cx| input.set_palette(palette, cx));
+        self.input
+            .update(cx, |input, cx| input.set_palette(palette, cx));
         cx.notify();
+    }
+
+    /// Loading brightens the lens. Ignore phase-only updates from the host.
+    pub fn set_activity(&mut self, amount: f32, _phase: f32, cx: &mut Context<Self>) {
+        let next = if amount.is_finite() { amount.clamp(0., 1.) } else { 0. };
+        if next != self.activity {
+            self.activity = next;
+            cx.notify();
+        }
     }
 
     pub fn set_width(&mut self, width: f32, cx: &mut Context<Self>) {
@@ -90,15 +139,13 @@ impl SearchInput {
             return;
         }
         self.width = width;
-        self.input
-            .update(cx, |input, cx| input.set_width((self.width - 66.0).max(80.0), cx));
+        self.input.update(cx, |input, cx| {
+            input.set_width((self.width - SEARCH_CHROME).max(80.0), cx)
+        });
         cx.notify();
     }
 
-    pub fn set_on_change(
-        &mut self,
-        handler: impl Fn(&str, &mut Window, &mut App) + 'static,
-    ) {
+    pub fn set_on_change(&mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) {
         self.on_change = Some(Rc::new(handler));
     }
 
@@ -127,7 +174,7 @@ impl SearchInput {
 
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Sending the child's change callback here would borrow this same
-        // SearchInput again while its clear button is handling mouse-down.
+        // SearchInput again while its clear button is handling activation.
         self.input
             .update(cx, |input, cx| input.clear_silent(window, cx));
         self.query.clear();
@@ -141,11 +188,20 @@ impl SearchInput {
 impl Render for SearchInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let elevation = palette.elevation();
+        let material = self.material;
         let input = self.input.clone();
         let focused_handle = self.input.read(cx).focus_handle();
         let is_focused = focused_handle.is_focused(window);
+        let error = self.input.read(cx).has_error();
         let show_clear = !self.query.is_empty();
+        let clear_motion = ReliefMotion::default();
+        let reduced = self.reduced || cx.reduce_motion();
+        let clear_label = match crate::control_language() {
+            ControlLanguage::Chinese => "清空搜索",
+            ControlLanguage::English => "Clear search",
+            ControlLanguage::Japanese => "検索をクリア",
+            ControlLanguage::German => "Suche leeren",
+        };
         let focus_on_click = focused_handle.clone();
 
         div()
@@ -153,78 +209,177 @@ impl Render for SearchInput {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(7.0))
             .w(px(self.width))
             .h(px(36.0))
-            .pl(px(12.0))
-            .pr(px(8.0))
-            .rounded_full()
-            .bg(if is_focused {
-                rgba(elevation.cap_bg).into()
-            } else {
-                well_finish(rgba(elevation.well_bg), false)
-            })
-            .border_1()
-            .border_color(if is_focused {
-                rgb(palette.accent)
-            } else {
-                rgba(elevation.cap_border)
-            })
-            .hover(move |style| {
-                if is_focused {
-                    style
-                } else {
-                    style.bg(well_finish(rgba(elevation.well_hover), false))
+            .pl(px(13.0))
+            .pr(px(9.0))
+            .relative()
+            .rounded(px(RADIUS))
+            .child(interaction(is_focused, reduced, move |b, state, w| {
+                let well = field_well(!palette.is_dark(), material, state.hover, state.selection);
+                forma_gpui::paint_surface_inset(w, b, RADIUS, well);
+                if error || state.selection > 0.001 {
+                    let ring = if error {
+                        rgb(palette.error)
+                    } else {
+                        rgb(palette.focus_ring).opacity(0.82 * state.selection)
+                    };
+                    w.paint_quad(
+                        gpui::outline(b, ring, Default::default()).corner_radii(px(RADIUS)),
+                    );
                 }
-            })
+            }))
             .role(Role::SearchInput)
-            .aria_label("搜索")
+            .aria_label(self.input.read(cx).placeholder().clone())
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 focus_on_click.focus(window, cx);
             })
             .child(
                 Icon::builtin(
                     IconKind::Search,
-                    14.0,
+                    17.0,
                     if is_focused {
                         palette.accent
                     } else {
                         palette.glass_text_muted()
                     },
                 )
-                .alpha(if is_focused { 1.0 } else { 0.85 })
+                .alpha(0.82 + 0.18 * self.activity)
                 .into_element(),
             )
             .child(div().flex_1().min_w_0().overflow_hidden().child(input))
-            .when(show_clear, |row| {
-                row.child(
-                    div()
-                        .id(sub_id(&self.id, "clear"))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(20.0))
-                        .h(px(20.0))
-                        .rounded_full()
-                        .bg(rgba(elevation.well_hover))
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(rgba(elevation.cap_border)))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(
-                                move |this: &mut SearchInput,
-                                      _: &MouseDownEvent,
-                                      window: &mut Window,
-                                      cx: &mut Context<SearchInput>| {
+            // Keep the text viewport fixed. Only the glyph fades out. An empty
+            // search has no clear target, tab stop or pressed state.
+            .child(
+                div()
+                    .id(sub_id(&self.id, "clear"))
+                    .relative()
+                    .flex_none()
+                    .size(px(24.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(rgba(0))
+                    .when(show_clear, |button| {
+                        button
+                            .role(Role::Button)
+                            .aria_label(clear_label)
+                            .track_focus(&self.clear_focus)
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .block_mouse_except_scroll()
+                            .focus_visible(move |s| s.border_color(rgb(palette.focus_ring)))
+                            .relief_feedback_with_focus(
+                                palette,
+                                false,
+                                reduced,
+                                ReliefKind::Inscription,
+                                clear_motion.clone(),
+                                &self.clear_focus,
+                            )
+                            // GPUI activates a focused button on key-up. Don't
+                            // let the same key-down also open a search result.
+                            .on_key_down(|event, _, cx| {
+                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                                     cx.stop_propagation();
-                                    this.clear(window, cx);
-                                    focused_handle.focus(window, cx);
-                                },
+                                }
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.clear(window, cx);
+                                focused_handle.focus(window, cx);
+                            }))
+                    })
+                    .child(
+                        div()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                clear_motion.wrap(
+                                    Icon::builtin(IconKind::Close, 13., palette.text_muted)
+                                        .relief(clear_motion.clone(), palette)
+                                        .into_element(),
+                                ),
+                            )
+                            .with_spring(
+                                sub_id(&self.id, "clear-visibility"),
+                                SpringAnimation::new(selection_spring())
+                                    .to(if show_clear { 1.0_f32 } else { 0.0 })
+                                    .playback(spring_playback(reduced))
+                                    .with_epsilon(0.01),
+                                |glyph, alpha| glyph.opacity(alpha.clamp(0., 1.)),
                             ),
-                        )
-                        .child(Icon::builtin(IconKind::Close, 10.5, palette.text_muted).into_element()),
-                )
-            })
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{InputEvent, KeyUpEvent, Keystroke, TestAppContext, size};
+
+    #[test]
+    fn focus_deepens_the_inner_edge_without_covering_the_backdrop() {
+        for light in [false, true] {
+            for material in SurfaceMaterial::ALL {
+                let rest = field_well(light, material, 0., 0.);
+                let over = field_well(light, material, 1., 0.);
+                let focus = field_well(light, material, 0., 1.);
+                assert!(rest.occlusion < over.occlusion && over.occlusion < focus.occlusion);
+                assert!(focus.coverage < rest.coverage && over.coverage < 0.21);
+                assert_eq!(focus, field_well(light, material, 1., 1.));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn search_finish_preserves_editor_focus_and_keyboard_clear(cx: &mut TestAppContext) {
+        let win = cx.open_window(size(px(360.), px(110.)), |_, cx| {
+            SearchInput::new(
+                "test:search-finish".into(),
+                "搜索",
+                ControlPalette::LIGHT,
+                cx,
+            )
+            .flat()
+        });
+        win.update(cx, |field, w, cx| {
+            field.focus_handle(cx).focus(w, cx);
+            field.set_query("海岸", cx);
+            field.set_activity(1., 2., cx);
+            field.set_surface(SurfaceMaterial::DichroicOpal, true, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        win.update(cx, |field, w, cx| {
+            assert!(field.focus_handle(cx).is_focused(w));
+            // A loading search must not reintroduce a line across the field.
+            assert!(
+                w.debug_path_bounds()
+                    .iter()
+                    .all(|b| b.size.width < px(220.))
+            );
+            w.focus_next(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes(win.into(), "enter");
+        let any: gpui::AnyWindowHandle = win.into();
+        any.update(cx, |_, w, cx| {
+            let up = KeyUpEvent {
+                keystroke: Keystroke::parse("enter").unwrap(),
+            };
+            w.dispatch_event(up.to_platform_input(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        win.update(cx, |field, w, cx| {
+            assert!(field.value().is_empty());
+            assert!(field.focus_handle(cx).is_focused(w));
+        })
+        .unwrap();
     }
 }

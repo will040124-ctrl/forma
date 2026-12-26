@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::Track;
 use crate::scan::{read_track_metadata, scan_inner};
 
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 
 /// A previous source that left the catalogue. The UI retains unresolved
 /// entries until the file comes back or its replacement is confirmed.

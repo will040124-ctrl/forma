@@ -8,6 +8,27 @@ mod tests {
     use std::sync::mpsc;
 
     #[gpui::test]
+    fn scoped_source_search_never_switches_accounts_or_forwards_a_local_query(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let app = cx.new(|cx| AppState::new(cx, root.path().to_owned()));
+        app.update(cx, |s, cx| {
+            s.sources.selection.select("qq");
+            s.search = "private local query".into();
+            s.search_input.update(cx, |field, cx| field.set_query("private local query", cx));
+            s.search_source("not-added", cx);
+            assert!(!s.search_open);
+            assert_eq!(s.search, "private local query");
+            let generation = s.sources.generation;
+            s.search_source("netease", cx);
+            assert_eq!(s.sources.active(), "qq");
+            assert_eq!(s.sources.generation, generation);
+            assert_eq!(s.results.single.as_deref(), Some("netease"));
+            assert_eq!(s.search_scope, SearchScope::Online);
+            assert!(s.search.is_empty() && s.search_input.read(cx).value().is_empty());
+        });
+    }
+
+    #[gpui::test]
     fn sync_rebinds_details_and_ignores_late_errors(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let app = cx.new(|cx| AppState::new(cx, root.path().to_owned()));
@@ -195,18 +216,53 @@ impl AppState {
         )
     }
 
-    pub(crate) fn search_source(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn search_source(&mut self, provider: &str, cx: &mut Context<Self>) {
+        if self.sources.pending.is_some()
+            || !self.sources.selection.added.iter().any(|id| id == provider)
+        {
+            return;
+        }
+        // Do not send a previous (possibly local) search to a different service.
+        self.search.clear();
+        self.search_input.update(cx, |field, cx| field.set_query("", cx));
         self.open_search_from(false, cx);
         self.search_scope = SearchScope::Online;
-        self.results.single = Some(self.sources.active().to_owned());
+        self.results.single = Some(provider.to_owned());
         self.search_changed(cx);
     }
     pub(crate) fn persist_sources(&mut self) {
         if let Some(dir) = app_profile_dir() {
             if self.sources.selection.save(&dir).is_err() {
-                self.sources.message = Some("本次更改仅在当前窗口生效，音源设置未能保存".into());
+                self.sources.message = Some(crate::i18n::text("本次更改仅在当前窗口生效，音源设置未能保存", "Source settings couldn’t be saved. Changes apply only to this window.").into());
             }
         }
+    }
+    pub(crate) fn change_source_priority(&mut self, provider: Option<&str>, cx: &mut Context<Self>) {
+        if self.sources.pending.is_some() {
+            return;
+        }
+        if let Some(id) = provider {
+            if !self.sources.selection.raise(id) {
+                return;
+            }
+        } else {
+            self.sources.selection.ordered = false;
+        }
+        self.priority_changed(cx);
+    }
+    pub(crate) fn position_source(&mut self, provider: &str, destination: usize, cx: &mut Context<Self>) {
+        if self.sources.pending.is_none() && self.sources.selection.move_to(provider, destination) {
+            self.priority_changed(cx);
+        }
+    }
+    fn priority_changed(&mut self, cx: &mut Context<Self>) {
+        self.persist_sources();
+        self.studio.favorites_changed();
+        if self.search_open && self.results.single.is_none() {
+            self.search_generation = self.search_generation.wrapping_add(1);
+            self.commit_search(cx);
+        }
+        cx.notify();
     }
     fn send_source(&mut self, action: SourceAction) {
         let generation = self.sources.generation;
@@ -221,13 +277,13 @@ impl AppState {
             return;
         };
         self.sources.collection_load = CollectionLoad::Loading;
-        self.online_status = "正在加载歌单…".into();
+        self.online_status = crate::i18n::text("正在加载歌单…", "Loading playlist…").into();
         if !self
             .netease
             .as_ref()
             .is_some_and(|worker| worker.tx.send(Req::OpenCollection(key)).is_ok())
         {
-            self.sources.collection_load = CollectionLoad::Failed("音乐源服务不可用".into());
+            self.sources.collection_load = CollectionLoad::Failed(crate::i18n::text("音乐源服务不可用", "Music service unavailable").into());
         }
     }
 
@@ -252,7 +308,7 @@ impl AppState {
             return;
         };
         let list = &home.lists[slot];
-        self.online_title.clone_from(&list.name);
+        self.online_title = list.display_name().to_owned();
         self.online_sel = None;
         match list.kind {
             netease::ListKind::Daily => self.online_songs.clone_from(&home.daily),
@@ -265,6 +321,7 @@ impl AppState {
     }
 
     pub(super) fn clear_source_views(&mut self) {
+        self.cancel_playlist_repair();
         self.sources.sync = SyncStatus::Idle;
         self.sources.collection_key = None;
         self.sources.collection_load = CollectionLoad::Ready;
@@ -285,9 +342,9 @@ impl AppState {
         self.sources.confirm = None;
         self.sources.message = None;
         self.online_status = if self.sources.active().is_empty() {
-            "尚未添加音乐源".into()
+            crate::i18n::text("尚未添加音乐源", "No music sources added").into()
         } else {
-            format!("登录{}后同步歌单", self.sources.name())
+            crate::ui_format!("登录{}后同步歌单", "Sign in to {} to sync playlists", self.sources.name())
         };
         self.login_status = self.online_status.clone();
         self.search_debounce = None;
@@ -314,7 +371,7 @@ impl AppState {
         self.persist_sources();
         self.sources.next_generation();
         if self.sources.current().is_some() {
-            self.login_status = "正在检查登录状态…".into();
+            self.login_status = crate::i18n::text("正在检查登录状态…", "Checking sign-in status…").into();
         }
         self.send_source(SourceAction::Select);
         if self.search_open {
@@ -339,10 +396,13 @@ impl AppState {
         }
         self.sources.confirm = None;
         self.sources.pending = Some(action);
+        self.cancel_playlist_repair();
+        let provider = self.sources.active();
+        let _ = self.downloads.pause_matching(|job| job.target.provider() == provider);
         self.sources.next_generation();
         self.login_qr = None;
         self.sources.waiting_for_code = false;
-        self.login_status = "正在退出账号…".into();
+        self.login_status = crate::i18n::text("正在退出账号…", "Signing out…").into();
         self.send_source(SourceAction::Logout);
         cx.notify();
     }
@@ -363,9 +423,9 @@ impl AppState {
             }
             self.login_confirmed = false;
             self.login_status = if self.sources.active().is_empty() {
-                "请选择一个音乐源".into()
+                crate::i18n::text("请选择一个音乐源", "Choose a music source").into()
             } else {
-                "未登录".into()
+                crate::i18n::text("未登录", "Signed out").into()
             };
         }
     }
@@ -396,7 +456,7 @@ impl AppState {
             self.sources.sync = SyncStatus::Loading;
             self.send_source(SourceAction::Sync);
         } else {
-            self.login_status = "正在获取二维码…".into();
+            self.login_status = crate::i18n::text("正在获取二维码…", "Loading QR code…").into();
             self.sources.waiting_for_code = true;
             self.sources.next_generation();
             self.send_source(SourceAction::StartQr);
@@ -408,7 +468,7 @@ impl AppState {
         if !self.login_confirmed && (self.sources.waiting_for_code || self.login_qr.is_some()) {
             self.sources.next_generation();
             self.send_source(SourceAction::CancelQr);
-            self.login_status = "未登录".into();
+            self.login_status = crate::i18n::text("未登录", "Signed out").into();
         }
         self.sources.waiting_for_code = false;
         self.login_qr = None;
@@ -422,7 +482,7 @@ impl AppState {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("选择本地 LX 脚本".into()),
+            prompt: Some(crate::i18n::text("选择本地 LX 脚本", "Choose a local LX script").into()),
         });
         cx.spawn_in(window, async move |weak, cx| {
             let Ok(Ok(Some(paths))) = selected.await else {
@@ -441,7 +501,7 @@ impl AppState {
                     s.sources.pending_file = Some(path);
                 } else {
                     s.sources.pending_file = None;
-                    s.sources.plugins.message = Some("请选择 .js 格式的本地 LX 音源插件".into());
+                    s.sources.plugins.message = Some(crate::i18n::text("请选择 .js 格式的本地 LX 音源插件", "Select an LX source plugin saved as a .js file").into());
                 }
                 cx.notify();
             });

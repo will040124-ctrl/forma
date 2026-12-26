@@ -16,6 +16,8 @@ pub(crate) struct PlaybackMotion {
     pub acoustic: MotionValue,
     metadata: MotionValue,
     artwork: MotionValue,
+    photo: MotionValue,
+    developing: Option<Sleeve>,
     song: u64,
     requested: Option<(u64, f32)>,
     direction: f32,
@@ -28,12 +30,14 @@ pub(crate) struct PlaybackMotion {
 
 impl Default for PlaybackMotion {
     fn default() -> Self {
-        let spring = |initial, preset| MotionValue::new(initial, preset).with_bounded_spring();
+        let spring = |initial, preset| MotionValue::new(initial, preset).with_critical_damping();
         Self {
-            button: spring(0.0, MotionPreset::Tactile),
+            button: spring(0.0, MotionPreset::Precision),
             acoustic: crate::hub::navigation::transition(0.0),
             metadata: spring(1.0, MotionPreset::Focus),
             artwork: spring(1.0, MotionPreset::Natural),
+            photo: spring(1., MotionPreset::Precision),
+            developing: None,
             song: 0,
             requested: None,
             direction: 1.0,
@@ -75,7 +79,17 @@ impl PlaybackMotion {
             (None, None) => print != self.print,
             _ => true,
         };
-        if new_art {
+        let developed = !changed && self.current.is_none() && self.print.is_some()
+            && cover.is_some() && print.is_none();
+        if developed {
+            // The bitmap can arrive halfway through a horizontal skip. Give
+            // it a separate opacity clock; do not reset the sleeve's position.
+            self.developing = self.print.take();
+            self.photo.jump_to(0.);
+            self.current = cover;
+        } else if new_art {
+            self.developing = None;
+            self.photo.jump_to(1.);
             let reversing = changed
                 && !self.artwork.is_settled()
                 && (self
@@ -89,7 +103,7 @@ impl PlaybackMotion {
                 // preserves both positions even if the user reverses mid-frame.
                 self.outgoing = self.current.take();
                 self.previous_print = self.print.take();
-                self.artwork.jump_to(1.0 - self.artwork.value());
+                self.artwork.complement();
                 self.artwork_direction = -self.artwork_direction;
             } else if changed || self.artwork.is_settled() || self.current.is_some() {
                 // If a third song arrives early, keep the dominant sleeve moving.
@@ -118,10 +132,14 @@ impl PlaybackMotion {
             (&mut self.acoustic, if acoustic { 1.0 } else { 0.0 }),
             (&mut self.metadata, 1.0),
             (&mut self.artwork, 1.0),
+            (&mut self.photo, 1.0),
         ] {
             spring.set_reduced(reduced);
             spring.retarget(target);
             moving |= spring.step(dt);
+        }
+        if self.photo.is_settled() || changed {
+            self.developing = None;
         }
         if self.artwork.is_settled() {
             self.outgoing = None;
@@ -192,6 +210,8 @@ impl AppState {
                     Self::cover_finish(art, size, radius, palette)
                 })
         };
+        let incoming_size = side * (0.93 + 0.07 * t);
+        let incoming_x = travel * (1. - t);
         div()
             .relative()
             .size(px(slot))
@@ -206,12 +226,15 @@ impl AppState {
                     vec![],
                 ))
             })
+            .when_some(m.developing, |d, sleeve| {
+                d.child(layer(None, Some(sleeve), incoming_size, incoming_x, alpha(t), vec![]))
+            })
             .child(layer(
                 m.current.clone(),
                 m.print,
-                side * (0.93 + 0.07 * t),
-                travel * (1.0 - t),
-                alpha(t),
+                incoming_size,
+                incoming_x,
+                alpha(t) * if m.developing.is_some() { m.photo.value() } else { 1. },
                 shadow,
             ))
     }
@@ -220,6 +243,26 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_cover_develops_inside_the_moving_slot_and_drops_the_print() {
+        let mut m = PlaybackMotion::default();
+        let a = Sleeve::new("A","",false);
+        let b = Sleeve::new("B","",false);
+        let art = crate::visual::rgba_to_render_image(&[22, 32, 42, 255], 1, 1).unwrap();
+        m.update(1,None,Some(a),true,false,true,0.);
+        m.update(2,None,Some(b),true,false,false,0.06);
+        let before = (m.artwork.value(),m.artwork.velocity());
+        m.update(2,Some(art.clone()),None,true,false,false,0.);
+        assert_eq!(before,(m.artwork.value(),m.artwork.velocity()));
+        assert_eq!(m.developing,Some(b));
+        assert_eq!(m.photo.value(),0.);
+        m.update(2,Some(art.clone()),None,true,false,false,0.04);
+        assert!((0.0..1.0).contains(&m.photo.value()));
+        m.update(3,None,Some(a),true,false,true,0.);
+        assert!(m.developing.is_none() && m.current.is_none() && m.outgoing.is_none());
+        assert_eq!(m.photo.value(),1.);
+    }
 
     #[test]
     fn reversing_a_skip_keeps_the_visible_artwork_in_position() {
@@ -232,12 +275,15 @@ mod tests {
         }
         let t = m.artwork.value();
         assert!(t > 0.0 && t < 1.0);
+        let speed = m.artwork.velocity();
+        assert!(speed > 0.);
         m.stepped(1, -1);
         m.update(1, Some(a.clone()), None, true, false, false, 0.0);
         assert!(Arc::ptr_eq(m.outgoing.as_ref().unwrap(), &b));
         assert!(Arc::ptr_eq(m.current.as_ref().unwrap(), &a));
         assert_eq!(m.artwork_direction, -1.0);
         assert!((m.artwork.value() - (1.0 - t)).abs() < 0.001);
+        assert_eq!(m.artwork.velocity(), -speed);
         m.update(1, Some(a), None, false, false, true, 0.01);
         assert!(m.outgoing.is_none());
     }
@@ -287,10 +333,16 @@ mod tests {
             m.update(2, None, None, true, true, false, dt);
         }
         let before = m.acoustic.value();
+        let velocity = m.acoustic.velocity();
         assert!(before > 0.0 && before < 1.0);
         m.stepped(1, -1);
-        m.update(1, None, None, false, false, false, dt);
-        assert!(m.acoustic.value() < before);
+        m.update(1, None, None, false, false, false, 0.);
+        assert_eq!(m.acoustic.value(), before);
+        assert_eq!(m.acoustic.velocity(), velocity);
+        for _ in 0..9 {
+            m.update(1, None, None, false, false, false, dt);
+        }
+        assert!(m.acoustic.value() < before && m.acoustic.velocity() < 0.);
         assert_eq!(m.direction, -1.0);
         m.update(3, None, None, true, false, true, dt);
         assert_eq!(m.direction, 1.0);
