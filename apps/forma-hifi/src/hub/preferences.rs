@@ -654,6 +654,9 @@ impl AppState {
         // Its owner clears the input when the actual profile changes.
         self.reveal_device_profiles = false;
         self.cancel_eq_drag();
+        for drag in &self.glass_drags {
+            drag.set(false);
+        }
         self.settings_section = index;
         cx.notify();
     }
@@ -1024,20 +1027,51 @@ impl AppState {
             ));
         #[cfg(windows)]
         {
-            background = background.child(self.pref_row("backdrop", cx).child(item(
+            let desktop_label = tr("透出桌面", "Show desktop through window");
+            let blur_label = tr("桌面模糊", "Blur desktop");
+            let side_by_side = row_width >= 2. * key_legend_width(window, [desktop_label, blur_label]) + 204.;
+            let desktop = self.pref_row("backdrop", cx).child(item(
                 p,
-                tr("透出桌面", "Show desktop through window"),
+                desktop_label,
                 PillSwitch::new(
                     "prefs:desktop".into(),
                     self.desktop_backdrop,
                     &self.focus.get("prefs.desktop", cx),
                 )
-                .label(tr("透出桌面", "Show desktop through window"))
+                .label(desktop_label)
                 .large(large_switches(width))
                 .reduced_motion(self.reduced)
                 .on_toggle(|s: &mut Self, _, _, cx| s.toggle_desktop_backdrop(cx))
                 .into_element(p, m, cx),
-            )));
+            ));
+            let blur = self.pref_row("desktop-blur", cx).child(item(
+                p,
+                blur_label,
+                PillSwitch::new(
+                    "prefs:desktop-blur".into(),
+                    self.surfaces.desktop_blur,
+                    &self.focus.get("prefs.desktop-blur", cx),
+                )
+                .label(blur_label)
+                .disabled(!self.desktop_backdrop)
+                .large(large_switches(width))
+                .reduced_motion(self.reduced)
+                .on_toggle(|s: &mut Self, on, _, cx| {
+                    s.surfaces.desktop_blur = on;
+                    s.save_settings();
+                    cx.notify();
+                })
+                .into_element(p, m, cx),
+            )).when(!self.desktop_backdrop, |d| d.opacity(0.58));
+            if side_by_side {
+                background = background.child(
+                    div().flex().w_full().items_center().gap(px(28.))
+                        .child(div().min_w_0().flex_1().child(desktop))
+                        .child(div().min_w_0().flex_1().child(blur)),
+                );
+            } else {
+                background = background.child(desktop).child(blur);
+            }
             if self
                 .backdrop_path
                 .as_deref()
@@ -1134,9 +1168,10 @@ impl AppState {
         let reset = Button::new("prefs:material-reset".into(), tr("恢复默认", "Reset"))
             .leading_icon(IconSource::builtin(IconKind::Refresh), 13.)
             .variant(ButtonVariant::Ghost)
-            .disabled(selected == defaults.get(target))
+            .disabled(selected == defaults.get(target) && !self.surfaces.is_tuned(target))
             .on_click(cx.listener(move |s, _, _, cx| {
                 s.surfaces.set(target, defaults.get(target));
+                s.surfaces.reset_levels(target);
                 s.save_settings();
                 cx.notify();
             }))
@@ -1147,9 +1182,11 @@ impl AppState {
             .py(px(5.))
             .text_size(px(12.));
         let material = group(p, IconKind::Layers, title)
+            .gap(px(7.))
             .child(surfaces)
             .child(self.pref_row("reset", cx).child(item(p, target.label(), reset)))
-            .child(self.material_samples(local_width, height, p, window, cx));
+            .child(self.material_samples(local_width, height, p, window, cx))
+            .child(self.material_controls(local_width, p, m, window, cx));
         let document = |id: &'static str, label: &'static str, guide: bool| {
             Button::new(id.into(), label)
                 .variant(ButtonVariant::Ghost)

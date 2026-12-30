@@ -133,6 +133,12 @@ struct State {
     dsd_dop: bool,
 }
 
+#[derive(Default)]
+struct Transport {
+    serial: u64,
+    pending: Option<bool>,
+}
+
 struct Shared {
     ring: Arc<SharedRing>,
     shutdown: AtomicBool,
@@ -142,6 +148,9 @@ struct Shared {
     decoder_thread: std::sync::OnceLock<std::thread::Thread>,
     prefill_samples: AtomicUsize,
     playing: AtomicBool,
+    // Only command submission and decoder acknowledgement take this lock.
+    // The output callback and playback clock always use actual playback.
+    transport: Mutex<Transport>,
     frames: AtomicU64,
     device_padding: AtomicU32,
     /// Position requested by a seek/load; only the output thread copies this
@@ -173,6 +182,15 @@ struct Shared {
 }
 
 impl Shared {
+    fn finish_transport(&self, serial: u64, playing: bool) {
+        let mut transport = self.transport.lock().unwrap();
+        // A slow open or an older Resume must not undo an immediate Pause.
+        if transport.serial == serial {
+            self.playing.store(playing, Ordering::Relaxed);
+            transport.pending = None;
+        }
+    }
+
     fn confirm_output(&self, frame: u64, channels: usize) {
         let old = self.frames.fetch_max(frame, Ordering::Release);
         let consumed = frame.saturating_sub(old) as usize;
@@ -260,6 +278,7 @@ struct PositionReset {
 
 struct QueuedCommand {
     command: Command,
+    transport: u64,
     source: u64,
     cancel: Option<Arc<AtomicBool>>,
     seek: u64,
@@ -368,6 +387,7 @@ impl Engine {
             decoder_thread: std::sync::OnceLock::new(),
             prefill_samples: AtomicUsize::new(0),
             playing: AtomicBool::new(false),
+            transport: Mutex::default(),
             frames: AtomicU64::new(0),
             device_padding: AtomicU32::new(u32::MAX),
             position_reset: Mutex::default(),
@@ -790,7 +810,7 @@ impl Engine {
                     } else {
                         None
                     };
-                    for QueuedCommand { command: cmd, source, cancel, seek } in waiting_command.into_iter().chain(rx.try_iter()) {
+                    for QueuedCommand { command: cmd, source, cancel, seek, transport } in waiting_command.into_iter().chain(rx.try_iter()) {
                         // Keep mixer settings ordered, but only open the latest
                         // source and apply its queue, seek and transport commands.
                         if source != shared.source.load(Ordering::Acquire)
@@ -1001,7 +1021,7 @@ impl Engine {
                                     drop(st);
                                     report_stream_failure(&shared, stream_request.as_ref());
                                 }
-                                shared.playing.store(dec.is_some() && (paused_at.is_none() || requested_section.is_some()), Ordering::Relaxed);
+                                shared.finish_transport(transport, dec.is_some() && (paused_at.is_none() || requested_section.is_some()));
                                 output.unpark();
                             }
                             Command::QueueNext(_) | Command::QueueNextTracked { .. } | Command::QueueLocal { .. } | Command::ClearNext => {
@@ -1031,19 +1051,19 @@ impl Engine {
                                     shared.decode_done.store(false, Ordering::Release);
                                 }
                             }
-                            Command::Pause => shared.playing.store(false, Ordering::Relaxed),
+                            Command::Pause => shared.finish_transport(transport, false),
                             Command::Resume => {
                                 // The final audio may be in the filter or device even
                                 // after the decoder and ring have run out of samples.
                                 let draining = shared.decode_done.load(Ordering::Acquire)
                                     && !shared.state.lock().unwrap().ended;
                                 let ready = dec.is_some() && !shared.decode_done.load(Ordering::Acquire);
-                                shared.playing.store(ready || draining, Ordering::Relaxed);
+                                shared.finish_transport(transport, ready || draining);
                                 output.unpark();
                             }
                             Command::Seek(s) => pending_seek = Some((s, seek)),
                             Command::Stop => {
-                                shared.playing.store(false, Ordering::Relaxed);
+                                shared.finish_transport(transport, false);
                                 dec = None;
                                 dsp_proc = None;
                                 range_start_secs = 0.0;
@@ -1357,13 +1377,20 @@ impl Engine {
         Engine { tx, output, shared, stream_cancel: Mutex::new(None), seek_serial: AtomicU64::new(0) }
     }
 
+    /// Use for transport input only. Timelines and meters must read Snapshot::playing.
+    pub fn requested_playing(&self) -> bool {
+        let transport = self.shared.transport.lock().unwrap();
+        transport.pending.unwrap_or_else(|| self.shared.playing.load(Ordering::Relaxed))
+    }
+
     pub fn command(&self, c: Command) {
         if let Command::Seek(position) = c {
             self.seek(position);
             return;
         }
         let mut current = self.stream_cancel.lock().unwrap();
-        let source = if matches!(&c, Command::Play(_) | Command::PlayRange { .. } | Command::PlaySection { .. } | Command::CompareSection { .. } | Command::LoadPaused { .. } | Command::LoadRangePaused { .. } | Command::PlayStream { .. } | Command::Stop) {
+        let changes_source = matches!(&c, Command::Play(_) | Command::PlayRange { .. } | Command::PlaySection { .. } | Command::CompareSection { .. } | Command::LoadPaused { .. } | Command::LoadRangePaused { .. } | Command::PlayStream { .. } | Command::Stop);
+        let source = if changes_source {
             if let Some(previous) = current.take() {
                 previous.store(true, Ordering::Release);
             }
@@ -1378,10 +1405,20 @@ impl Engine {
         } else {
             None
         };
-        if matches!(&c, Command::Pause | Command::LoadPaused { .. } | Command::LoadRangePaused { .. } | Command::Stop) {
-            self.shared.playing.store(false, Ordering::Relaxed);
-            self.output.unpark();
-        } else if matches!(&c, Command::Resume) && current.is_some() {
+        let transport = if changes_source || matches!(&c, Command::Pause | Command::Resume) {
+            let play = !matches!(&c, Command::Pause | Command::LoadPaused { .. } | Command::LoadRangePaused { .. } | Command::Stop);
+            let mut intent = self.shared.transport.lock().unwrap();
+            intent.serial = intent.serial.wrapping_add(1);
+            intent.pending = Some(play);
+            if !play {
+                self.shared.playing.store(false, Ordering::Relaxed);
+                self.output.unpark();
+            }
+            intent.serial
+        } else {
+            0
+        };
+        if matches!(&c, Command::Resume) && current.is_some() {
             // Already queued samples can play even if the decoder is waiting for the network.
             let state = self.shared.state.lock().unwrap();
             if state.stream_ready.is_some()
@@ -1390,7 +1427,9 @@ impl Engine {
                 self.output.unpark();
             }
         }
-        let _ = self.tx.send(QueuedCommand { command: c, source, cancel, seek: 0 });
+        if self.tx.send(QueuedCommand { command: c, source, transport, cancel, seek: 0 }).is_err() && transport != 0 {
+            self.shared.finish_transport(transport, false);
+        }
         self.shared.wake_decoder();
     }
 
@@ -1399,7 +1438,7 @@ impl Engine {
         let _submission = self.stream_cancel.lock().unwrap();
         let seek = self.seek_serial.fetch_add(1, Ordering::Relaxed) + 1;
         let source = self.shared.source.load(Ordering::Acquire);
-        if self.tx.send(QueuedCommand { command: Command::Seek(position), source, cancel: None, seek }).is_err() {
+        if self.tx.send(QueuedCommand { command: Command::Seek(position), source, transport: 0, cancel: None, seek }).is_err() {
             self.shared.completed_seek.fetch_max(seek, Ordering::Release);
         }
         self.shared.wake_decoder();
@@ -1654,6 +1693,45 @@ mod tests {
         assert!(out.is_empty());
         engine.tap_mono(&mut out);
         assert_eq!(out.len(), 8192);
+    }
+
+    #[test]
+    fn transport_toggles_during_open_follow_the_last_request() {
+        let e = Engine::spawn(|| Box::new(crate::NullSink::new()));
+        let path = fixture_named("transport-blocked.wav");
+        let (started, wait_started) = mpsc::channel();
+        let (release, wait_release) = mpsc::channel();
+        e.command(Command::PlayStream {
+            request: 7,
+            duration_hint: 1.2,
+            input: StreamInput {
+                path: path.clone(),
+                open_source: Some(Box::new(move |_| {
+                    started.send(()).unwrap();
+                    let _ = wait_release.recv_timeout(Duration::from_secs(3));
+                    Box::new(std::fs::File::open(path).unwrap())
+                })),
+            },
+        });
+        wait_started.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(!e.snapshot().playing, "no PCM available yet");
+        for expected in [true, false, true] {
+            let playing = e.requested_playing();
+            assert_eq!(playing, expected);
+            e.command(if playing { Command::Pause } else { Command::Resume });
+        }
+        assert!(!e.requested_playing());
+        e.command(Command::Volume(0.43));
+        release.send(()).unwrap();
+        wait_until("commands drained", || e.snapshot().volume == 0.43);
+        let snap = e.snapshot();
+        assert!(!snap.playing && !e.requested_playing());
+        assert_eq!(snap.position, 0.);
+        assert!(snap.playback_error.is_none());
+        e.command(Command::Resume);
+        wait_until("resumed", || e.snapshot().position > 0.);
+        e.command(Command::Stop);
+        assert!(!e.requested_playing());
     }
 
     #[test]

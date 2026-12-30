@@ -517,6 +517,29 @@ fn dock_native_input() {
             .unwrap();
             move_to(cx, outside);
             draw(cx, "stage");
+            // Hold Space across a redraw. Neither auto-repeat nor releasing
+            // the key should activate a second control in the lyrics view.
+            win.update(cx, |s, w, cx| {
+                s.immersive.stage_focus.focus(w, cx);
+                s.lyric_style = crate::lyrics_page::LyricStyle::Scroll;
+                s.lyrics_view = true;
+            }).unwrap();
+            draw(cx, "classic-playing");
+            let space = gpui::Keystroke::parse("space").unwrap();
+            for is_held in [false, true, true] {
+                send(cx, PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: space.clone(), is_held, prefer_character_input: false,
+                }));
+                draw(cx, "");
+                win.update(cx, |s, _, _| assert!(!s.engine.requested_playing())).unwrap();
+            }
+            send(cx, PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: space.clone() }));
+            draw(cx, "classic-paused");
+            win.update(cx, |s, _, _| {
+                assert!(s.lyrics_view && !s.snap.playing && !s.engine.requested_playing());
+            }).unwrap();
+            any.update(cx, |_, w, cx| w.dispatch_keystroke(space, cx)).unwrap();
+            win.update(cx, |s, _, _| assert!(s.engine.requested_playing())).unwrap();
             win.update(cx, |s, w, cx| {
                 assert_eq!(s.space_size(), original);
                 s.tick_dock(Instant::now() + IDLE, 1., w, cx);

@@ -114,7 +114,8 @@ fn paused_during_batch_gap_waits_for_play_to_continue(cx: &mut TestAppContext) {
         assert!(!s.fm_tick(Instant::now(), cx));
         assert!(m.playback.try_recv().is_err());
         s.snap = ended;
-        s.toggle_play_in(false, cx);
+        // The mock stream only exists in the injected end-of-batch snapshot.
+        s.toggle_from_snapshot(false, false, cx);
         m.next_play(4);
     });
 }

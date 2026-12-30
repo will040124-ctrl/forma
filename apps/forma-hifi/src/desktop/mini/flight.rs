@@ -141,7 +141,6 @@ pub(crate) fn render_mode(
         state.wallpaper_backdrop.clear(win);
         state.engine.set_meters_active(false);
         window_chrome::compact_chrome(win, true);
-        window_chrome::set_desktop_blur(win, false);
         win.set_background_appearance(gpui::WindowBackgroundAppearance::Transparent);
     }
     if m.returning && m.compact {

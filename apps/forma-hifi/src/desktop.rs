@@ -202,7 +202,9 @@ pub(crate) fn hide_on_close(window: &Window, cx: &App) -> bool {
 
 fn run(action: ShellAction, state: &mut AppState, window: &mut Window, cx: &mut Context<AppState>) {
     use ShellAction::*;
-    state.engine.update_snapshot(&mut state.snap);
+    if !matches!(action, TogglePlayback) {
+        state.refresh_transport_snapshot();
+    }
     match action {
         TogglePlayback => state.toggle_play_in(false, cx),
         Previous if state.can_step_playback(-1) => state.step_playback(-1, cx),

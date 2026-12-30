@@ -1,6 +1,6 @@
 """Build the per-user x64 MSI from the verified portable zip, never a profile.
 
-Use --public after package-sources.ps1 -Version 1.0.2 -PublicRelease.
+Use --public after package-sources.ps1 -Version 1.0.3 -PublicRelease.
 Only the Windows SDK runtime and makecab (included in Windows) are used.
 """
 import argparse
@@ -14,9 +14,9 @@ import uuid
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 FILE_VERSION = VERSION + ".0"
-PREVIOUS = ("1.0.0", "1.0.1")
+PREVIOUS = ("1.0.0", "1.0.1", "1.0.2")
 NAME = "Forma HiFi"
 FOLDER = "FORMAHFI|" + NAME
 MSI = ct.windll.msi
@@ -45,9 +45,9 @@ def guid(value):
 # Preserve the stable per-user family, component keys and directory names.
 # Only the product code changes for the major upgrade.
 UPGRADE_CODE = guid("upgrade")
-# The public 1.0.1 installer has a distinct product code. Match exactly one
+# Public installers have distinct product codes. Match exactly one
 # known product, never a semicolon-separated list or an unknown related MSI.
-PREVIOUS_PRODUCTS = [guid("product/" + v) for v in (*PREVIOUS, "1.0.1/public")]
+PREVIOUS_PRODUCTS = [guid("product/" + v) for v in (*PREVIOUS, "1.0.1/public", "1.0.2/public")]
 MATCH_PREVIOUS = "(" + " OR ".join(f'FORMA_PREV = "{code}"' for code in PREVIOUS_PRODUCTS) + ")"
 DISCOVERY = [
     ("FindRelatedProducts", "NOT Installed", 25),

@@ -72,6 +72,13 @@ fn main() {
     let preview_style = audition_style(&args);
     #[cfg(windows)]
     let atlas_preview = args.iter().any(|a| a == "--preview-atlas");
+    // The desktop-only demo is available only with an isolated, validated
+    // preview clip. A normal library session must keep its main window.
+    #[cfg(windows)]
+    let caption_preview = !atlas_preview && args.iter().any(|a| a == "--preview-lyrics")
+        && args.iter().any(|a| a == "--caption-only");
+    #[cfg(not(windows))]
+    let caption_preview = false;
     let relief_preview = args.iter().any(|a| a == "--preview-relief");
     let material_preview = relief_preview || args.iter().any(|a| a == "--preview-materials");
     let controls_preview = cfg!(windows)
@@ -134,7 +141,7 @@ fn main() {
             std::env::set_var("APPDATA", profile.path());
             std::env::set_var("LOCALAPPDATA", profile.path());
         }
-        if preview_style == lyrics_page::LyricStyle::Monet {
+        if !caption_preview && preview_style == lyrics_page::LyricStyle::Monet {
             lyrics_page::warm_monet_preview();
         }
         (Some(track), Some(profile))
@@ -210,7 +217,7 @@ fn main() {
         .collect();
     gpui_platform::application().run(move |cx| {
         #[cfg(windows)]
-        if preview.is_some() {
+        if !caption_preview && preview.is_some() {
             // Keep DirectWrite registration outside the first animated frame.
             lyrics_page::display_family(cx.text_system(), preview_style);
         }
@@ -225,7 +232,13 @@ fn main() {
         };
         let entity = cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Maximized(restore)),
+                show: !caption_preview,
+                focus: !caption_preview,
+                window_bounds: Some(if caption_preview {
+                    WindowBounds::Windowed(restore)
+                } else {
+                    WindowBounds::Maximized(restore)
+                }),
                 window_min_size: Some(size(px(640.0), px(420.0))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(if controls_preview && relief_preview {
@@ -264,7 +277,11 @@ fn main() {
             desktop::attach_preview(entity, cx);
         }
         cx.on_window_closed(move |cx, closed| {
-            if closed == entity.window_id() {
+            if caption_preview {
+                // The hidden audio owner has no tray or way to be reopened.
+                // Closing the caption must also stop its isolated transport.
+                cx.quit();
+            } else if closed == entity.window_id() {
                 for handle in cx.windows() {
                     if let Some(lyrics) = handle.downcast::<desktop_lyrics::DesktopLyrics>() {
                         let _ = lyrics.update(cx, |_, window, cx| desktop_lyrics::remember_position(window, cx));
@@ -275,6 +292,7 @@ fn main() {
                 let _ = entity.update(cx, |state, _, cx| {
                     if state.desktop_lyrics.is_some_and(|handle| handle.window_id() == closed) {
                         state.desktop_lyrics = None;
+                        state.desktop_lyrics_locked = false;
                         cx.notify();
                     }
                 });
@@ -292,11 +310,20 @@ fn main() {
                     parent.focus(w, cx);
                 }
             }).detach();
-            if open_desktop_lyrics {
+            if open_desktop_lyrics || caption_preview {
                 s.toggle_desktop_lyrics(window, cx);
+                if caption_preview {
+                    // The popup is opened in a deferred callback. Do not keep
+                    // an invisible process running if that open failed.
+                    cx.defer_in(window, |s, _, cx| {
+                        if s.desktop_lyrics.is_none() {
+                            cx.quit();
+                        }
+                    });
+                }
             }
             #[cfg(target_os = "windows")]
-            if !controls_preview {
+            if !controls_preview && !caption_preview {
                 let owner_mc = cx.weak_entity();
                 window.on_next_frame(move |window, cx| {
                     let _ = owner_mc.update(cx, |state, cx| {
@@ -359,8 +386,13 @@ fn main() {
             }
             #[cfg(windows)]
             if let Some(track) = preview {
-                s.select_stage_scene(preview_style, cx);
-                s.preview_lyrics(track, window, cx);
+                if caption_preview {
+                    s.load_audition_track(track, window, cx);
+                    s.play_index_in(0, false, cx);
+                } else {
+                    s.select_stage_scene(preview_style, cx);
+                    s.preview_lyrics(track, window, cx);
+                }
             }
             s.search_input.update(cx, |input, _| {
                 input.bind_change(app, |this, text, _window, cx| {

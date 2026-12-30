@@ -503,9 +503,14 @@ impl AppState {
             }
             return;
         }
-        if modifiers.control && modifiers.shift && key.eq_ignore_ascii_case("l") && self.desktop_lyrics.is_some() {
-            let next = !self.desktop_lyrics_locked;
-            self.set_desktop_lyrics_locked(next, cx);
+        if modifiers.control && modifiers.shift && !modifiers.alt && !modifiers.platform
+            && key.eq_ignore_ascii_case("l") && self.desktop_lyrics.is_some()
+        {
+            if !event.is_held {
+                let next = !self.desktop_lyrics_locked;
+                self.set_desktop_lyrics_locked(next, cx);
+            }
+            window.prevent_default();
             cx.stop_propagation();
             return;
         }
@@ -545,9 +550,6 @@ impl AppState {
                 || self.play_return.is_some() || self.hub_play_handoff.is_some() => {
                 self.hub_focus.focus(window, cx);
                 self.navigate_back(cx);
-            }
-            "space" if self.immersive.enabled && self.immersive.stage_focus.is_focused(window) => {
-                self.toggle_play_in(false, cx);
             }
             _ => return,
         }
@@ -1095,11 +1097,7 @@ impl AppState {
     }
 
     fn center_palette(&self) -> ControlPalette {
-        let mut palette = self.palette();
-        if self.surfaces.get(self.immersive.center_target()) != SurfaceMaterial::CeramicMatte {
-            palette.text_muted = palette.glass_text_muted();
-        }
-        palette
+        self.surface_palette(self.immersive.center_target())
     }
 
     pub(crate) fn render_control_center(
@@ -1245,9 +1243,13 @@ impl AppState {
         // its workspace card, including the cover colours on smoked glass.
         let target = self.immersive.center_target();
         let material = self.surfaces.get(target);
-        let mut finish = SurfaceMaterialConfig::new(material)
-            .with_reduced_motion(self.reduced)
-            .with_readability(if tab == 0 { 0.85 } else { 1. });
+        let mut finish = if material == SurfaceMaterial::CeramicMatte {
+            SurfaceMaterialConfig::new(material)
+                .with_reduced_motion(self.reduced)
+                .with_readability(if tab == 0 { 0.85 } else { 1. })
+        } else {
+            self.surfaces.sheet(target, self.reduced)
+        };
         if target == SurfaceTarget::Playback && material == SurfaceMaterial::AtmosphericSmoke {
             let [primary, secondary, _] = self.displayed_art_light();
             finish = finish.with_bloom_colors([primary, secondary]);

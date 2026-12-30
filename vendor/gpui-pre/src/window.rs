@@ -68,6 +68,7 @@ use std::{
 use uuid::Uuid;
 
 pub(crate) mod a11y;
+mod glyph_shadow;
 mod native_view;
 mod prompts;
 
@@ -5541,6 +5542,32 @@ impl Window {
         });
     }
 
+    // Foreground and its optional shadow must use exactly the same atlas
+    // variant and baseline, including at fractional display scales.
+    fn glyph_raster_origin(
+        glyph_origin: Point<ScaledPixels>,
+        transformed: bool,
+    ) -> (Point<u8>, Point<ScaledPixels>) {
+        if transformed {
+            // Transformed 3D/rotated sprites sample continuously via GPU bilinear filtering;
+            // snapping to a single (0, 0) variant avoids caching 4x-16x duplicate large glyphs.
+            (Point::new(0, 0), glyph_origin)
+        } else {
+            let quantized_origin = Point::new(
+                round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
+                    / SUBPIXEL_VARIANTS_X as f32,
+                round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
+                    / SUBPIXEL_VARIANTS_Y as f32,
+            );
+            let subpixel_variant = Point::new(
+                (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8,
+                (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
+            );
+            let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
+            (subpixel_variant, integer_origin)
+        }
+    }
+
     /// Paints a monochrome (non-emoji) glyph into the scene for the next frame at the current z-index.
     ///
     /// The y component of the origin is the baseline of the glyph.
@@ -5564,24 +5591,8 @@ impl Window {
         let glyph_origin = origin.scale(scale_factor);
 
         let transformed = self.next_frame.scene.has_sprite_transform();
-        let (subpixel_variant, integer_origin) = if transformed {
-            // Transformed 3D/rotated sprites sample continuously via GPU bilinear filtering;
-            // snapping to a single (0, 0) variant avoids caching 4x-16x duplicate large glyphs.
-            (Point::new(0, 0), glyph_origin)
-        } else {
-            let quantized_origin = Point::new(
-                round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
-                    / SUBPIXEL_VARIANTS_X as f32,
-                round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
-                    / SUBPIXEL_VARIANTS_Y as f32,
-            );
-            let subpixel_variant = Point::new(
-                (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8,
-                (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
-            );
-            let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
-            (subpixel_variant, integer_origin)
-        };
+        let (subpixel_variant, integer_origin) =
+            Self::glyph_raster_origin(glyph_origin, transformed);
         let subpixel_rendering =
             !transformed && self.should_use_subpixel_rendering(font_id, font_size);
         let dilation = if transformed {

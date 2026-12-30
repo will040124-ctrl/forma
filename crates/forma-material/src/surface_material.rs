@@ -336,6 +336,16 @@ impl SamplePose {
     }
 }
 
+/// Opt-in lens controls for surfaces which expose the background. Rim
+/// reflection is independent of absorption, including at zero opacity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassOptics {
+    pub refraction: f32,
+    pub highlights: f32,
+    /// Amount of sampled image needed at the centre and refracting edge.
+    pub backdrop_mix: [f32; 2],
+}
+
 /// Caller-tunable overrides layered on top of a `SurfaceMaterial` baseline.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfaceMaterialConfig {
@@ -344,6 +354,8 @@ pub struct SurfaceMaterialConfig {
     pub opacity_scale: f32,
     /// Fixed coverage for unbacked floating windows, independent of the family.
     pub body_opacity: Option<f32>,
+    /// Explicitly separate glass transmission, refraction and specular return.
+    pub glass: Option<GlassOptics>,
     /// Multiplies subsurface bloom / chromatic dispersion / iridescence (`0.0..=2.0`, default `1.0`).
     pub optics_intensity: f32,
     /// Optional flute density override for `FlutedRibbed` (`8..=48`).
@@ -373,6 +385,7 @@ impl SurfaceMaterialConfig {
             material,
             opacity_scale: 1.0,
             body_opacity: None,
+            glass: None,
             optics_intensity: 1.0,
             flute_count_override: None,
             bloom_override: None,
@@ -390,6 +403,31 @@ impl SurfaceMaterialConfig {
 
     pub const fn with_body_opacity(mut self, alpha: f32) -> Self {
         self.body_opacity = Some(alpha);
+        self
+    }
+
+    /// Use the same user-set absorption for a live desktop or a sampled
+    /// background. Zero keeps the two optical interfaces but removes the tint.
+    pub fn with_liquid_glass(mut self, opacity: f32, refraction: f32, highlights: f32) -> Self {
+        if self.material == SurfaceMaterial::CeramicMatte {
+            return self;
+        }
+        let level = |v: f32| if v.is_finite() { v.clamp(0., 2.) } else { 1. };
+        self.body_opacity = Some(if opacity.is_finite() { opacity.clamp(0., 1.) } else { 0.25 });
+        self.glass = Some(GlassOptics {
+            refraction: level(refraction),
+            highlights: level(highlights),
+            backdrop_mix: [1.; 2],
+        });
+        self
+    }
+
+    /// Only sample the missing optical contribution if a camera-aligned
+    /// wallpaper has already been painted under this glass.
+    pub fn with_backdrop_mix(mut self, centre: f32, edge: f32) -> Self {
+        if let Some(glass) = self.glass.as_mut() {
+            glass.backdrop_mix = [centre, edge].map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 1. });
+        }
         self
     }
 
@@ -441,6 +479,9 @@ impl SurfaceMaterialConfig {
     /// Fade in protection between the mini player's default coverage and
     /// the search sheet's coverage.
     pub fn contrast_protection(self) -> f32 {
+        if self.glass.is_some() {
+            return 0.;
+        }
         let (value, low, high) = match self.body_opacity {
             Some(alpha) => (alpha, 0.92, 0.96),
             None => (self.opacity_scale, 0.70, 0.95),
@@ -488,6 +529,16 @@ impl SurfaceMaterialConfig {
         t.dispersion = (t.dispersion * opt).clamp(0.0, 1.5);
         t.iridescence = (t.iridescence * opt).clamp(0.0, 1.5);
         t.flute_contrast = (t.flute_contrast * opt).clamp(0.0, 0.65);
+        if let Some(glass) = self.glass {
+            // The compositor already carries the scene under the card. Do not
+            // add a second readability floor, even for a completely clear lens.
+            let opacity = self.body_opacity.unwrap_or(t.body_alpha).clamp(0., 1.);
+            t.body_alpha = opacity;
+            t.backdrop_tint_alpha = opacity;
+            t.rim_lip *= glass.refraction;
+            t.refract_scale = 1. + (t.refract_scale - 1.) * glass.refraction;
+            t.rim_alpha = (t.rim_alpha * glass.highlights).min(1.);
+        }
         if let Some(count) = self.flute_count_override {
             t.flute_count = count.clamp(6, 48);
         }

@@ -75,6 +75,7 @@ Added sources	追加済みのサービス	Hinzugefügte Quellen
 Added to Liked Songs	「お気に入りの曲」に追加しました	Zu „Lieblingssongs“ hinzugefügt
 Added to queue	キューに追加しました	Zur Warteschlange hinzugefügt
 Adjust dB with arrows. Hold Shift for larger steps. Press 0 to reset.	矢印キーで dB 調整。Shift で大きく変更、0 でリセット。	Pfeiltasten für dB, Umschalt für größere Schritte, 0 zum Zurücksetzen.
+Adjust lyrics	歌詞の表示を調整	Liedtextanzeige anpassen
 Adjust start · ms	開始位置を微調整 · ms	Start anpassen · ms
 Adjust the rules above or reset them to start again.	上の条件を変更するかリセットしてください。	Regeln oben anpassen oder zurücksetzen.
 After moving music, add its new folder or scan your library. Confirm the new location here.	曲を移動したら、新しいフォルダーを追加するかライブラリをスキャンし、ここで新しい場所を確認してください。	Füge nach dem Verschieben den neuen Ordner hinzu oder scanne deine Mediathek. Bestätige hier den neuen Speicherort.
@@ -174,6 +175,7 @@ Back	戻る	Zurück
 Back to favorites	お気に入りに戻る	Zurück zu Favoriten
 Back to library	ライブラリに戻る	Zur Mediathek
 Back to Now Playing	再生画面に戻る	Zur Wiedergabe
+Back to playback controls	再生コントロールに戻る	Zurück zur Wiedergabesteuerung
 Back to player	プレーヤーに戻る	Zurück zum Player
 Back to workspace	ワークスペースに戻る	Zurück zum Arbeitsbereich
 Background	背景	Hintergrund
@@ -256,6 +258,7 @@ Can’t seek to this range. Choose another start point.	この範囲に移動で
 Can’t write to the library. Check permissions and open files.	書き込めません。アクセス許可と使用中のファイルをご確認ください。	Schreiben fehlgeschlagen. Rechte und offene Dateien prüfen.
 Ceramic	陶器	Keramik
 Change cover	カバーを変更	Cover ändern
+Change lyric color	歌詞の色を変更	Textfarbe ändern
 Change output mode and inspect the sample rate and processing in the signal path	出力モードを変更し、信号経路でサンプルレートと処理を確認	Ausgabemodus ändern und Abtastrate sowie Verarbeitung im Signalweg prüfen
 Change the glass appearance across Forma	Forma 全体のガラスの外観を変更	Glasdarstellung in ganz Forma ändern
 Change the interface language and keep the original lyrics	画面の言語だけを変更し、歌詞は原文のまま表示	Oberflächensprache ändern. Liedtexte bleiben im Original.
@@ -438,6 +441,7 @@ Dark	暗色	Dunkel	暗色
 Daybreak	夜明けの島	Morgenrot
 Decode	デコード	Dekodierung
 Decoding failed.	デコードに失敗しました。	Dekodierung fehlgeschlagen.
+Decrease lyric size	歌詞の文字を小さくする	Liedtext verkleinern
 Default	既定	Standard
 Default	共通	Global	全局
 Default background	既定の背景	Standardhintergrund
@@ -469,6 +473,7 @@ Different take	別の演奏	Andere Aufnahme
 Digital volume	デジタル音量	Digitale Lautstärke
 Direct	直接	Direkt
 Disable	無効にする	Deaktivieren
+Disable click-through	クリック透過を無効にする	Klicks nicht mehr durchlassen
 Disabled	無効	Inaktiv
 Disc number	ディスク番号	CD-Nummer
 Discard	変更を破棄	Verwerfen
@@ -556,6 +561,7 @@ Empty	空	Leer
 Empty playlist	空のリスト	Leere Liste
 Enable	有効にする	Aktivieren
 Enable 10-band parametric EQ	10バンドのパラメトリック EQ を有効化	Parametrischen 10-Band-EQ aktivieren
+Enable click-through	クリック透過を有効にする	Klicks durchlassen
 Enable global shortcuts	グローバルショートカットを有効にする	Globale Tastenkürzel aktivieren
 Enabled	有効	Aktiv
 Enabled for the next playback.	有効にしました。次の再生から適用されます。	Aktiviert. Gilt ab der nächsten Wiedergabe.
@@ -754,6 +760,7 @@ Includes track or album loudness and peak tags	曲またはアルバムのラウ
 Includes word timing, sections, voices, translations, romanization and harmonies.	単語のタイミング、セクション、歌唱パート、翻訳、ローマ字、ハーモニーを含みます。	Enthält Wortzeiten, Abschnitte, Stimmen, Übersetzungen, Umschrift und Begleitstimmen.
 Incoming transition	開始時の切り替え	Eingangsübergang
 Incomplete frame buffer	フレームバッファーが不完全です	Unvollständiger Bildpuffer
+Increase lyric size	歌詞の文字を大きくする	Liedtext vergrößern
 Independent preview · Playback position stays unchanged	独立プレビュー · 再生位置は変わりません	Separate Vorschau · Wiedergabeposition bleibt unverändert
 Indexing local lyrics… Results will update automatically.	ローカル歌詞を登録中… 結果は自動で更新されます。	Lokale Liedtexte werden indiziert… Ergebnisse werden automatisch aktualisiert.
 Indie	インディー	Indie
@@ -794,6 +801,7 @@ Keep each performance’s playback choice.	演奏ごとの再生設定を保持�
 Keep editing	編集を続ける	Weiter bearbeiten
 Keep in tray when closing the window	ウィンドウを閉じてもトレイに残す	Beim Schließen im Infobereich behalten
 Keep keyframes at least 0.05 s apart.	隣のキーフレームと0.05秒以上離してください。	Mindestens 0,05 s Abstand zwischen Keyframes lassen.
+Keep lyrics on top	歌詞を常に手前に表示	Liedtext immer im Vordergrund anzeigen
 Keep original	元の曲を残す	Original behalten
 Keep track number	トラック番号を保持	Titelnummer beibehalten
 Key	キーフレーム	Keyframe
@@ -1582,8 +1590,12 @@ Show in a separate window	別ウィンドウで表示	Im eigenen Fenster anzeige
 Show in folder	フォルダーで表示	Im Ordner anzeigen
 Show in folder is unavailable on this platform	この環境ではフォルダー内に表示できません	Auf dieser Plattform ist „Im Ordner anzeigen“ nicht verfügbar.
 Show live spectrum, levels and phase on the player glass	プレーヤーにスペクトル、レベル、位相をリアルタイム表示	Spektrum, Pegel und Phase live auf der Player-Fläche anzeigen
+Show lyric panel	歌詞の背景を表示	Liedtexthintergrund anzeigen
 Show lyrics	歌詞を表示	Liedtext anzeigen
+Show lyrics half a second earlier	歌詞を0.5秒早める	Liedtext eine halbe Sekunde früher anzeigen
+Show lyrics half a second later	歌詞を0.5秒遅らせる	Liedtext eine halbe Sekunde später anzeigen
 Show or hide the always-on-top player	常に手前に表示するプレーヤーの切り替え	Vordergrund-Player ein- oder ausblenden
+Show translation	翻訳を表示	Übersetzung anzeigen
 Shuffle	シャッフル	Zufall
 Sign back in to NetEase Music to resume personal radio	パーソナルラジオを再開するには NetEase Music に再度ログインしてください	Für das persönliche Radio erneut bei NetEase Music anmelden
 Sign in for daily picks and personal radio	ログインして今日のおすすめとマイラジオを利用	Für Tagestipps und persönliches Radio anmelden
@@ -1859,6 +1871,7 @@ Turn off shuffle	シャッフルを解除	Zufall ausschalten
 Turn off the sleep timer before looping.	繰り返す前にスリープタイマーをオフにしてください。	Schalte vor dem Wiederholen den Schlaftimer aus.
 Turn off the sleep timer first.	先にスリープタイマーをオフにしてください。	Schalte zuerst den Schlaftimer aus.
 Two rows	2段	Zwei Zeilen
+Two-line lyrics	歌詞を2行で表示	Zweizeiliger Liedtext
 Typeface	書体	Schrift
 UI	外観	UI
 Ultra	最高	Ultra
@@ -2133,3 +2146,19 @@ Melancholy	切ない	Melancholisch
 Cheerful	陽気	Fröhlich
 Fine seek ×0.1	微調整 ×0.1	Feinsuche ×0,1
 Drag up for fine seek	上にドラッグして微調整	Für Feinsuche hochziehen
+Use light lyric text	歌詞の文字を明るくする	Helle Schrift für Liedtext
+Use dark lyric text	歌詞の文字を暗くする	Dunkle Schrift für Liedtext
+Light	明るい字	Hell	浅色字
+Dark	暗い字	Dunkel	深色字
+Ink	墨	Tusche	水墨
+Berry	紅	Beere	胭脂
+Lake	湖水	See	湖蓝
+Amber	琥珀	Bernstein	琥珀
+Pine	松葉	Tanne	松绿
+Blur desktop	デスクトップをぼかす	Desktop weichzeichnen
+Choose a glass finish to adjust transparency.	ガラス素材を選ぶと透明度を調整できます。	Für Transparenz eine Glasoberfläche wählen.
+Edge highlights	縁の光沢	Kantenlicht
+Reset values	数値をリセット	Werte zurücksetzen
+Copy to other glass cards	他のガラスカードに反映	Auf andere Glaskarten übertragen
+Glass values copied	ガラス設定を反映しました	Glaswerte übernommen
+Refraction is visible on samples and in-app backgrounds.	屈折はサンプルとアプリ内の背景にのみ反映されます。	Brechung ist nur auf Mustern und App-Hintergründen sichtbar.

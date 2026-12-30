@@ -580,7 +580,6 @@ pub struct LyricStage {
     active_motion: RefCell<[Option<(usize, LineMotion)>; 2]>,
     studio: studio::Cache,
     player_sweep: SweepCache,
-    desktop_sweep: SweepCache,
     word_cache: WordShapeCache,
     classic_wrap: RefCell<ClassicWrap>,
     has_translation: bool,
@@ -605,7 +604,6 @@ impl LyricStage {
             active_motion: RefCell::new([None, None]),
             studio: studio::Cache::default(),
             player_sweep: SweepCache::default(),
-            desktop_sweep: SweepCache::default(),
             word_cache: WordShapeCache::default(),
             classic_wrap: RefCell::default(),
             text,
@@ -613,44 +611,50 @@ impl LyricStage {
         }
     }
 
-    /// Returns the caption and its next visual change on the lyric timeline.
-    pub(crate) fn desktop_line(
+    /// Keep the native caption clock separate from the studio's effects.
+    /// Even when word highlights are off, very long lines turn pages at
+    /// their original syllable boundaries without spinning an animation.
+    pub(crate) fn desktop_timing(
         &self,
         index: usize,
         time: f64,
-        font: f32,
-        reveal: bool,
-        theme_colors: (u32, u32, u32),
-        align: gpui::TextAlign,
-    ) -> (AnyElement, Option<f64>) {
-        let text = self.text[index].clone();
-        let base = div().font_weight(FontWeight::SEMIBOLD).text_size(px(font)).line_height(px(font * 1.13));
+        sweep: bool,
+        pages: &[usize],
+    ) -> ((usize, usize, f32), Option<f64>) {
+        let len = self.text[index].len();
         let next_line = self.lyrics.lines.get(index + 1).map(|line| line.start);
-        let (front, next_change) = if reveal {
-            let mut cache = self.active_motion.borrow_mut();
-            let slot = cache.iter().position(|value| value.as_ref().is_some_and(|(key, _)| *key == index));
-            let motion = if let Some(slot) = slot {
-                &cache[slot].as_ref().unwrap().1
-            } else {
-                &cache[1].insert((index, LineMotion::new(&self.lyrics.lines[index]))).1
-            };
-            let next_glyph = motion.glyphs.iter().find(|(_, timing)| time < timing.end)
-                .map(|(_, timing)| time.max(timing.start));
-            (highlight_front(&motion.glyphs, time, text.len()), next_line.into_iter().chain(next_glyph).min_by(f64::total_cmp))
+        if !sweep && pages.len() <= 1 {
+            return ((len, len, 0.), next_line);
+        }
+        let mut cache = self.active_motion.borrow_mut();
+        let slot = cache.iter().position(|slot| slot.as_ref().is_some_and(|(i, _)| *i == index));
+        let motion = if let Some(slot) = slot {
+            &cache[slot].as_ref().unwrap().1
         } else {
-            ((text.len(), text.len(), 0.0), next_line)
+            &cache[1].insert((index, LineMotion::new(&self.lyrics.lines[index]))).1
         };
-        let colors = SweepColors {
-            trace: false,
-            sung: rgb(theme_colors.0).into(),
-            waiting: rgb(theme_colors.1).into(),
-            outline: Some(rgb(theme_colors.2).into()),
+        let mut front = highlight_front(&motion.glyphs, time, len);
+        let next_change = if sweep {
+            motion.glyphs.iter().find(|(_, timing)| time < timing.end)
+                .map(|(_, timing)| time.max(timing.start))
+        } else {
+            // A timer that lands exactly on the first sample already owns that page.
+            if let Some((_, stamp)) = motion.glyphs.iter().find(|(_, stamp)| time < stamp.end)
+                && time >= stamp.start
+            {
+                front.2 = 1.;
+            }
+            let byte = if front.2 > 0. { front.0 } else { front.0.saturating_sub(1) };
+            pages.iter().find(|&&page| page > byte).and_then(|&turn| {
+                motion.glyphs.iter().find(|(span, _)| span.start >= turn)
+                    .map(|(_, stamp)| stamp.start).filter(|&start| start > time)
+            })
         };
-        let caption = base.relative().w_full().overflow_hidden()
-            .child(div().line_clamp(2).opacity(0.0).child(StyledText::new(text.clone())))
-            .child(sweep_text(text, font, colors, front, align, &self.desktop_sweep).absolute().inset_0())
-            .into_any_element();
-        (caption, next_change)
+        (front, next_line.into_iter().chain(next_change).min_by(f64::total_cmp))
+    }
+
+    pub(crate) fn desktop_tracks(&self) -> (bool, bool) {
+        (self.has_translation, self.has_romanization)
     }
 
     pub fn render(
@@ -776,7 +780,12 @@ impl LyricStage {
             let text = self.text[index].clone();
             let foreground = if let Some(motion) = motion {
                 let sweep = highlight_front(&motion.glyphs, time, text.len());
-                let colors = SweepColors { trace: !display.reduced && display.word_reveal, sung: ink_color, waiting: ink_color.opacity(0.30), outline: None };
+                // Leave enough ink for the next syllables on light artwork.
+                let colors = SweepColors {
+                    trace: !display.reduced && display.word_reveal,
+                    sung: ink_color,
+                    waiting: ink_color.opacity(0.56),
+                };
                 div().relative().w_full().h_full().overflow_hidden()
                     .child(div().opacity(0.0).line_clamp(2).child(StyledText::new(text.clone())))
                     .child(sweep_text(text, font, colors, sweep, gpui::TextAlign::Left, &self.player_sweep).absolute().inset_0())
@@ -814,18 +823,6 @@ impl LyricStage {
             let start = line.start;
             let energy = display.audio_energy.1.clamp(0.,1.);
             let lift = if display.reduced || active.is_none() { 0. } else { -(2.5 + energy * 0.9) * focus_mix };
-            let accent_bar = (!display.reduced && focus_mix > 0.05 && active.is_some()).then(|| {
-                let length = 3. + (main_height * (0.58 + energy * 0.12) - 3.) * focus_mix;
-                div()
-                    .absolute()
-                    .left(px(2.0))
-                    .top(px((main_height - length) * 0.5))
-                    .w(px(3.0))
-                    .h(px(length))
-                    .rounded_full()
-                    .bg(rgb(palette.accent))
-                    .opacity(focus_mix * (0.60 + 0.40 * display.audio_energy.1))
-            });
             let hit = div().absolute().top(px(row_top + lift)).left_0().right_0()
                 .px(px(10.)).opacity(opacity);
             let content = div().relative().w_full()
@@ -833,7 +830,6 @@ impl LyricStage {
                     .flex_col()
                     .gap(px(6.0))
                     .min_w_0()
-                    .children(accent_bar)
                     .child(
                         div()
                             .h(px(main_height)).flex_none().overflow_hidden()
@@ -929,7 +925,6 @@ struct SweepColors {
     trace: bool,
     sung: gpui::Hsla,
     waiting: gpui::Hsla,
-    outline: Option<gpui::Hsla>,
 }
 
 struct SweepLayout {
@@ -981,18 +976,6 @@ fn sweep_text(
                 }
                 let origin = point(bounds.origin.x, y);
                 let height = light.size(line_height).height;
-                if let Some(outline) = colors.outline {
-                    let ring = outline.opacity(0.5);
-                    for (x, y) in [
-                        (-0.7, 0.0), (0.7, 0.0), (0.0, -0.7), (0.0, 0.7),
-                        (-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5),
-                    ] {
-                        let _ = light.paint_colored(origin + point(px(x), px(y)), line_height,
-                            align, align_width, ring, window, cx);
-                    }
-                    let _ = light.paint_colored(origin + point(px(0.0), px(1.4)), line_height,
-                        align, align_width, outline.opacity(0.32), window, cx);
-                }
                 if from >= byte + light.len() {
                     let _ = light.paint_colored(origin, line_height, align, align_width, colors.sung, window, cx);
                     byte += light.len() + 1; // shape_text separates explicit newline characters.

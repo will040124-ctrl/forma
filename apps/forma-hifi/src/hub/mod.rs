@@ -2531,12 +2531,17 @@ impl AppState {
                 }
                 if ev.keystroke.modifiers.control
                     && ev.keystroke.modifiers.shift
+                    && !ev.keystroke.modifiers.alt
+                    && !ev.keystroke.modifiers.platform
                     && key.eq_ignore_ascii_case("l")
                     && this.desktop_lyrics.is_some()
                 {
+                    if !ev.is_held {
+                        let next = !this.desktop_lyrics_locked;
+                        this.set_desktop_lyrics_locked(next, cx);
+                    }
+                    window.prevent_default();
                     cx.stop_propagation();
-                    let next = !this.desktop_lyrics_locked;
-                    this.set_desktop_lyrics_locked(next, cx);
                     return;
                 }
                 if matches!(key, "escape" | "backspace") && ev.is_held {
@@ -2550,6 +2555,12 @@ impl AppState {
                 }
                 // Focused controls commit Enter and Space through their own click on key-up.
                 if matches!(key, "space" | "enter") && !this.hub_focus.is_focused(window) {
+                    return;
+                }
+                if key == "space" && (ev.is_held || ev.keystroke.modifiers.modified()
+                    || this.search_open || this.login_open || this.immersive.sheet_open
+                    || this.overlay.read(cx).is_visible() || this.has_library_modal_open())
+                {
                     return;
                 }
                 let leaving_settings = this.hub_page_open && this.page_owner() == Some(3);
@@ -2927,6 +2938,16 @@ impl AppState {
         }
     }
 
+    /// Keep small captions legible by adjusting the ink, not by whitening
+    /// or blacking out the entire pane behind them.
+    pub(crate) fn surface_palette(&self, target: SurfaceTarget) -> ControlPalette {
+        let mut palette = self.palette();
+        if self.surfaces.get(target) != forma_ui::SurfaceMaterial::CeramicMatte {
+            palette.text_muted = palette.glass_text_muted();
+        }
+        palette
+    }
+
     fn canvas_frame(
         &self, index: usize, rect: [f32; 4], _cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
@@ -2935,17 +2956,15 @@ impl AppState {
         let palette = self.palette();
         let backdrop = self.surface_backdrop(false).cloned();
         let target = SurfaceTarget::CARDS[index];
-        let mut material = SurfaceMaterialConfig::new(self.surfaces.get(target))
-            .with_reduced_motion(self.reduced);
-        // One optical shell per card. Text protection is continuous during a
-        // page morph, with the distinctive coating left visible at the rim.
-        let reading = match target {
-            SurfaceTarget::Settings | SurfaceTarget::Search => 1.,
-            SurfaceTarget::Queue | SurfaceTarget::Library => lerp(0.92, 1., reveal),
-            SurfaceTarget::Recommendations => lerp(0.76, 1., reveal),
-            _ => 0.,
-        };
-        material = material.with_readability(reading);
+        let mut material = self.surfaces.card(target, self.reduced, reveal);
+        if backdrop.is_some() && self.backdrop_image.is_some() && material.glass.is_some() {
+            let desktop = self.hub_playback_exposes_desktop();
+            let bottom = self.surfaces.canvas(desktop, self.reduced).resolve(self.theme_light);
+            let exposed = (1. - bottom.body_alpha) * self.home_wallpaper_opacity();
+            // A translucent wallpaper is already in the window. Keep the
+            // real desktop visible beneath the glass where the ray is straight.
+            material = material.with_backdrop_mix(if desktop { 0. } else { exposed }, exposed);
+        }
         if index == 2 {
             let mut strength = lerp(0.55, 0.85, reveal);
             if self.stage_flow.composition().is_some() {
@@ -2961,6 +2980,10 @@ impl AppState {
             .absolute().left(px(x)).top(px(y)).w(px(width)).h(px(height))
             .overflow_hidden()
             .opacity(self.canvas_card_opacity(index))
+            .when_some(GlassSheet::ink_shadow(material, palette, backdrop.is_some()), |mut frame, ink| {
+                frame.text_style().glyph_shadow = Some(ink);
+                frame
+            })
             .child(GlassSheet::new(ElementId::named_usize("hub:card:material", index), GlassTier::Card)
                 .radius(canvas_card_radius(width, height))
                 .material_config(material.without_shadow())
@@ -3463,7 +3486,7 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use forma_ui::ControlFeedback;
-        let palette = self.palette();
+        let palette = self.surface_palette(SurfaceTarget::Library);
         let detail = if self.hub_album.is_some() { self.pl_mix.value().clamp(0.0, 1.0) } else { 0.0 };
         let expanded_bar = page > 0.5;
         let [_, _, page_w, page_h] = self.page_rect();
@@ -4128,7 +4151,7 @@ impl AppState {
                                 .text_color(rgb(palette.text)).child(phrase("音乐库", "Library")))
                             .child(div().text_size(px(11.0)).text_color(rgb(palette.text_muted)).child(heading_desc))
                     } else {
-                        self.canvas_heading(IconKind::Disc, phrase("音乐库", "Library"), heading_desc, w, page)
+                        Self::canvas_heading(palette, IconKind::Disc, phrase("音乐库", "Library"), heading_desc, w, page)
                     })
                     .when(page > 0.5, |header| header.child(
                         div()
@@ -4229,8 +4252,7 @@ impl AppState {
             .into_any_element()
     }
 
-    fn canvas_heading(&self, icon: IconKind, label: &str, description: String, width: f32, open: f32) -> gpui::Div {
-        let palette = self.palette();
+    fn canvas_heading(palette: ControlPalette, icon: IconKind, label: &str, description: String, width: f32, open: f32) -> gpui::Div {
         let heading_font = lerp((width * 0.07).clamp(13., 21.), if width<745.{19.}else{24.}, open);
         div().flex().flex_col().gap(px(4.0)).flex_none()
             .child(div().flex().items_center().gap(px(8.0))
@@ -4711,7 +4733,7 @@ impl AppState {
     }
 
     fn render_recommendations_entity(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let palette = self.palette();
+        let palette = self.surface_palette(SurfaceTarget::Recommendations);
         let [x, y, w, h] = self.visual_card_rect(RECOMMENDATIONS);
         let progress = self.card_page_progress(RECOMMENDATIONS);
         let detail = if self.hub_playlist.is_some() { self.pl_mix.value().clamp(0.0, 1.0) } else { 0.0 };
@@ -4907,7 +4929,7 @@ impl AppState {
         self.canvas_frame(RECOMMENDATIONS, [x, y, w, h], cx)
             .p(px(pad)).flex().flex_col().gap(px(pad * 0.6))
             .when(progress>0.56 && self.hub_playlist.is_none(),|d|d.child(self.studio_tabs(available,cx)))
-            .when(progress<=0.56 || self.hub_playlist.is_some(),|d|d.child(self.canvas_heading(IconKind::Playlist,phrase("推荐歌单", "Featured playlists"),
+            .when(progress<=0.56 || self.hub_playlist.is_some(),|d|d.child(Self::canvas_heading(palette, IconKind::Playlist,phrase("推荐歌单", "Featured playlists"),
                 if show_counts { self.sources.name().to_owned() } else {String::new()},w,progress)))
             .child(body).into_any_element()
     }
@@ -4945,7 +4967,7 @@ impl AppState {
     }
 
     fn render_queue_entity(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let palette = self.palette();
+        let palette = self.surface_palette(SurfaceTarget::Queue);
         let t = self.card_page_progress(0);
         let [x, y, w, h] = self.visual_card_rect(0);
         let (base_title, _, base_meta, base_row, mid_t, near_t) = self.zoom_metrics();
@@ -6784,7 +6806,7 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let palette = self.palette();
+        let palette = self.surface_palette(SurfaceTarget::Playback);
         let type_w = w;
         let audio_format = self.snapshot_matches_track(&self.snap).then(|| {
             format!("{}  ·  {}", self.snap.spec.codec, source_resolution(&self.snap.spec))
@@ -8300,7 +8322,7 @@ impl AppState {
         if !visible {
             return div().into_any_element();
         }
-        let palette = self.palette();
+        let palette = self.surface_palette(SurfaceTarget::Settings);
         let metrics = self.metrics();
         let progress = self.overlay.read(cx).progress();
         let focus = self.focus.get("hub.dlg", cx);
@@ -8435,7 +8457,7 @@ impl AppState {
 
     fn render_search_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let rect = self.visual_card_rect(SEARCH);
-        let palette = self.palette();
+        let palette = self.surface_palette(SurfaceTarget::Search);
         let title_size = (rect[3] * 0.34).clamp(10.0, 18.0);
         let focus = self.focus.get(SEARCH_CARD_FOCUS, cx);
         self.canvas_frame(SEARCH, rect, cx)
@@ -8557,7 +8579,7 @@ impl AppState {
             return div().into_any_element();
         }
         use crate::state::{SearchScope, SearchSelection};
-        let palette = self.palette();
+        let palette = self.surface_palette(SurfaceTarget::Search);
         let metrics = self.metrics();
         let width = (self.vw - 48.0).clamp(270.0, 756.0);
         let query_empty = self.result_query.trim().is_empty();
@@ -8889,7 +8911,7 @@ impl AppState {
         if !self.online_open {
             return div().into_any_element();
         }
-        let palette = self.palette();
+        let palette = self.surface_palette(SurfaceTarget::Settings);
         let metrics = self.metrics();
         let title = self.online_title.clone();
         let status = self.online_status.clone();
@@ -9047,7 +9069,7 @@ impl AppState {
         if !self.login_open && login_mix <= 0.005 {
             return div().into_any_element();
         }
-        let palette = self.palette();
+        let palette = self.surface_palette(SurfaceTarget::Settings);
         let metrics = self.metrics();
         let close_focus = self.focus.get("hub.login.close", cx);
         let refresh_focus = self.focus.get("hub.login.refresh", cx);
@@ -9226,7 +9248,7 @@ impl AppState {
 
     fn render_settings_entity(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         use forma_ui::ControlFeedback;
-        let palette = self.palette();
+        let palette = self.surface_palette(SurfaceTarget::Settings);
         let metrics = self.metrics();
         let rect = self.visual_card_rect(3);
         let (w, h) = (rect[2].max(1.0), rect[3].max(1.0));
@@ -9338,7 +9360,7 @@ impl AppState {
         use forma_ui::{ControlFeedback, ReliefKind, ReliefMotion};
         use forma_audio::OutputMode;
         use crate::i18n::Language;
-        let palette = self.palette();
+        let palette = self.surface_palette(SurfaceTarget::Settings);
         let metrics = self.metrics();
         let compact = width < 440.;
         let edge = if compact {8.} else {16.};

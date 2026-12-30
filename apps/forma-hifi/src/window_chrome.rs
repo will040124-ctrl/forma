@@ -53,20 +53,6 @@ pub(crate) fn main_frame(window: &Window, palette: ControlPalette, light: bool) 
     });
 }
 
-/// Enables or disables Windows 11 Acrylic system backdrop blur behind transparent windows.
-pub(crate) fn set_desktop_blur(window: &Window, enabled: bool) {
-    const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
-    const DWMSBT_NONE: u32 = 1;
-    const DWMSBT_TRANSIENTWINDOW: u32 = 3;
-    with_hwnd(window, |hwnd| {
-        set(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            if enabled { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE },
-        );
-    });
-}
-
 fn suppress_system_frame(hwnd: HWND) {
     const DWM_COLOR_NONE: u32 = 0xffff_fffe;
     set(hwnd, DWMWA_BORDER_COLOR, DWM_COLOR_NONE);

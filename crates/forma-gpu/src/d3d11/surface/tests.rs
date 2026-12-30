@@ -272,6 +272,45 @@ fn opaque_text_panels_keep_muted_ink_readable_on_black_and_white() {
 }
 
 #[test]
+fn liquid_lens_tracks_opacity_without_flattening_the_edge_or_losing_the_frame() {
+    let Some(mut f) = Fixture::new() else { return };
+    // A sharp transition close to the rounded side, with a uniform middle.
+    let wall: Vec<u8> = (0..W*H).flat_map(|i| {
+        if i % W < 9 { [18, 25, 32, 255] } else { [201, 153, 38, 255] }
+    }).collect();
+    for mat in [SurfaceMaterial::PrismLiquid, SurfaceMaterial::DichroicOpal] {
+        for light in [true, false] {
+            let params = |a, r, h| configured_params(
+                SurfaceMaterialConfig::new(mat).with_liquid_glass(a, r, h), light,
+            );
+            let center = |buf: &[u8]| pixel(buf, W / 2, H / 2);
+            for opacity in [0., 0.25, 0.5, 1.] {
+                let frame = f.render(params(opacity, 1., 0.), None);
+                assert!(center(&frame)[3].abs_diff((opacity*255.).round() as u8) <= 1);
+            }
+            let rim = f.render(params(0., 1., 1.), None);
+            assert!(pixel(&rim, W / 2, 0)[3] > 120);
+            assert!(center(&rim)[3] < 10);
+            let plain = f.render(params(0., 0., 0.), Some((5, &wall)));
+            let bent = f.render(params(0., 1.5, 0.), Some((5, &wall)));
+            assert_eq!(center(&plain), [38, 153, 201, 255]);
+            assert_eq!(center(&plain), center(&bent));
+
+            let composed = configured_params(
+                SurfaceMaterialConfig::new(mat)
+                    .with_liquid_glass(0.22, 1.5, 0.)
+                    .with_backdrop_mix(0., 0.62),
+                light,
+            );
+            let live = f.render(composed, Some((5, &wall)));
+            assert!(center(&live)[3].abs_diff(56) <= 1);
+            assert!((1..9).any(|x| pixel(&live, x, H / 2)[3] > 100));
+            assert!((1..9).any(|x| pixel(&plain, x, H/2)[1].abs_diff(pixel(&bent, x, H/2)[1]) > 25));
+        }
+    }
+}
+
+#[test]
 fn lens_bends_the_source_at_the_lip_while_preserving_the_centre() {
     let Some(mut f) = Fixture::new() else { return };
     let mut p = params(SurfaceMaterial::PrismLiquid, false);

@@ -333,6 +333,15 @@ fn fallback_body(
 
 fn fallback_finish(config: SurfaceMaterialConfig, light: bool) -> (SurfaceMaterialTokens, f32) {
     let mut t = config.resolve(light);
+    if let Some(glass) = config.glass {
+        // Keep the fallback transparent too. Decorative fills are separate
+        // quads here, so scale them with coverage rather than stacking tints.
+        let strength = t.body_alpha * glass.highlights;
+        t.bloom_strength *= 0.48 * strength;
+        t.iridescence *= 0.42 * strength;
+        t.frost_grain *= t.body_alpha;
+        return (t, 0.15 * glass.highlights);
+    }
     let gain = if config.body_opacity.is_some() {
         1. - 0.90 * config.contrast_protection()
     } else {
@@ -507,7 +516,10 @@ pub fn paint_surface_material_region(
         angle: angle_deg,
         proximity: prox,
     } = light;
-    let sampled = backdrop.is_some_and(|frame| {
+    // The portable path has no per-pixel mask. Preserve the live wallpaper
+    // beneath the entire pane when the centre is already composed.
+    let repaint = config.glass.is_none_or(|g| g.backdrop_mix[0] > 0.5);
+    let sampled = repaint && backdrop.is_some_and(|frame| {
         paint_refracted_backdrop(
             window,
             bounds,

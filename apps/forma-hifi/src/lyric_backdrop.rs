@@ -632,18 +632,18 @@ impl WallpaperBackdrop {
         self.last_custom_blur = None;
     }
 
-    /// Generates a viewport-aligned Dual-Kawase blurred glass feed from a user's
-    /// custom wallpaper image (or video frame) so Liquid Glass surfaces always
-    /// refract and frost real background colors instead of falling back to flat fill.
+    /// Keep a lightly diffused, viewport-aligned copy for the curved parts
+    /// of the glass. The stage's deep blur hides detail at this scale.
     pub(crate) fn sync(&mut self, img: &Arc<RenderImage>, window: &mut Window) {
         static NEXT_STAMP: AtomicU64 = AtomicU64::new(0x1000_0000);
         let vs = window.viewport_size();
         let vw = f32::from(vs.width).max(1.0);
         let vh = f32::from(vs.height).max(1.0);
         let aspect = (vw / vh).clamp(0.4, 3.2);
-        let out_w: u32 = 360;
-        let out_h: u32 = ((out_w as f32 / aspect).round() as u32).clamp(144, 360);
-        let key = (Arc::as_ptr(img) as usize, out_w, out_h);
+        let out_w = (512. * aspect.min(1.)).round() as u32;
+        let out_h = (512. / aspect.max(1.)).round() as u32;
+        // Consecutive video frames can reuse a freed Arc allocation.
+        let key = (img.id.0, out_w, out_h);
         if self.custom_blur_key == key && self.feed.frame().is_some() {
             return;
         }
@@ -671,17 +671,11 @@ impl WallpaperBackdrop {
         if sw == 0 || sh == 0 || bytes.len() < expected {
             return;
         }
-        // Single-pass center-cropped BGRA -> RGBA downsample (< 300 KB vs 33 MB full-res copy).
+        // Never duplicate the full wallpaper or read a texture back from the GPU.
         let small_rgba = crop_downsample_bgra_to_rgba(&bytes[..expected], sw, sh, out_w, out_h, aspect);
         let stamp = NEXT_STAMP.fetch_add(1, Ordering::Relaxed);
-        if let Some(frame) =
-            GpuBackdrop::shared().and_then(|gpu| gpu.blur_rgba(&small_rgba, out_w, out_h, stamp))
-        {
-            self.feed.update(frame, window);
-            self.custom_blur_key = key;
-            self.last_custom_blur = Some(now);
-        } else if let Some(small_img) = image::RgbaImage::from_raw(out_w, out_h, small_rgba) {
-            let soft = image::imageops::fast_blur(&small_img, 10.0);
+        if let Some(small_img) = image::RgbaImage::from_raw(out_w, out_h, small_rgba) {
+            let soft = image::imageops::fast_blur(&small_img, 1.85);
             let frame = Arc::new(forma_gpu::BlurredBackdrop {
                 width: out_w,
                 height: out_h,
@@ -842,7 +836,12 @@ fn crop_downsample_bgra_to_rgba(
                 + u16::from(bgra[i11])
                 + 2)
                 >> 2) as u8;
-            out[dst + 3] = 255;
+            out[dst + 3] = ((u16::from(bgra[i00 + 3])
+                + u16::from(bgra[i10 + 3])
+                + u16::from(bgra[i01 + 3])
+                + u16::from(bgra[i11 + 3])
+                + 2)
+                >> 2) as u8;
         }
     }
     out

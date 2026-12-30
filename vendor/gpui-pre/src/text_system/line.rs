@@ -600,6 +600,15 @@ fn paint_line(
         let mut prev_glyph_position = Point::default();
         let mut max_glyph_size = size(px(0.), px(0.));
         let mut first_glyph_x = origin.x;
+        let shadow = window
+            .text_style_stack
+            .iter()
+            .rev()
+            .find_map(|style| style.glyph_shadow)
+            .filter(|color| color.a > 0.);
+        // Paint a whole line of coverage first. Adjacent letters must never
+        // deposit light over the preceding foreground glyph.
+        let mut foreground = SmallVec::<[_; 16]>::new();
         for (run_ix, run) in layout.runs.iter().enumerate() {
             max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
 
@@ -771,6 +780,16 @@ fn paint_line(
                             glyph.id,
                             layout.font_size,
                         )?;
+                    } else if let Some(shadow) = shadow {
+                        let origin = glyph_origin + baseline_offset + vertical_offset;
+                        window.paint_glyph_shadow(
+                            origin,
+                            run.font_id,
+                            glyph.id,
+                            layout.font_size,
+                            shadow.opacity(color.a),
+                        )?;
+                        foreground.push((origin, run.font_id, glyph.id, color));
                     } else {
                         window.paint_glyph(
                             glyph_origin + baseline_offset + vertical_offset,
@@ -782,6 +801,10 @@ fn paint_line(
                     }
                 }
             }
+        }
+
+        for (origin, font, glyph, color) in foreground {
+            window.paint_glyph(origin, font, glyph, layout.font_size, color)?;
         }
 
         let mut last_line_end_x = first_glyph_x + layout.width;

@@ -159,9 +159,7 @@ impl Mini {
 
 fn mini_material(state: &AppState) -> SurfaceMaterialConfig {
     let prefs = state.surfaces;
-    SurfaceMaterialConfig::new(prefs.get(SurfaceTarget::Mini))
-        .with_reduced_motion(state.reduced)
-        .with_readability(1.)
+    prefs.card(SurfaceTarget::Mini, state.reduced, 0.)
         .with_body_opacity(prefs.mini_opacity as f32 * 0.01)
         .with_optics_intensity(prefs.mini_optics as f32 * 0.01)
         .without_shadow()
@@ -213,6 +211,10 @@ impl Render for Mini {
             .overflow_hidden()
             .track_focus(&self.focus)
             .text_color(rgb(p.text))
+            .when_some(GlassSheet::ink_shadow(mini_material(state), p, false), |mut d, ink| {
+                d.text_style().glyph_shadow = Some(ink);
+                d
+            })
             .on_key_down(cx.listener(Self::handle_key));
         if self.editing {
             self.wake = None;
@@ -255,8 +257,8 @@ impl Render for Mini {
                 (
                     crate::i18n::text("浓度", "Opacity"),
                     prefs.mini_opacity,
-                    55.,
-                    98.,
+                    0.,
+                    100.,
                 ),
                 (
                     crate::i18n::text("光感", "Light"),

@@ -125,6 +125,20 @@ impl GlassSheet {
         }
     }
 
+    /// Preserve contrast at the letters without raising the glass opacity.
+    /// A real desktop can be the opposite of the app's current theme.
+    pub fn ink_shadow(
+        config: SurfaceMaterialConfig,
+        palette: ControlPalette,
+        sampled: bool,
+    ) -> Option<gpui::Hsla> {
+        config.glass?;
+        let coverage = ((0.65 - config.body_opacity?) / 0.43).clamp(0., 1.);
+        let strength = coverage * if sampled { 0.19 } else { 0.34 };
+        let tint = if palette.is_dark() { 0x090d15 } else { 0xfffefa };
+        (strength > 0.).then(|| gpui::Hsla::from(rgb(tint)).opacity(strength))
+    }
+
     /// Paint under an existing panel whose shell already owns layout and motion.
     pub fn background(self, palette: ControlPalette) -> impl IntoElement {
         let material = self.material;
@@ -183,6 +197,13 @@ impl GlassSheet {
             .role(Role::Group)
             .aria_label(self.label)
             .text_color(rgb(palette.text))
+            .when_some(
+                material.and_then(|config| Self::ink_shadow(config, palette, frame.is_some())),
+                |mut pane, ink| {
+                    pane.text_style().glyph_shadow = Some(ink);
+                    pane
+                },
+            )
             .child(
                 div().relative().w_full().p(px(self.padding)).with_spring(
                     sub_id(&id, "phase"),

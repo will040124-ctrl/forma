@@ -38,9 +38,10 @@ pub struct SurfaceParams {
     lighting: [f32; 4],
     relief: [f32; 4],
     section: [f32; 4],
+    glass: [f32; 4],
 }
 
-const _: () = assert!(size_of::<SurfaceParams>() == 13 * 16);
+const _: () = assert!(size_of::<SurfaceParams>() == 14 * 16);
 
 fn rgb(hex: u32, alpha: f32) -> [f32; 4] {
     let [_, r, g, b] = hex.to_be_bytes();
@@ -113,6 +114,9 @@ impl SurfaceParams {
             lighting: [x, y, proximity, ink],
             relief: [0., config.unbacked_content_alpha(t.body_alpha), 0., config.readability],
             section: [bevel, polish, depth, hover],
+            glass: config.glass.map_or([0.; 4], |g| {
+                [1., g.highlights, g.backdrop_mix[0], g.backdrop_mix[1]]
+            }),
             ..Default::default()
         }
     }
@@ -271,7 +275,7 @@ impl<Image> SurfacePass<Image> {
         frame: Option<Backdrop<'_, Image>>,
     ) {
         let view = frame
-            .filter(|_| params.optics[3] > 0.)
+            .filter(|_| params.optics[3] > 0. || params.glass[0] > 0.)
             .and_then(|frame| self.upload(ctx, frame));
         if view.is_none() {
             params.stage = [0.; 4];

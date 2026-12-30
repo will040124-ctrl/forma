@@ -1,5 +1,6 @@
 use super::*;
-use crate::surface_preferences::MATERIALS;
+use crate::surface_preferences::{GlassControl, MATERIALS};
+use forma_ui::SurfaceMaterial;
 
 const GAP: f32 = 6.;
 const RADIUS: f32 = 10.;
@@ -116,6 +117,9 @@ impl AppState {
                     if let Some(area) = targets().nth(next)
                         && s.settings_surface != area
                     {
+                        for drag in &s.glass_drags {
+                            drag.set(false);
+                        }
                         s.settings_surface = area;
                         cx.notify();
                     }
@@ -152,8 +156,11 @@ impl AppState {
                 .layout_line(text, px(12.), &[run], None);
             width.max(f32::from(line.width).ceil())
         });
-        let layout =
-            SampleLayout::new(area_width - GROUP_INSET * 2., widest).fit_height(viewport_height);
+        // Keep all swatches fixed as the selection moves between glass and
+        // ceramic. Budget for the target keys, three faders and their actions.
+        let reserved = 178. + 150.;
+        let layout = SampleLayout::new(area_width - GROUP_INSET * 2., widest)
+            .fit_height(viewport_height - reserved);
         let inline = layout.inline_width.is_some();
         let active = MATERIALS
             .iter()
@@ -173,11 +180,13 @@ impl AppState {
                 let index = row_index * layout.columns + column;
                 let chosen = mat == selected;
                 let id = format!("prefs:material:{}", mat.id());
+                let mut preview = self.surfaces;
+                preview.set(target, mat);
                 let swatch = GlassSheet::new(
                     ElementId::Name(format!("{id}.sample").into()),
                     GlassTier::Card,
                 )
-                .material_config(SurfaceMaterialConfig::new(mat))
+                .material_config(preview.card(target, self.reduced, 0.))
                 .reduced_motion(self.reduced)
                 .radius(RADIUS)
                 .backdrop(self.surface_backdrop(false));
@@ -240,6 +249,113 @@ impl AppState {
         }
         samples
     }
+
+    pub(super) fn material_controls(
+        &self,
+        width: f32,
+        p: ControlPalette,
+        m: ControlMetrics,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use GlassControl::*;
+        let target = self.settings_surface;
+        if self.surfaces.get(target) == SurfaceMaterial::CeramicMatte {
+            return note(p, tr("陶瓷哑光为实色。选择玻璃材质可调节透光。", "Choose a glass finish to adjust transparency."))
+                .into_any_element();
+        }
+        let controls: &[GlassControl] = match target {
+            SurfaceTarget::Canvas => &[Opacity],
+            SurfaceTarget::Mini => &[Opacity, Highlights],
+            _ => &[Opacity, Highlights, Refraction],
+        };
+        let name = |control| match control {
+            Opacity => tr("不透明度", "Opacity"),
+            Highlights if target == SurfaceTarget::Mini => tr("光感", "Light"),
+            Highlights => tr("边缘高光", "Edge highlights"),
+            Refraction => tr("折射强度", "Refraction"),
+        };
+        let available = width - 2. * GROUP_INSET;
+        let label_w = key_legend_width(window, controls.iter().copied().map(name)).ceil() + 4.;
+        let stacked = available < label_w + 150.;
+        let mut body = column().w_full().gap(px(1.));
+        for &control in controls {
+            let value = self.surfaces.level(target, control);
+            let maximum = if target == SurfaceTarget::Mini && control == Highlights {
+                180
+            } else {
+                control.max()
+            };
+            let label = name(control);
+            let id = format!("prefs.glass.{}", control.key());
+            let handle = self.focus.get(&id, cx);
+            let slider = TactileSlider::new(
+                id.into(), value as f32, 0., maximum as f32,
+                &handle, self.glass_drags[control as usize].clone(),
+                move |s: &mut Self, v, _, cx| {
+                    let next = v.round().clamp(0., maximum as f32) as u8;
+                    if target == s.settings_surface && next != s.surfaces.level(target, control) {
+                        s.surfaces.set_level(target, control, next);
+                        s.save_settings();
+                        cx.notify();
+                    }
+                },
+            )
+            .label(label)
+            .tactile()
+            .fill(true)
+            .step(1.)
+            .wheel_step(2.)
+            .reduced_motion(self.reduced)
+            .into_element(p, m, cx);
+            let title = div().text_size(px(12.5)).text_color(rgb(p.text))
+                .when(!stacked, |d| d.w(px(label_w)).flex_none())
+                .child(label);
+            let readout = div().text_size(px(12.)).font_family("Consolas").text_right()
+                .text_color(rgb(p.glass_text_muted())).w(px(40.)).flex_none()
+                .child(format!("{value}%"));
+            let row = div().flex().w_full().min_w_0().items_center().gap(px(9.));
+            let row = if stacked {
+                column().w_full().child(row.justify_between().child(title).child(readout)).child(slider)
+            } else {
+                row.child(title).child(div().min_w_0().flex_1().child(slider)).child(readout)
+            };
+            body = body.child(self.pref_row(control.key(), cx).child(row));
+        }
+        let tuned = self.surfaces.is_tuned(target);
+        let reset = Button::new("prefs:glass-reset".into(), tr("还原参数", "Reset values"))
+            .variant(ButtonVariant::Ghost)
+            .disabled(!tuned)
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.surfaces.reset_levels(target);
+                s.save_settings();
+                cx.notify();
+            }))
+            .into_animated_element(p, m, self.reduced)
+            .text_size(px(12.)).px(px(5.)).py(px(4.));
+        let mut tools = actions().w_full().justify_between().child(reset);
+        if SurfaceTarget::CARDS.contains(&target) {
+            let mut preview = self.surfaces;
+            let can_sync = preview.match_cards(target);
+            let sync = Button::new("prefs:glass-match".into(), tr("同步至其他玻璃卡片", "Copy to other glass cards"))
+                .variant(ButtonVariant::Ghost)
+                .disabled(!can_sync)
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if s.surfaces.match_cards(target) {
+                        s.save_settings();
+                        s.show_toast(tr("已同步玻璃参数", "Glass values copied"), s.palette().accent, cx);
+                        cx.notify();
+                    }
+                }))
+                .into_animated_element(p, m, self.reduced)
+                .text_size(px(12.)).px(px(5.)).py(px(4.));
+            tools = tools.child(sync);
+        }
+        if controls.contains(&Refraction) && self.surface_backdrop(false).is_none() {
+            body = body.child(note(p, tr("折射仅在样片和应用内背景上可见。", "Refraction is visible on samples and in-app backgrounds.")));
+        }
+        body.child(self.pref_row("glass-actions", cx).child(tools)).into_any_element()
+    }
 }
 
 #[cfg(test)]
@@ -252,6 +368,44 @@ mod tests {
         assert_eq!(target_columns(258., 52.), 3);
         assert_eq!(target_columns(258., 91.), 2);
         assert_eq!(target_columns(198., 91.), 1);
+    }
+
+    #[gpui::test]
+    fn glass_sliders_update_only_the_active_target(cx: &mut gpui::TestAppContext) {
+        struct Sliders(gpui::Entity<AppState>);
+        impl gpui::Render for Sliders {
+            fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0.update(cx, |s, cx| {
+                    div().size_full().px(px(GROUP_INSET))
+                        .child(s.material_controls(430., s.palette(), s.metrics(), w, cx))
+                })
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let state = cx.new(|cx| AppState::new(cx, root.path().to_owned()));
+        let area = SurfaceTarget::Library;
+        state.update(cx, |s, cx| {
+            s.pick_preference(2, cx);
+            s.reduced = true;
+            s.settings_surface = area;
+            s.surfaces.set(area, SurfaceMaterial::PrismLiquid);
+        });
+        let win = cx.open_window(gpui::size(px(430.), px(280.)), |_, _| Sliders(state.clone()));
+        cx.run_until_parked();
+        use GlassControl::*;
+        for (control, key, level) in [
+            (Opacity, "home", 0), (Opacity, "right", 1),
+            (Refraction, "end", 200), (Highlights, "left", 99),
+        ] {
+            let focus = state.update(cx, |s, cx| s.focus.get(format!("prefs.glass.{}", control.key()), cx));
+            win.update(cx, |_, w, cx| focus.focus(w, cx)).unwrap();
+            cx.simulate_keystrokes(win.into(), key);
+            state.update(cx, |s, _| {
+                assert_eq!(s.surfaces.level(area, control), level);
+                assert!(!s.surfaces.is_tuned(SurfaceTarget::Settings));
+            });
+        }
     }
 
     #[gpui::test]

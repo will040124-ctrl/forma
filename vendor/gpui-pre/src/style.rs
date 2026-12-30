@@ -463,6 +463,9 @@ pub struct TextStyle {
     /// The background color of the text
     pub background_color: Option<Hsla>,
 
+    /// Soft coverage under monochrome glyphs, useful over transparent surfaces.
+    pub glyph_shadow: Option<Hsla>,
+
     /// The underline style of the text
     pub underline: Option<UnderlineStyle>,
 
@@ -495,6 +498,7 @@ impl Default for TextStyle {
             font_weight: FontWeight::default(),
             font_style: FontStyle::default(),
             background_color: None,
+            glyph_shadow: None,
             underline: None,
             strikethrough: None,
             white_space: WhiteSpace::Normal,

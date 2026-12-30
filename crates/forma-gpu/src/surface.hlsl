@@ -14,6 +14,7 @@ cbuffer Surface : register(b2) {
     float4 lighting;  // incident light direction, pointer weight, text protection
     float4 relief;    // recessed pass, penumbra or unbacked alpha, reflection, reading weight
     float4 section;   // bevel in dp, polish, sample travel (-1 for sheet), hover
+    float4 transmissionOptions; // clear lens enabled, highlights, centre/edge sample weight
 };
 Texture2D<float4> backdrop : register(t4);
 SamplerState glassSampler : register(s4);
@@ -198,6 +199,87 @@ float3 cutGlass(float3 base, float2 uv, float2 n, float d, float width,
     return lerp(c, warm, catchLight * lerp(.31,.70,light));
 }
 
+// Premultiplied while composing optical interfaces, straight for GPUI.
+// The body can disappear completely without erasing the specular return.
+float4 overLight(float4 below, float3 rgb, float opacity) {
+    float a = saturate(opacity);
+    return below * (1. - a) + float4(rgb, 1.) * a;
+}
+
+float4 liquidSurface(float2 pos, float2 uv, float2 n, float d, float bevel,
+                     float slope, float bend, float shoulder, float coverage) {
+    float light = optics.y;
+    float highlights = transmissionOptions.y;
+    float curvature = saturate(screen.w / max(1., 2.*optics.x));
+    float polish = section.y;
+    float4 layer = 0.;
+    [branch] if (stage.z > 0. && stage.w > 0. && all(pos >= stage.xy)
+              && all(pos < stage.xy + stage.zw)) {
+        // One registered sample for the body, with a separate ray for each
+        // colour only in the sloping section. No desktop pixels are acquired.
+        // The wallpaper may already be composited over a live desktop.
+        // Repainting a full opaque copy would hide that layer under every card.
+        float weight = lerp(transmissionOptions.z, transmissionOptions.w,
+                            shoulder * smoothstep(0., .7, bend));
+        [branch] if (weight > .0001) {
+            float4 scene = sampleGlass(pos, n, bend, 0.);
+            scene.a *= weight;
+            layer = float4(scene.rgb * scene.a, scene.a);
+        }
+    }
+
+    // Translucent base. No luminance clamp towards paper white on a dark
+    // desktop. The tint is light passing through the glass, not its gloss.
+    float3 base = lerp(body.rgb, lerp(float3(.045,.075,.103), float3(.868,.925,.965), light),
+                       .46 * polish);
+    float3 film = thinFilm(uv, slope, n);
+    float wash = dot(uv,float2(.56,.44));
+    float2 haze = saturate(1.-float2(wash,1.-wash)*1.6);
+    base = lerp(base, hazeA.rgb, haze.x*haze.x*hazeA.a*.54);
+    base = lerp(base, hazeB.rgb, haze.y*haze.y*hazeA.a*.47);
+    base = lerp(base, film, lens.z*.069);
+    base += grain(uint2(pos-rect.xy)) * (.003+.052*lens.w);
+    layer = overLight(layer, saturate(base), body.a);
+    if (curvature <= .001) {
+        return float4(layer.rgb/max(.00001,layer.a), layer.a*coverage*screen.z);
+    }
+
+    // Front and rear interfaces have different reflection directions.
+    // At grazing incidence the outer reflection can be much more opaque
+    // than the body. A narrower caustic sits just inside the far wall.
+    float x = d / max(.25, bevel);
+    float facing = dot(n, normalize(keyLight + .31 * lighting.xy));
+    float key = saturate(facing);
+    float farWall = saturate(-facing);
+    float cosI = sqrt(saturate(1.-slope*slope));
+    float grazing = 1.-cosI;
+    float fresnel = .04 + .96*grazing*grazing*grazing*grazing*grazing;
+    float projection = dot(uv-.5, float2(.81,.59));
+    float soft = softBand(-.22+.12*lighting.x, .22, projection);
+    float crest = softBand(.35/optics.x, .62/optics.x + .20, d);
+    float edge = softBand(.19, .17, x);
+    float inside = softBand(.55, .26, x);
+    float bounce = softBand(.82, .16, x);
+    float active = 1.-smoothstep(.05,.88,section.z);
+    float rim = curvature * (.62+.38*polish) * (.54+.46*active);
+    float absorb = rim * ((.040+.18*farWall)*edge + (.035+.045*key)*inside)
+                 * (.65+.35*light);
+    layer = overLight(layer, float3(.026,.079,.117), absorb);
+    float sheen = highlights * (.64+.36*polish) * (.003 + .024*soft)
+                * (.85+.15*lighting.z);
+    float shine = (.22 + .63*key) * crest + (.06+.22*key) * edge
+                + (.10+.35*key)*fresnel*slope + (.025+.15*farWall)*bounce;
+    float coat = (.16*lens.y + .65*lens.z) * (.40 + .60*shoulder);
+    float3 lit = lerp(float3(1.,.996,.985), film, saturate(coat));
+    layer = overLight(layer, lit, sheen + rim*highlights*shine*(.80+.20*soft));
+    layer = overLight(layer, film, highlights*lens.z*rim*.23*shoulder);
+    // A pressed preview rests in its seat even with tint at zero.
+    float seat = step(0., section.z)*smoothstep(.22, .96, section.z);
+    layer = overLight(layer, float3(.05,.05,.07), seat*(.15+.23*key)*softBand(.12,2.5,d));
+    layer = overLight(layer, float3(1.,.99,.98), seat*farWall*highlights*.52*crest);
+    return float4(saturate(layer.rgb/max(layer.a,.00001)), coverage * layer.a * screen.z);
+}
+
 float4 surface_ps(float4 pos : SV_Position) : SV_Target {
     float2 local = pos.xy - rect.xy;
     float2 uv = local / rect.zw;
@@ -229,6 +311,9 @@ float4 surface_ps(float4 pos : SV_Position) : SV_Target {
                  - sinT * sqrt(saturate(1.-slope*slope));
     float bend = reach * (.82 * shoulder + .64 * spread) * (.84 + .16*raised)
                       * (1. + .53*panel*clear);
+    [branch] if (transmissionOptions.x > .5) {
+        return liquidSurface(pos.xy, uv, n, d, bevel, slope, bend, shoulder, coverage);
+    }
     // Keep more colour on the rim than under the text. The transition is
     // in logical pixels, so a short menu has no miniature ring inside it.
     float filmFalloff = 1. - smoothstep(0., max(.5, min(38.*dpi, min(halfSize.x,halfSize.y)*.56)), depth);

@@ -329,7 +329,7 @@ pub struct AppState {
     pub backdrop_error: Option<String>,
     pub desktop_backdrop: bool,
     pub video_backdrop_save_resources: bool,
-    desktop_backdrop_applied: bool,
+    applied_background: Option<gpui::WindowBackgroundAppearance>,
     #[cfg(target_os = "windows")]
     caption_appearance: Option<bool>,
     backdrop_generation: u64,
@@ -341,6 +341,7 @@ pub struct AppState {
     backdrop_viewport: Option<tokio::sync::watch::Sender<Option<crate::video_backdrop::Viewport>>>,
     pub(crate) surfaces: SurfacePreferences,
     pub(crate) settings_surface: SurfaceTarget,
+    pub(crate) glass_drags: [Rc<Cell<bool>>; 3],
     pub reduced: bool,
     pub(crate) dock_display: crate::immersive::DockDisplay,
     pub focus: FocusBank,
@@ -505,6 +506,7 @@ pub struct AppState {
     pub(crate) lyric_sources: LyricSources,
     pub(crate) desktop_lyrics: Option<WindowHandle<DesktopLyrics>>,
     pub(crate) desktop_lyrics_error: bool,
+    pub(crate) desktop_lyrics_dark_ink: bool,
     pub(crate) desktop_lyrics_backing: bool,
     pub(crate) desktop_lyrics_locked: bool,
     pub(crate) desktop_lyrics_topmost: bool,
@@ -864,7 +866,7 @@ impl AppState {
             backdrop_error: None,
             desktop_backdrop: cfg!(windows) && cfg.desktop_backdrop,
             video_backdrop_save_resources: cfg.video_backdrop_save_resources,
-            desktop_backdrop_applied: false,
+            applied_background: None,
             #[cfg(target_os = "windows")]
             caption_appearance: None,
             backdrop_generation: 0,
@@ -876,6 +878,7 @@ impl AppState {
             backdrop_viewport: None,
             surfaces: cfg.surfaces,
             settings_surface: SurfaceTarget::default(),
+            glass_drags: Default::default(),
             reduced: cfg.reduced,
             dock_display: cfg.dock_display,
             focus: FocusBank::new(),
@@ -1048,6 +1051,7 @@ impl AppState {
             lyric_sources: LyricSources::default(),
             desktop_lyrics: None,
             desktop_lyrics_error: false,
+            desktop_lyrics_dark_ink: cfg.desktop_lyrics_dark_ink,
             desktop_lyrics_backing: cfg.desktop_lyrics_backing,
             desktop_lyrics_locked: false,
             desktop_lyrics_topmost: cfg.desktop_lyrics_topmost,
@@ -1372,6 +1376,10 @@ impl AppState {
 
     fn playback_exposes_desktop(&self) -> bool {
         cfg!(windows) && self.desktop_backdrop
+    }
+
+    pub(crate) fn home_wallpaper_opacity(&self) -> f32 {
+        if self.playback_exposes_desktop() { 0.62 } else { 1. }
     }
 
     pub(crate) fn surface_backdrop(&self, immersive: bool) -> Option<&forma_ui::GlassBackdropFrame> {
@@ -1851,13 +1859,15 @@ impl AppState {
     ) {
         use crate::media_controls::MediaCommand;
         self.refresh_transport_snapshot();
+        let playing = self.engine.requested_playing();
         match command {
-            MediaCommand::Play if !self.snap.playing && self.pending_online.is_none() => {
-                self.toggle_play_in(false, cx);
+            MediaCommand::Play if !playing && self.pending_online.is_none() => {
+                self.toggle_from_snapshot(false, false, cx);
             }
-            MediaCommand::Pause if self.pending_online.is_some() => self.toggle_play_in(false, cx),
-            MediaCommand::Pause if self.snap.playing || self.fm.waiting() => {
+            MediaCommand::Pause if self.pending_online.is_some() => self.toggle_from_snapshot(false, playing, cx),
+            MediaCommand::Pause if playing || self.fm.waiting() => {
                 self.fm.cancel_wait();
+                self.transport_wake.notify_one();
                 self.engine.command(Command::Pause);
                 self.checkpoint_playback(&self.engine.snapshot());
                 cx.notify();
@@ -1899,7 +1909,8 @@ impl AppState {
         };
         let can_step = (self.can_step_playback(1), self.can_step_playback(-1));
         let ready = self.snapshot_matches_track(playback);
-        let opening = pending.is_some() || playback.stream_waiting || playback.output_reconnecting;
+        let opening = pending.is_some() || (playback.playing
+            && (playback.stream_waiting || playback.output_reconnecting));
         if let Some(session) = self.media_controls.as_mut() {
             let _ = session.update(track, can_step, opening, ready, playback);
             if let Some(artwork) = artwork {
@@ -1913,6 +1924,13 @@ impl AppState {
     }
 
     pub(crate) fn toggle_play_in(&mut self, open_player: bool, cx: &mut Context<Self>) {
+        // All windows, including the tray and the lyric workshop, may receive
+        // another gesture before a frame or a decoder acknowledgement arrives.
+        self.refresh_transport_snapshot();
+        self.toggle_from_snapshot(open_player, self.engine.requested_playing(), cx);
+    }
+
+    fn toggle_from_snapshot(&mut self, open_player: bool, playing: bool, cx: &mut Context<Self>) {
         // A transport gesture made after requesting a station takes priority,
         // including pause, which does not change the playback generation.
         if self.studio.pending == Some(netease::discover::Purpose::Start) {
@@ -1933,8 +1951,8 @@ impl AppState {
         }
         // A play request at the end of an FM batch should continue with the
         // next recommendation even when the service is still responding.
-        if self.personal_fm_active() && self.snap.ended && !self.snap.playing
-            && self.snapshot_matches_track(&self.snap) && self.repeat != RepeatMode::One {
+        let ended = self.snap.ended && self.snapshot_matches_track(&self.snap);
+        if self.personal_fm_active() && ended && !playing && self.repeat != RepeatMode::One {
             self.step_queue(1, cx);
             if open_player { self.goto_play_room(cx); }
             return;
@@ -1944,14 +1962,14 @@ impl AppState {
             self.cancel_online_request();
             self.engine.command(Command::Stop);
             self.online_status = crate::i18n::text("已取消加载", "Loading cancelled").into();
-        } else if (self.active_online_request.is_none() || self.snap.ended)
+        } else if (self.active_online_request.is_none() || ended)
             && let Some(song) = self.online_queue.get(self.online_queue_pos).cloned() {
-            if self.snap.ended { self.shuffle_played.clear(); }
+            if ended { self.shuffle_played.clear(); }
             self.send_play_from(song, self.online_resume_position, open_player, cx);
-        } else if self.snap.playing {
+        } else if playing {
             self.engine.command(Command::Pause);
             self.checkpoint_playback(&self.engine.snapshot());
-        } else if self.snap.ended {
+        } else if ended {
             self.shuffle_played.clear();
             if let Some(i) = self.selected {
                 self.play_index_in(i, open_player, cx);
@@ -3021,7 +3039,7 @@ impl AppState {
     }
 
     #[cfg(windows)]
-    pub(crate) fn preview_lyrics(&mut self, track: forma_library::Track, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn load_audition_track(&mut self, track: forma_library::Track, window: &mut Window, cx: &mut Context<Self>) {
         self.scan_rx = None;
         // Auditions are local. An instrumental without a sidecar must not
         // wait for a remote search or unexpectedly acquire unrelated lyrics.
@@ -3031,6 +3049,11 @@ impl AppState {
         self.engine.configure_output(self.audio_output.clone());
         self.engine.command(Command::Volume(0.35));
         self.apply_library_catalog(LibraryCatalog::new(vec![track]), window, cx);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn preview_lyrics(&mut self, track: forma_library::Track, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_audition_track(track, window, cx);
         self.set_immersive(true, window, cx);
         self.select_local_track(0, cx);
         let generation = self.playback_generation;
@@ -3526,7 +3549,7 @@ impl AppState {
         .detach();
     }
 
-    fn refresh_transport_snapshot(&mut self) {
+    pub(crate) fn refresh_transport_snapshot(&mut self) {
         self.engine.update_snapshot(&mut self.snap);
         // The engine applies volume commands asynchronously. A stale snapshot
         // must not undo a tick or turn a second mute click into another mute.
@@ -3956,8 +3979,8 @@ impl AppState {
         if !window.is_window_active() {
             self.cancel_eq_drag();
         }
-        animate |= self.tick_dock(now, dt, window, cx);
         self.refresh_transport_snapshot();
+        animate |= self.tick_dock(now, dt, window, cx);
         if self.snap.gapless_origin == Some(self.playback_generation) {
             self.sync_gapless_track(&self.snap.clone(), cx);
         }
@@ -4221,6 +4244,60 @@ impl AppState {
         })
     }
 
+    // A pointer click can leave focus on the lyrics toggle, a transport
+    // button or a slider. Claim Space before GPUI arms a second click on
+    // key-up, but leave explicit keyboard navigation and text entry alone.
+    fn capture_player_space(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        keyboard_focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key != "space" || event.keystroke.modifiers.modified()
+            || window.default_prevented() || self.immersive.sheet_open
+            || self.scenes.editing() || self.editor.visible() || self.modal_tab_scope(cx).is_some()
+        {
+            return;
+        }
+        let stage = self.immersive.enabled;
+        let dock = self.immersive.dock_focus();
+        let in_dock = dock.contains_focused(window, cx);
+        let dock_focused = dock.is_focused(window);
+        let page = stage || self.player_showing_lyrics()
+            || (self.hub_page_open && self.hub_page_target == Some(2));
+        let background = self.immersive.stage_focus.is_focused(window)
+            || self.hub_focus.is_focused(window) || window.focused(cx).is_none();
+        if !page && !in_dock && !(background && self.hub_stack.is_empty()
+            && (self.hub_page_open || self.hub_card_focus.is_none())
+            && (self.selected.is_some() || self.now_online.is_some()))
+        {
+            return;
+        }
+        if self.navigation_key(event, window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        if keyboard_focus && !background && !dock_focused
+            && !self.focus.get("dock.seek", cx).is_focused(window)
+            && !self.focus.get("dock.volume", cx).is_focused(window)
+        {
+            return;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        if event.is_held {
+            return;
+        }
+        if !keyboard_focus && !background {
+            let owner = if stage { &self.immersive.stage_focus } else { &self.hub_focus };
+            owner.focus(window, cx);
+        }
+        self.immersive.wake();
+        self.toggle_play_in(false, cx);
+    }
+
     /// Handle an unclaimed Tab only after the focused control has seen it.
     /// The stage, studio and navigation menu each have their own focus order.
     pub(crate) fn handle_main_key(
@@ -4334,7 +4411,7 @@ impl Render for AppState {
                 return surface;
             }
             self.caption_appearance = None;
-            self.desktop_backdrop_applied = !self.playback_exposes_desktop();
+            self.applied_background = None;
             self.reset_visual_clock();
         }
         let clock_delay = self.tick(window, cx);
@@ -4349,16 +4426,18 @@ impl Render for AppState {
         }
         let desktop_visible = self.playback_exposes_desktop();
         let normal_desktop = self.hub_playback_exposes_desktop();
-        if self.desktop_backdrop_applied != desktop_visible {
-            let appearance = if desktop_visible {
-                gpui::WindowBackgroundAppearance::Transparent
-            } else {
-                gpui::WindowBackgroundAppearance::Opaque
-            };
+        // Only one system effect. A second theme-coloured acrylic layer
+        // would change the apparent opacity independently of the glass sliders.
+        let appearance = if !desktop_visible {
+            gpui::WindowBackgroundAppearance::Opaque
+        } else if self.surfaces.desktop_blur {
+            gpui::WindowBackgroundAppearance::Blurred
+        } else {
+            gpui::WindowBackgroundAppearance::Transparent
+        };
+        if self.applied_background != Some(appearance) {
             window.set_background_appearance(appearance);
-            #[cfg(target_os = "windows")]
-            crate::window_chrome::set_desktop_blur(window, desktop_visible);
-            self.desktop_backdrop_applied = desktop_visible;
+            self.applied_background = Some(appearance);
         }
         let palette = self.palette();
         let stage_phase = self.immersive.phase();
@@ -4393,9 +4472,15 @@ impl Render for AppState {
             crate::window_chrome::main_frame(window, palette, self.theme_light);
             self.caption_appearance = Some(self.theme_light);
         }
+        // GPUI switches input modality before dispatching KeyDown. Retain
+        // the modality that gave the currently rendered control its focus.
+        let keyboard_focus = window.last_input_was_keyboard();
         let mut root = div().id("forma-root").size_full().relative()
             .when(!desktop_visible, |root| root.bg(gpui::rgb(palette.canvas)))
             .track_focus(&self.immersive.stage_focus)
+            .capture_key_down(cx.listener(move |s, event, w, cx| {
+                s.capture_player_space(event, keyboard_focus, w, cx)
+            }))
             .on_key_down(cx.listener(Self::handle_main_key));
         if self.scenes.editing() {
             #[cfg(target_os = "windows")]
@@ -4420,7 +4505,7 @@ impl Render for AppState {
                 div()
                     .absolute()
                     .inset_0()
-                    .opacity(if desktop_visible { 0.62 } else { 1.0 })
+                    .opacity(self.home_wallpaper_opacity())
                     .child(gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover)),
             );
         } else if self.wallpaper_backdrop.frame().is_some() {
@@ -4539,14 +4624,13 @@ impl Render for AppState {
             // Apply the user's selected Canvas optical surface material over the
             // wallpaper / transparent desktop so the canvas itself shares Forma's
             // optical material system.
-            let canvas_mat = self.surfaces.get(crate::surface_preferences::SurfaceTarget::Canvas);
             let [c0, c1, _] = self.displayed_art_light();
-            let canvas_cfg = forma_ui::SurfaceMaterialConfig::new(canvas_mat)
-                .with_reduced_motion(self.reduced)
-                .with_opacity_scale(if desktop_visible { 0.45 } else { 0.56 })
+            let canvas_cfg = self.surfaces.canvas(desktop_visible, self.reduced)
                 .with_optics_intensity(0.70)
                 .with_bloom_colors([c0, c1]);
-            let canvas_backdrop = self.wallpaper_backdrop.frame().cloned();
+            // The original image/video is already below us. Covering it
+            // with the blurred glass feed would frost even the open gaps.
+            let canvas_backdrop = None;
             root = root.child(
                 div()
                     .absolute()
@@ -4725,6 +4809,7 @@ struct Settings {
     desktop_backdrop: bool,
     auto_scene: bool,
     video_backdrop_save_resources: bool,
+    desktop_lyrics_dark_ink: bool,
     desktop_lyrics_backing: bool,
     desktop_lyrics_topmost: bool,
     desktop_lyrics_two_line: bool,
@@ -4756,6 +4841,7 @@ impl Default for Settings {
             desktop_backdrop: false,
             auto_scene: false,
             video_backdrop_save_resources: false,
+            desktop_lyrics_dark_ink: false,
             desktop_lyrics_backing: false,
             desktop_lyrics_topmost: true,
             desktop_lyrics_two_line: true,
@@ -4844,6 +4930,7 @@ fn decode_settings(text: &str) -> Option<Settings> {
             "desktop_backdrop" => s.desktop_backdrop = v.trim() == "1",
             "auto_scene" => s.auto_scene = v.trim() == "1",
             "video_backdrop_save_resources" => s.video_backdrop_save_resources = v.trim() == "1",
+            "desktop_lyrics_dark_ink" => s.desktop_lyrics_dark_ink = v.trim() == "1",
             "desktop_lyrics_backing" => s.desktop_lyrics_backing = v.trim() == "1",
             "desktop_lyrics_topmost" => s.desktop_lyrics_topmost = v.trim() != "0",
             "desktop_lyrics_two_line" => s.desktop_lyrics_two_line = v.trim() != "0",
@@ -4926,7 +5013,7 @@ impl AppState {
     fn write_settings(&self, wait_for_write: bool) {
         if let Some(store) = &self.settings_store {
             let mut text = format!(
-                "theme={}\nflow={}\nvolume={:.3}\nquality={}\nshuffle={}\nrepeat={}\nlyric_style={}\nstage_backdrop={}\nlyric_translation={}\nlyric_romanization={}\nlyric_word_reveal={}\nbackdrop={}\ndesktop_backdrop={}\nauto_scene={}\nvideo_backdrop_save_resources={}\ndesktop_lyrics_backing={}\ndesktop_lyrics_topmost={}\ndesktop_lyrics_two_line={}\ndesktop_lyrics_font_scale={:.2}\ndesktop_lyrics_theme={}\naudio_mode={}\naudio_device={}\ndsp_peq_enabled={}\ndsp_preamp={:.2}\ndsp_preset={}\ndsp_bands={}\ndsp_crossfeed={}\ndsp_rg={}\ndsp_rg_clip={}\ndsp_dsd={}\n",
+                "theme={}\nflow={}\nvolume={:.3}\nquality={}\nshuffle={}\nrepeat={}\nlyric_style={}\nstage_backdrop={}\nlyric_translation={}\nlyric_romanization={}\nlyric_word_reveal={}\nbackdrop={}\ndesktop_backdrop={}\nauto_scene={}\nvideo_backdrop_save_resources={}\ndesktop_lyrics_dark_ink={}\ndesktop_lyrics_backing={}\ndesktop_lyrics_topmost={}\ndesktop_lyrics_two_line={}\ndesktop_lyrics_font_scale={:.2}\ndesktop_lyrics_theme={}\naudio_mode={}\naudio_device={}\ndsp_peq_enabled={}\ndsp_preamp={:.2}\ndsp_preset={}\ndsp_bands={}\ndsp_crossfeed={}\ndsp_rg={}\ndsp_rg_clip={}\ndsp_dsd={}\n",
                 if self.theme_light { "light" } else { "dark" },
                 if self.reduced { "off" } else { "on" },
                 self.snap.volume,
@@ -4946,6 +5033,7 @@ impl AppState {
                 u8::from(self.desktop_backdrop),
                 u8::from(self.auto_scene.enabled),
                 u8::from(self.video_backdrop_save_resources),
+                u8::from(self.desktop_lyrics_dark_ink),
                 u8::from(self.desktop_lyrics_backing),
                 u8::from(self.desktop_lyrics_topmost),
                 u8::from(self.desktop_lyrics_two_line),
@@ -5157,6 +5245,16 @@ mod tests {
         assert_eq!(super::AppState::seek_seconds(before, end), f64::from(before));
         assert_eq!(super::AppState::seek_seconds(5., 0.), 5.);
         assert_eq!(super::AppState::seek_seconds(-1., end), 0.);
+    }
+
+    #[test]
+    fn desktop_caption_polarity_is_independent_of_colour_and_backing() {
+        use crate::desktop_lyrics::DesktopLyricsTheme;
+        let original = super::parse_settings("desktop_lyrics_theme=blue\n");
+        assert!(!original.desktop_lyrics_dark_ink);
+        let ink = super::parse_settings("desktop_lyrics_theme=gold\ndesktop_lyrics_dark_ink=1\ndesktop_lyrics_backing=0\n");
+        assert_eq!(ink.desktop_lyrics_theme, DesktopLyricsTheme::WarmGold);
+        assert!(ink.desktop_lyrics_dark_ink && !ink.desktop_lyrics_backing);
     }
 
     #[test]
@@ -5399,6 +5497,42 @@ mod tests {
         assert!(snap.playing);
         assert!(snap.track.ends_with("02 - 林岸 - 慢速城.wav"));
         assert!(app.update(cx, |s, _| s.selected == Some(0)));
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn transport_reconciles_hidden_frames_toggles_and_media_keys(cx: &mut TestAppContext) {
+        use crate::media_controls::MediaCommand;
+        let dir = tempfile::tempdir().unwrap();
+        let app = cx.new(|cx| AppState::new_silent_review(cx, dir.path().into()));
+        app.update(cx, |s, cx| {
+            s.scan_rx = None;
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../crates/forma-audio/tests/fixtures/flac24.flac");
+            s.tracks = vec![forma_library::read_catalog_track(&path).unwrap()];
+            s.play_index_in(0, false, cx);
+            let source = s.engine.current_source();
+            // No intervening draws. A hidden window may still show the previous EOF.
+            s.snap.playing = false;
+            s.snap.ended = true;
+            s.toggle_play_in(false, cx);
+            assert!(!s.engine.requested_playing());
+            for _ in 0..2 {
+                s.apply_system_media_command(MediaCommand::Play, cx);
+                assert!(s.engine.requested_playing());
+            }
+            s.toggle_play_in(false, cx);
+            assert!(!s.engine.requested_playing());
+            s.snap.playing = true;
+            s.toggle_play_in(false, cx);
+            assert!(s.engine.requested_playing());
+            for _ in 0..2 {
+                s.apply_system_media_command(MediaCommand::Pause, cx);
+                assert!(!s.engine.requested_playing());
+            }
+            assert_eq!(s.engine.current_source(), source);
+            assert_eq!(s.selected, Some(0));
+        });
     }
 
     #[gpui::test]

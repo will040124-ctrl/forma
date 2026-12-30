@@ -1,0 +1,66 @@
+Forma HiFi 1.0.3
+User guide for Windows x64
+
+Changes in 1.0.3
+
+Press Space once to pause or resume on the player or lyrics page. Holding it down triggers one action. A button focused with Tab keeps its keyboard action. You can pause while a file opens, even if you switch between player windows or use Windows media keys.
+
+Hover over desktop lyrics to reveal the frameless controls. Classic scrolling has clearer upcoming words and no vertical bar. Under Materials by area, adjust opacity, edge highlights and refraction separately for each glass card. Refraction applies to samples and in-app backgrounds.
+
+1  Start with your music
+
+Before upgrading, right-click the old player’s tray icon and choose “Quit Forma”. Closing the window may leave it running.
+
+After installing the MSI, open “Forma HiFi” from the Start menu. For the portable version, extract the entire ZIP and run forma-hifi.exe. Keep the monet folder beside it. Both versions reuse your existing library and settings.
+
+Press Ctrl+K, type “language” and choose English, or enter >English directly.
+
+Press Alt+M for “Go to”. Choose Settings → Library → Add folder and select your music folder. Some tab names shorten in narrow windows. After the scan, use Ctrl+K to find a title or artist. After reconnecting a drive, choose “Rescan” in Library.
+
+2  Control playback
+
+Drag the seek control to its right edge to reach the end of the track. While paused, drag it back to resume from an earlier point.
+
+Under Settings → Audio, choose Shared to switch between System and Forma Sinc. Forma Sinc converts to the device rate when the two rates differ, channel counts match and the shared mix uses 32-bit float. Look for “App resampling” in the signal path to confirm it is active. Exclusive output bypasses this setting.
+
+The line on the ceramic thumb marks the current position. Drag up from the timeline for fine adjustments at one tenth of the normal speed. Release to seek or press Esc to cancel. Click the speaker to mute or restore the volume.
+
+Quality, sample rate and format are independent library filters. “Any quality” leaves the other filters in place. If the list is empty, review the active filters in the middle of the window and clear them to see the full library.
+
+L switches between the cover and lyrics. F toggles full screen. G opens and closes Control Center. To change the scene, open Lyrics there and click the current scene’s name or icon. Use the arrow keys to browse and Enter to select.
+
+Open “Mini player” from the player bar or Control Center. When Forma restores a track after a restart, press Play to resume.
+
+For online tracks, click the download arrow beside the heart. Search for “Downloads” with Ctrl+K to check progress or retry. Availability depends on the service, account, track and quality.
+
+3  Match lyrics to the recording
+
+Forma now reads SRT subtitles. Put Night.lrc or Night.srt beside Night.flac. Add Night.translation.lrc and Night.romanization.lrc with matching timestamps if available. Use UTF-8 or UTF-16. For UTF-16, include a byte order mark (BOM). Each file can be up to 2 MiB.
+
+In Control Center → Lyrics, use “Lyric offset” to move the words 100 ms earlier (−) or later (+). The curved arrow resets the offset. Each CUE track remembers its own source and offset. For a shared lyric file, keep timestamps relative to the start of the full recording.
+
+4  Edit a line
+
+Select a track and search for “Lyrics studio” with Ctrl+K. In “Text”, select a line and edit its lyrics, translation or romanization. Press Enter to update the draft. Check word times in “Timing”, then choose “Save to track”. The original file stays intact. “Replace” overwrites a previous studio edit.
+
+To continue later, choose Export → Save lyric draft and save a .lyrics.json file. Reopen it with “Import”, then choose Compare → Use this. Exported times exclude the playback offset.
+
+5  Create a theme
+
+Search for “Theme Studio” with Ctrl+K. Drag the “Preview time” slider, choose “Add key” and adjust “Light”. The preview timeline is independent of audio playback. Name your copy and choose “Save & apply”.
+
+Under Settings → Lyrics → Theme engine, use “Import theme” for a JSON file up to 256 KiB. Select the imported theme to apply it. “Export” saves the selected theme. For “Built-in · Rain”, choose Edit → Save copy and select that copy before exporting.
+
+6  Find tracks and settings
+
+Open Music Map with Ctrl+K. On the local map, use the tag icon beside a track to add a personal tag. Press Ctrl+F and try #Jazz. Personal tags leave audio files unchanged.
+
+Local opens in Tags view. With Music Map open, Forma fills in missing tags using track details, rhythm, tone and dynamics. The built-in Windows model can also suggest a style, mood or instrument from short excerpts. Processing stays on your computer. Estimates can be wrong, so personal tags take priority. If the model is unavailable, the other sources still work.
+
+Select tags above the map, or switch to Sound to explore similar recordings. Choose a region, selection, tag filter or recommendation list. Click Save playlist and confirm to keep a fixed copy in My playlists → Music Map.
+
+Switch between Local and Online to return to the same view on each map. Online groups tracks by shared tags when available, then by artist or source. Use Refresh to update the online list.
+
+Settings → Appearance includes “Reduce motion”. The version and “User guide” are at the bottom. You can also search for “User guide” with Ctrl+K.
+
+Forma can recover missing or damaged settings from a valid settings.txt.bak in %APPDATA%\forma-hifi. If you see a warning that changes apply only to this session, back up that folder after quitting Forma.

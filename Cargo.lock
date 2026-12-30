@@ -2011,7 +2011,7 @@ dependencies = [
 
 [[package]]
 name = "forma-hifi"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "cc",
  "chrono",

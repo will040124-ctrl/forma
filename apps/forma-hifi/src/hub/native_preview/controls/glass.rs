@@ -96,15 +96,173 @@ fn frame(win: WindowHandle<AppState>, cx: &mut AsyncApp) -> image::RgbaImage {
         })
         .unwrap();
     win.update(cx, |s, _, _| {
-        assert!(s.netease.is_none() && !s.desktop_backdrop);
-        assert!(
-            s.surface_backdrop(false).is_some(),
-            "missing wallpaper sample"
-        );
+        assert!(s.netease.is_none());
+        assert_eq!(s.surface_backdrop(false).is_some(), s.backdrop_image.is_some());
     })
     .unwrap();
     assert!(image.width() >= 640 && image.height() >= 480);
     image
+}
+
+// A sampled wallpaper is already composited into the material. Also exercise
+// the transparent window with no sample, where the exported alpha is what
+// Windows actually receives. Never capture the user's desktop.
+fn desktop_workspace(
+    win: WindowHandle<AppState>,
+    cx: &mut AsyncApp,
+) -> (image::RgbaImage, bool) {
+    let (prefs, wallpaper) = win.update(cx, |s, w, cx| {
+        let prefs = s.surfaces;
+        for t in SurfaceTarget::CARDS.into_iter().chain([SurfaceTarget::Canvas]) {
+            let material = match t {
+                SurfaceTarget::Playback | SurfaceTarget::Recommendations | SurfaceTarget::Canvas
+                    => SurfaceMaterial::DichroicOpal,
+                _ => SurfaceMaterial::PrismLiquid,
+            };
+            s.surfaces.set(t, material);
+        }
+        s.desktop_backdrop = true;
+        s.wallpaper_backdrop.clear(w);
+        cx.notify();
+        (prefs, s.backdrop_image.take())
+    }).unwrap();
+    let image = frame(win, cx);
+    let ok = win.update(cx, |s, w, cx| {
+        let dpi = w.scale_factor();
+        let mut ok = true;
+        for (index, target) in SurfaceTarget::CARDS.into_iter().enumerate() {
+            let [x, y, width, height] = s.visual_card_rect(index);
+            let mut coverage = Vec::new();
+            // Inset from the bevel and use a low percentile to ignore opaque
+            // cover art, type, keys and icons without accepting a clear rim.
+            for row in 1..20 {
+                for col in 1..20 {
+                    let u = x + SPACE_INSET + width * col as f32 / 20.;
+                    let v = y + SPACE_INSET + s.content_top + height * row as f32 / 20.;
+                    if let Some(pixel) = image.get_pixel_checked((u * dpi) as u32, (v * dpi) as u32) {
+                        coverage.push(pixel[3]);
+                    }
+                }
+            }
+            coverage.sort_unstable();
+            let alpha = coverage[coverage.len() / 10];
+            println!("desktop {target:?} p10 alpha {alpha}/255");
+            // Check the *composited* coverage of both glass layers. Matching
+            // another opaque card is not evidence of desktop transmission.
+            ok &= (32..=115).contains(&alpha);
+        }
+        s.surfaces = prefs;
+        s.desktop_backdrop = false;
+        s.backdrop_image = wallpaper;
+        cx.notify();
+        ok
+    }).unwrap();
+    (image, ok)
+}
+
+// Optional real pointer sweep through the settings sliders. Read the
+// physical track from its focus ring, so no screenshot coordinates or
+// writes to a personal profile are needed.
+fn record_controls(
+    win: WindowHandle<AppState>,
+    cx: &mut AsyncApp,
+    out: &std::path::Path,
+    theme: &str,
+) {
+    use crate::surface_preferences::GlassControl::{self, *};
+    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
+    let any: gpui::AnyWindowHandle = win.into();
+    let target = SurfaceTarget::Settings;
+    let saved = win.update(cx, |s, _, _| s.surfaces).unwrap();
+    key(win, cx, "tab");
+    let bounds = |cx: &mut AsyncApp, control: Option<GlassControl>| {
+        win.update(cx, |s, w, cx| match control {
+            None => s.hub_focus.focus(w, cx),
+            Some(c) => s.focus.get(format!("prefs.glass.{}", c.key()), cx).focus(w, cx),
+        }).unwrap();
+        any.update(cx, |_, w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+            w.debug_quad_bounds()
+        }).unwrap()
+    };
+    let base = bounds(cx, None);
+    let tracks = GlassControl::ALL.map(|control| {
+        let mut added = bounds(cx, Some(control));
+        for old in &base {
+            if let Some(i) = added.iter().position(|b| b == old) {
+                added.swap_remove(i);
+            }
+        }
+        let track = added.iter().find(|b| {
+            b.size.width > px(120.) && b.size.height > px(20.) && b.size.height < px(50.)
+        }).unwrap_or_else(|| panic!("missing {control:?} slider: {added:?}"));
+        println!("{control:?} track {track:?}");
+        *track
+    });
+    bounds(cx, None);
+    let first = frame(win, cx);
+    let path = out.join(format!("glass-{theme}-controls.mp4"));
+    let (tx, rx) = std::sync::mpsc::sync_channel(3);
+    let script = [(Opacity, 88u8, 72), (Opacity, 12, 88), (Highlights, 175, 50),
+                  (Refraction, 185, 50), (Opacity, 25, 35)];
+    let count = 32 + script.iter().map(|m| m.2 + 24).sum::<usize>() + 24;
+    let task = std::thread::spawn(move || motion::encode(path, first, rx, count));
+    let mut slot = 32;
+    for (control, stop, duration) in script {
+        let track = tracks[control as usize];
+        let start = win.update(cx, |s, _, _| s.surfaces.level(target, control)).unwrap();
+        let point_at = |level: f32| {
+            let width = f32::from(track.size.width) - 22.;
+            gpui::point(track.left() + px(11. + width * level / control.max() as f32), track.center().y)
+        };
+        let press = point_at(start as f32);
+        let button = MouseButton::Left;
+        let modifiers = Default::default();
+        any.update(cx, |_, w, cx| {
+            w.dispatch_event(MouseMoveEvent { position: press, modifiers, pressed_button: None }.to_platform_input(), cx);
+            w.refresh();
+            w.draw(cx).clear(cx);
+            w.dispatch_event(MouseDownEvent {
+                button, position: press, modifiers, click_count: 1, first_mouse: false,
+            }.to_platform_input(), cx);
+        }).unwrap();
+        for i in 0..=duration {
+            let phase = i as f32 / duration as f32;
+            let ease = phase * phase * (3. - 2. * phase);
+            let position = point_at(start as f32 + ease * (stop as f32 - start as f32));
+            let image = any.update(cx, |_, w, cx| {
+                w.dispatch_event(MouseMoveEvent { position, modifiers, pressed_button: Some(button) }.to_platform_input(), cx);
+                if i == duration {
+                    w.dispatch_event(MouseUpEvent { position, modifiers, button, click_count: 1 }.to_platform_input(), cx);
+                }
+                w.refresh();
+                w.draw(cx).clear(cx);
+                w.render_to_image().unwrap()
+            }).unwrap();
+            if i == duration {
+                win.update(cx, |s, _, _| {
+                    let got = s.surfaces.level(target, control);
+                    println!("{control:?} {start} -> {got}, expected {stop}");
+                    assert!(got.abs_diff(stop) <= 2);
+                    assert!(!s.glass_drags[control as usize].get());
+                    assert!(!s.surfaces.is_tuned(SurfaceTarget::Library));
+                }).unwrap();
+                if matches!(control, Opacity) {
+                    image.save(out.join(format!("glass-{theme}-opacity-{stop}.png"))).unwrap();
+                }
+            }
+            tx.send((slot + i, image.into_raw())).unwrap();
+        }
+        slot += duration + 24;
+    }
+    drop(tx);
+    task.join().unwrap();
+    win.update(cx, |s, w, cx| {
+        s.surfaces = saved;
+        s.hub_focus.focus(w, cx);
+        cx.notify();
+    }).unwrap();
 }
 
 // Probe the settings body, excluding exposed wallpaper and the moving rim.
@@ -237,6 +395,9 @@ fn render_glass_workspaces() {
                     })
                     .unwrap();
                     if mat == SurfaceMaterial::DichroicOpal {
+                        if std::env::var_os("FORMA_GLASS_SWEEP").is_some() {
+                            record_controls(win, cx, &out, theme);
+                        }
                         let reversed = landscape(light, true);
                         win.update(cx, |s, w, cx| set_wallpaper(s, w, cx, reversed))
                             .unwrap();
@@ -246,8 +407,18 @@ fn render_glass_workspaces() {
                         if transmission(win, cx, &settings, &second) {
                             responses.set(responses.get() + 1);
                         }
-                        win.update(cx, |s, w, cx| set_wallpaper(s, w, cx, bg.clone()))
-                            .unwrap();
+                        let wallpaper = win.update(cx, |s, w, cx| {
+                            s.desktop_backdrop = true;
+                            s.wallpaper_backdrop.clear(w);
+                            cx.notify();
+                            s.backdrop_image.take()
+                        }).unwrap();
+                        save("desktop-settings", &frame(win, cx));
+                        win.update(cx, |s, w, cx| {
+                            s.desktop_backdrop = false;
+                            s.backdrop_image = wallpaper;
+                            set_wallpaper(s, w, cx, bg.clone());
+                        }).unwrap();
                     }
 
                     key(win, cx, "alt-m");
@@ -261,6 +432,25 @@ fn render_glass_workspaces() {
                     })
                     .unwrap();
                     save("workspace", &frame(win, cx));
+                    if mat == SurfaceMaterial::DichroicOpal {
+                        win.update(cx, |s, _, cx| {
+                            s.desktop_backdrop = true;
+                            cx.notify();
+                        }).unwrap();
+                        let mixed = frame(win, cx);
+                        save("desktop-wallpaper", &mixed);
+                        // The body still exposes the desktop behind a wallpaper.
+                        // Probe the wide empty strip above the centre cover.
+                        let point = (mixed.width() / 2, mixed.height() / 7);
+                        let alpha = mixed.get_pixel(point.0, point.1)[3];
+                        println!("desktop + wallpaper alpha {alpha}/255");
+                        assert!(alpha > 150 && alpha < 226, "second opaque wallpaper: {alpha}");
+                        let (desktop, transparent) = desktop_workspace(win, cx);
+                        save("desktop", &desktop);
+                        if transparent {
+                            responses.set(responses.get() + 1);
+                        }
+                    }
 
                     win.update(cx, |s, w, cx| {
                         assert!(!s.hub_page_open && !s.search_open && !s.immersive.sheet_open);
@@ -317,7 +507,7 @@ fn render_glass_workspaces() {
     assert!(done.get());
     assert_eq!(
         passed.get(),
-        2,
-        "missing opal transmission in one or both themes"
+        4,
+        "missing wallpaper or transparent desktop transmission in one or both themes"
     );
 }

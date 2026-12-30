@@ -1,25 +1,25 @@
 #requires -Version 7.0
 # Local Windows package. -Plan checks all non-binary inputs without writing.
 # cargo build --release --locked -p forma-hifi --features stream-monet
-# pwsh -NoProfile -File tools/cinema65/package-sources.ps1 -Version 1.0.2 -PublicRelease -Verbose
+# pwsh -NoProfile -File tools/cinema65/package-sources.ps1 -Version 1.0.3 -PublicRelease -Verbose
 # pwsh -NoProfile -File tools/cinema65/package-sources.ps1 -Version 0.7.0 -StageName playback -MainlinePreview -Verbose
 [CmdletBinding()]
 param(
     [switch]$Plan,
     [switch]$PublicRelease,
     [switch]$MainlinePreview,
-    [ValidateSet('0.7.5', '0.7.6', '0.7.7','0.7.0','0.8.0','0.9.2','0.9.3','0.9.4','0.9.7','1.0.0','1.0.1','1.0.2')] [string]$Version = '1.0.2',
+    [ValidateSet('0.7.5', '0.7.6', '0.7.7','0.7.0','0.8.0','0.9.2','0.9.3','0.9.4','0.9.7','1.0.0','1.0.1','1.0.2','1.0.3')] [string]$Version = '1.0.3',
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,40}$')] [string]$StageName
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
-if ($PublicRelease -and ($Version -ne '1.0.2' -or $StageName -or $MainlinePreview)) {
-    throw '公开版使用 1.0.2 的独立输出目录，请勿指定预览选项。'
+if ($PublicRelease -and ($Version -notin '1.0.2','1.0.3' -or $StageName -or $MainlinePreview)) {
+    throw '公开版使用 1.0.2 或 1.0.3 的独立输出目录，请勿指定预览选项。'
 }
 # Keep the exact historical payloads, including the 0.7.0 preview branch.
-$stable = $Version -in '1.0.0','1.0.1','1.0.2'
+$stable = $Version -in '1.0.0','1.0.1','1.0.2','1.0.3'
 $managementKit = $stable -or $Version -eq '0.9.7'
 $themeKit = $managementKit -or $Version -eq '0.9.4'
 $inkSamples = $themeKit -or $Version -eq '0.9.3'
@@ -166,7 +166,7 @@ function Assert-Player([string]$Path) {
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
     # Only the R2 builds and the original stable 1.0.0 used file revision 1.
     $fileVersion = if ($Version -in '0.9.4','0.9.7','1.0.0') { "$Version.1" } else { "$Version.0" }
-    if (($Version -in '1.0.1','1.0.2' -and ($info.FileVersion -cne $fileVersion -or $info.ProductVersion -cne $Version -or
+    if (($Version -in '1.0.1','1.0.2','1.0.3' -and ($info.FileVersion -cne $fileVersion -or $info.ProductVersion -cne $Version -or
             "$($info.ProductMajorPart).$($info.ProductMinorPart).$($info.ProductBuildPart).$($info.ProductPrivatePart)" -ne "$Version.0")) -or
         $info.FileVersion -cnotin $Version, $fileVersion -or
         $info.ProductVersion -cnotin $Version, "$Version.0" -or
